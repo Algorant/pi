@@ -23,17 +23,43 @@ A post is a card in the session's chronological Stream. It has ordered surfaces,
 
 Decide whether the result is exploration or revision:
 
-- A proposal asking Algorant to choose is a decision post; use the decision-card shape described under **Writing for Algorant**. A proposal for inspection or feedback without a decision keeps its alternatives together in one post.
+- A proposal asking Algorant to choose is a decision post; use the decision card described under **Visual-first posts**, after its visual evidence. A proposal for inspection or feedback without a decision keeps its alternatives together in one post.
 - A new topic, milestone, or later round of the same decision publishes a **new post in the same session**, even if related or similarly titled. This preserves visible chronology.
 - Corrections, polish, and refinement of the same artifact update that post. Use `sideshow_update_post` for a full replacement or to remove/reorder surfaces by sending the complete ordered surface list; use `sideshow_add_surface` or `sideshow_edit_surface` for a surgical change. Uncertainty defaults to a new post.
 
 Do not use a targeted add merely to represent a new step. A concrete post id is required for revisions and replies.
 
-## Writing for Algorant
+## Visual-first posts
 
-- **Proposal order.** Open with the ask and what the post answers, in two lines; these may sit inside an opening contextual decision card. For each visible change, show a tight before and after from the same crop side by side, with one caption saying what to look at. Put the pick after the evidence, or open with a decision card that states what is being decided and why before its options. Never present a blind choice. Before publishing, inspect every image and verify each before/after pair shows the same tight crop of the actual change; say whether the proposal is ready for review or needs Algorant's decision. Use no captures with unrelated content, and never take a capture by opening anything over Algorant's screen. Keep it short. Herdra's `~/Projects/herdra/docs/decision-cards.md` documents the owned recipe in `~/Projects/herdra/bin/sideshow-card`; do not copy the recipe here.
-- **Show what he asked to see.** The first screen of a post (about 800 px) answers his ask. Anything with a shape (a folder structure, a layout, a UI, a document, a data view, an Obsidian Base) uses paired current/proposed renders made from real data, with one example carried through both. Research opens with an answer of three lines or fewer and one table or diagram; the detail goes below. (Algorant, 2026-11-20: "doesn't give me some easy to see before/after mockups or renders of what I am asking for".)
-- **An explanation is the typed `explanation` surface.** A post that explains a diagnosis, incident or what happened is one `{kind:"explanation", issue, how, solution}` surface: the issue, how it happened, the solution, in that order. By default that surface is the whole post: add no evidence tables, caveat lists, file paths or extra surfaces unless Algorant asks; he asks for detail when he wants it. Each field is one short plain paragraph on a single line, at most 600 characters, and all three are required. The tool refuses a missing, blank, over-length field or any line break (including a leading or trailing one), names the field and its length, and posts nothing, so shorten and resend. It is posted as ordinary Markdown (`## Issue`, `## How it happened`, `## Solution`), so no `markdown` surface is needed. Passing validation proves only the shape: before sending, check that the issue paragraph says what is wrong, the how paragraph says how it came about, and the solution paragraph says the fix, each in its own field. This applies only to explanations: research, decision and visual posts keep the formats above. To change an explanation, send a typed replacement (`sideshow_update_post`, or `sideshow_edit_surface` with a `surface` of kind `explanation`); a content-only edit is plain Markdown and bypasses the limits, so do not use it on an explanation. (Format example, not typed tool usage: [the short Hokum explanation](http://desktop.tail1cefc.ts.net:8228/p/YDkcpIFYeCs) shows the three-paragraph shape.)
+Lead with the thing to judge: a Pele diagram for a flow or a matched before/after mockup for a visible change. Show the problem, solution and build in that order where relevant. Use plain headings with short summaries and bullets. Put the decision card after the visual evidence, not instead of it.
+
+### Primitives
+
+- Pele diagram: Show one flow or relationship with a few named nodes. Example: desktop and homelab-server feed one usage store, which feeds the Agents popup.
+- Before/after mockup: Show the same surface, crop and scale; label the original and proposed change. Example: the current usage plan’s dense table beside the shorter mockup in the same Herdra window.
+- Plain heading and one-line summary: Name the subject, then explain it in one short sentence. Example: “Problem” followed by “Usage counts are spread across machines.”
+- Bullet list: Put one short fact, action or reason in each bullet. Example: “Lead with desktop model and token usage.”
+- Do/don’t pair: Pair an instruction with the mistake it prevents. Example: “Do show model and token usage in the popup. Don’t put sync warnings in the popup; keep them in the logs.”
+- Decision card: State the ask, approval scope, choices and recommendation; let the post show the evidence. Example: “Approve the usage-store build plan?” does not approve the later bar switch.
+
+### Do
+
+- Start with the visual; put details behind a fold or link.
+- Use plain headings such as Problem, Solution and Build, with one-line summaries and short bullets.
+- Say what approval covers and what comes back for review.
+- Show results on user-facing displays. Put sync warnings and errors at the sync stage and in logs.
+
+### Don’t
+
+- Don’t use large tables or cells full of prose.
+- Don’t use phrase headers such as “What you get” or bold question lines in place of headings.
+- Don’t lead with process narration, hashes, paths or other mechanics.
+- Don’t show proposals as live results or put missing, offline or stale markers on a results display.
+
+### Other post rules
+
+- **Proof before publishing.** Inspect every image and verify each before/after pair shows the same crop of the actual change, from real data with one example carried through both. Never use captures with unrelated content, and never take a capture by opening anything over Algorant's screen. Say whether the post is ready for review or needs Algorant's decision. Herdra's `~/Projects/herdra/docs/decision-cards.md` documents the owned decision-card recipe in `~/Projects/herdra/bin/sideshow-card`; do not copy the recipe here.
+- **An explanation is the typed `explanation` surface.** A post that explains a diagnosis, incident or what happened is one `{kind:"explanation", issue, how, solution}` surface: the issue, how it happened, the solution, in that order. By default that surface is the whole post: add no evidence tables, caveat lists, file paths or extra surfaces unless Algorant asks; he asks for detail when he wants it. Each field is one short plain paragraph on a single line, at most 600 characters, and all three are required. The tool refuses a missing, blank, over-length field or any line break (including a leading or trailing one), names the field and its length, and posts nothing, so shorten and resend. It is posted as ordinary Markdown (`## Issue`, `## How it happened`, `## Solution`), so no `markdown` surface is needed. Passing validation proves only the shape: before sending, check that the issue paragraph says what is wrong, the how paragraph says how it came about, and the solution paragraph says the fix, each in its own field. This applies only to explanations: research, decision and visual posts keep the visual-first format above. To change an explanation, send a typed replacement (`sideshow_update_post`, or `sideshow_edit_surface` with a `surface` of kind `explanation`); a content-only edit is plain Markdown and bypasses the limits, so do not use it on an explanation. (Format example, not typed tool usage: [the short Hokum explanation](http://desktop.tail1cefc.ts.net:8228/p/YDkcpIFYeCs) shows the three-paragraph shape.)
 - **Prose meant for him carries no code identifiers, paths or flags.** Those belong in the detail sections, a quotation, or a `code` surface; the prose says what happens, not what is called.
 - **A flow, lifecycle or architecture is a diagram**, not a paragraph of arrows.
 - **No `#` heading inside a body.** The post title is the title; start at `##`, one concept per post.
@@ -44,13 +70,13 @@ Do not use a targeted add merely to represent a new step. A concrete post id is 
 
 | job | surface | why |
 | --- | --- | --- |
-| a decision for him | paired evidence then a contextual decision, or a contextual decision card first | the question and why are clear before the options; see **Writing for Algorant** above |
-| a comparison | a `markdown` table | dense and scannable |
+| a decision for him | the visual evidence, then a decision card | the evidence is judged first and the card states the ask and approval scope; see **Visual-first posts** above |
+| a comparison | short `markdown` bullets or a small table with brief cells | scannable; no large tables or prose-filled cells |
 | a flow, lifecycle or architecture | `mermaid`, rendered by Pele | the `studio` skill owns the how |
 | a UI or visual change | before/after `image` surfaces in his theme | the Herdr window keeps terminal SGR foreground colours, bold and dim, but does not draw coloured backgrounds |
 | a README or doc | `markdown` exactly as its audience sees it | review the reader's view, not the source |
 | command output | `terminal` | keeps ANSI where colour carries meaning |
-| research | the answer in three lines or fewer plus one table or diagram, then findings, sources last | answer first; evidence follows |
+| research | a Pele diagram or a few plain-heading sections with one-line summaries and short bullets, sources last | visual or short answer first; evidence follows |
 | a structure, layout or data-view proposal | matched-crop current and proposed image renders side by side | the visible change is clear before the pick |
 | a run history | `trace` | ordered steps read as a timeline |
 | an explanation of a diagnosis, incident or what happened | `explanation` | issue, how it happened, solution; each one short paragraph, enforced by the tool |
@@ -69,7 +95,7 @@ A post has one or more of these ten surface kinds. Each field belongs to specifi
 - `image`: an uploaded asset reference by `assetId`, with optional `alt` and `caption`.
 - `json`: any JSON-serializable value in `data` (including `null`).
 - `code`: source in `code`, optionally `language`, `title`, and one-based `lineStart`.
-- `explanation`: `issue`, `how` and `solution`, all required (see **Writing for Algorant**). The tool validates it, then posts it as one Markdown surface; it accepts no other field and takes the place of a `markdown` surface for explanations.
+- `explanation`: `issue`, `how` and `solution`, all required (see **Other post rules**). The tool validates it, then posts it as one Markdown surface; it accepts no other field and takes the place of a `markdown` surface for explanations.
 - `trace`: ordered `steps` (`label`, optional `kind`, `detail`, ISO `ts`) rendered as a timeline, or an uploaded trace `assetId`; optional `title`. Use it for a run history such as a Worker's steps.
 
 For ordinary tables and lists, prefer Markdown, and for diagrams that fit, prefer `mermaid` (rendered through Pele); both have useful native Sideshow-widget presentations. Reserve `html` for genuinely interactive or visual mockups that benefit from browser rendering; the widget shows only a short preview and opens it in the browser.
