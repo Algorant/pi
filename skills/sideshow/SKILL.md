@@ -31,11 +31,11 @@ Do not use a targeted add merely to represent a new step. A concrete post id is 
 
 ## Visual-first posts
 
-Lead with the thing to judge: a Pele diagram for a flow or a matched before/after mockup for a visible change. Show the problem, solution and build in that order where relevant. Use plain headings with short summaries and bullets. Put the decision card after the visual evidence, not instead of it.
+Lead with the thing to judge: a matched before/after for a change, or a diagram when the relationship itself is the evidence. [Choose a primitive](#choose-a-primitive) before writing the post. Show the problem, solution and build in that order where relevant. Use plain headings with short summaries and bullets. Put the decision card after the visual evidence, not instead of it.
 
 ### Primitives
 
-- Pele diagram: Show one flow or relationship with a few named nodes. Example: desktop and homelab-server feed one usage store, which feeds the Agents popup.
+- Diagram: Use the family that shows the question, not a flowchart by default. For a usage store, a C4 view can show which totals stay separate; a sequence can show who approves the live switch.
 - Before/after mockup: Show the same surface, crop and scale; label the original and proposed change. Example: the current usage plan’s dense table beside the shorter mockup in the same Herdra window.
 - Plain heading and one-line summary: Name the subject, then explain it in one short sentence. Example: “Problem” followed by “Usage counts are spread across machines.”
 - Bullet list: Put one short fact, action or reason in each bullet. Example: “Lead with desktop model and token usage.”
@@ -66,22 +66,52 @@ Lead with the thing to judge: a Pele diagram for a flow or a matched before/afte
 - **The Herdr window** is Herdra's native Sideshow mod — a floating overlay in the Herdr app that draws one session's posts as cards, not the browser page (`herdr` skill).
 - `> [!NOTE]` and `> [!WARNING]` callouts are supported by the Herdr window.
 
-## Which artifact fits which job
+## Choose a primitive
+
+Start with what Algorant needs to see. This map chooses the artifact and how it
+reaches Sideshow; [Studio](../studio/SKILL.md) owns how to make it.
+
+| What to show | Primitive and Sideshow path | Where to start |
+| --- | --- | --- |
+| A system boundary or how pieces fit | C4 or architecture → native `mermaid` | [Studio: Pele](../studio/SKILL.md#pele); [C4](https://pele.run/examples/c4) or [architecture](https://pele.run/examples/architecture) |
+| A change: what is different and what stays | Matched before/after → upload actual UI captures, then use `image`; Pele Block → `mermaid` for aligned structures | [Matched captures](../studio/SKILL.md#mockups-and-proof); [Block examples](https://pele.run/examples/block) |
+| A branch, handoff or approval | Flowchart, sequence or state → native `mermaid`, only if the path matters | [Studio: Pele family examples](../studio/SKILL.md#family-examples) |
+| Milestones or a schedule the reader must judge | Timeline for observed milestones; Gantt for an evidenced schedule → native `mermaid` | [Timeline](https://pele.run/examples/timeline) or [Gantt](https://pele.run/examples/gantt) |
+| Measured values that change a choice | XY chart with units and scope → native `mermaid` | [XY chart examples](https://pele.run/examples/xychart) |
+| A drawing Algorant will edit | Excalidraw → reference the editable vault note in `markdown`; `image` only for optional visual evidence | [Studio: Excalidraw](../studio/SKILL.md#excalidraw) |
+| A report or handout to read end to end | Words → put the document link in `markdown`; use a short post for review, not a full HTML document in a surface | [Studio: Words](../studio/SKILL.md#words) |
+| Motion or a demo | fframes → put the finished clip link in `markdown`; add a representative `image` only when useful | [Studio: fframes](../studio/SKILL.md#fframes) |
+| A browser interaction | `html` body fragment; `issues` or `slides` when the kit fits | [Authored surfaces and kits](#authored-surfaces) |
+| A short diagnosis or incident explanation | Typed `explanation` → issue, how, solution; not an obligatory diagram | [Other post rules](#other-post-rules) |
+
+For a Pele diagram, get syntax from the [official examples](https://pele.run/examples)
+or the [local showcase](../../../plan/pele-showcase/README.md). Use that syntax
+with the real content, not stock example data. Send the Mermaid source to
+Sideshow; it makes the image and keeps the editable source next to it. Inspect
+the picture using Studio's proof rules; a local Pele render can be checked in
+scratch, but is not the upload. For recorded execution steps use `trace`, not
+a Pele milestone chart. The Sideshow session Timeline is separate from both.
+
+For a finished file, use an existing link Algorant can open, or upload the
+original as a file under [Assets, auth, and Timeline](#assets-auth-and-timeline)
+if it meets the asset cap. Do not link a machine-local file path or create new
+exposure to make a link. Name the vault and note for an editable drawing so
+its original can be opened in Obsidian. Before delivery, check the picture,
+confirm the link opens or the vault note exists, and state what Algorant is
+being asked to judge.
+
+## Other post formats
 
 | job | surface | why |
 | --- | --- | --- |
 | a decision for him | the visual evidence, then a decision card | the evidence is judged first and the card states the ask and approval scope; see **Visual-first posts** above |
 | a comparison | short `markdown` bullets or a small table with brief cells | scannable; no large tables or prose-filled cells |
-| a flow, lifecycle or architecture | `mermaid`, rendered by Pele | the `studio` skill owns the how |
-| a UI or visual change | before/after `image` surfaces in his theme | the Herdr window keeps terminal SGR foreground colours, bold and dim, but does not draw coloured backgrounds |
 | a README or doc | `markdown` exactly as its audience sees it | review the reader's view, not the source |
 | command output | `terminal` | keeps ANSI where colour carries meaning |
 | research | a Pele diagram or a few plain-heading sections with one-line summaries and short bullets, sources last | visual or short answer first; evidence follows |
-| a structure, layout or data-view proposal | matched-crop current and proposed image renders side by side | the visible change is clear before the pick |
 | a run history | `trace` | ordered steps read as a timeline |
-| an explanation of a diagnosis, incident or what happened | `explanation` | issue, how it happened, solution; each one short paragraph, enforced by the tool |
 
-One session per topic (see above). The `studio` skill owns colours, fonts and tool choice for visuals; this table only picks the surface.
+One session per topic (see above). [Studio](../studio/SKILL.md) owns colours, fonts and making the artifact.
 
 ## Authored surfaces
 
@@ -89,7 +119,7 @@ A post has one or more of these ten surface kinds. Each field belongs to specifi
 
 - `html`: a rich body fragment for a UI sketch or interactive visual. It is not a document: omit `<!doctype>`, `<html>`, `<head>`, and `<body>`. `<style>` and `<script>` are allowed; scripts are confined to the sandbox iframe and cannot access the host page. Keep content in normal document flow; the card column is approximately 720–800px wide and height follows content. Never use `position: fixed`, and avoid absolute overlays in fixed-height boxes. To overlap content, use grid stacking (`display: grid` with children on `grid-area: 1 / 1`); the `slides` kit uses this pattern.
 - `markdown`: prose, headings, lists, tables, links, and fenced code. Raw HTML in markdown is escaped; use `html` for live markup. Uploaded images can be embedded as `![caption](/a/<id>)`.
-- `mermaid`: Mermaid source for a flow, sequence, state, or architecture diagram. Write `kind:"mermaid"`; the tool renders it with Pele (Verdigris) and posts an image surface with the source in a code surface (language `mermaid`) right below it, on publish, update, add and edit alike. Do not render or upload it yourself and do not hard-code colors. A Pele failure fails the call and names the diagram; fix the source and retry (nothing was posted). Prefer `flowchart TD`/`TB` and short labels; a wide `LR` map renders as a tiny image. To change a rendered diagram, replace it with `sideshow_update_post`; editing one surface leaves its old source surface behind. Add/edit are two calls (image, then source); a failure of the second reports the partial state.
+- `mermaid`: Mermaid source for the diagram or chart selected in [Choose a primitive](#choose-a-primitive). Write `kind:"mermaid"`; the tool renders it with Pele (Verdigris) and posts an image surface with the source in a code surface (language `mermaid`) right below it, on publish, update, add and edit alike. Do not render or upload it yourself and do not hard-code colors. A Pele failure fails the call and names the diagram; fix the source and retry (nothing was posted). Keep labels short and choose direction and grouping for the question. To change a rendered diagram, replace it with `sideshow_update_post`; editing one surface leaves its old source surface behind. Add/edit are two calls (image, then source); a failure of the second reports the partial state.
 - `diff`: a unified `patch` is preferred because it is compact; use `files` with filename/before/after only when no patch exists. Choose `layout` `unified` or `split`.
 - `terminal`: raw command output in `text`, optionally with `cols` and `title`; ANSI SGR color/bold/italic/underline is supported, but cursor-addressing TUIs are not resolved.
 - `image`: an uploaded asset reference by `assetId`, with optional `alt` and `caption`.
@@ -100,7 +130,7 @@ A post has one or more of these ten surface kinds. Each field belongs to specifi
 
 For ordinary tables and lists, prefer Markdown, and for diagrams that fit, prefer `mermaid` (rendered through Pele); both have useful native Sideshow-widget presentations. Reserve `html` for genuinely interactive or visual mockups that benefit from browser rendering; the widget shows only a short preview and opens it in the browser.
 
-Sideshow is one destination for things made for a person to see. Which tool fits a visual job (Pele diagrams and charts, Excalidraw drawings Algorant edits himself, fframes video) and the shared Verdigris house style are in the `studio` skill; read it before making a visual that is not a mermaid surface.
+For the authoring path and Verdigris style, follow the Studio section linked from [Choose a primitive](#choose-a-primitive).
 
 HTML is sandboxed presentation. Allowed external resources are limited to `cdnjs.cloudflare.com`, `esm.sh`, `cdn.jsdelivr.net`, `unpkg.com`, `fonts.googleapis.com`, and `fonts.gstatic.com`; images may also use any HTTPS URL, `data:` URI, or uploaded `/a/<id>` asset. Use semantic HTML and accessible labels. The injected `sendPrompt(text)` posts a surface message to the post thread for the user to relay deliberately; it does not enter the feedback loop or impersonate the user. `openLink(url)` asks for confirmation before opening an external link, and ordinary links are routed through it. Theme every color with the core variables `--color-background-primary|secondary|tertiary` (and semantic `-info|-danger|-success|-warning`), `--color-text-primary|secondary|tertiary` (and semantic variants), and `--color-border-tertiary|secondary|primary` (and semantic variants). Use `--font-sans|serif|mono` and `--border-radius-md|lg|xl`; never hard-code colors, so dark mode remains legible.
 

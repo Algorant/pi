@@ -29,7 +29,7 @@ Refresh that install with `bun update` in the same directory.
 | --- | --- | --- |
 | A diagram or chart from text (flow, sequence, state, architecture, timeline, xychart, …) for notes, READMEs, plans, research artifacts, image views or presentations | [Pele](#pele) | Verdigris SVG and PNG files |
 | A diagram in Pi chat | Pi's built-in Mermaid renderer ([Mermaid in Pi chat](#mermaid-in-pi-chat)) | Unicode diagram in the transcript when supported and narrow enough; otherwise source |
-| A diagram in a Sideshow post | Sideshow `kind:"mermaid"` (the `sideshow` skill) | Sideshow renders it with Pele itself; do not render or upload Pele files there |
+| A diagram in a Sideshow post | [Sideshow: choose a primitive](../sideshow/SKILL.md#choose-a-primitive), then `kind:"mermaid"` | Sideshow renders it with Pele; do not render or upload Pele files yourself |
 | A document someone reads end to end: a report, spec, research write-up or handout, especially one with math, tables or diagrams | [Words](#words) | a self-contained Verdigris HTML page, or a terminal view |
 | A drawing Algorant opens and edits by hand: a sketch, a whiteboard, a layout he will move around | [Excalidraw](#excalidraw) | an `.excalidraw.md` drawing in his vault |
 | A video, animation, motion graphic, teaser, title card or poster | [fframes](#fframes) | a rendered video (draft first) |
@@ -38,7 +38,8 @@ Reach for Pele first for a diagram or chart deliverable; use a fenced Mermaid
 block for a compact diagram being discussed in Pi chat, and Sideshow's Mermaid
 surface for a diagram in a Sideshow post. Choose Words for a whole document,
 Excalidraw only when Algorant will work on the drawing himself, and fframes
-only for motion or a rendered video.
+only for motion or a rendered video. Use the [Sideshow primitive map](../sideshow/SKILL.md#choose-a-primitive)
+to put any of these artifacts in a post.
 
 ## Shared style
 
@@ -132,7 +133,12 @@ wide or needs a shareable visual.
 ## Pele
 
 ### When to use
-Reach for Pele first when creating a diagram or chart, then use its image files in any destination. Use the smallest suitable diagram; keep labels readable and label illustrative data.
+Use Pele for the smallest diagram or chart that answers the question. Show a
+change as before/after first; use a flowchart only when the path or branch
+itself is the evidence. Keep labels readable and label illustrative data.
+For Sideshow, go back to [Choose a primitive](../sideshow/SKILL.md#choose-a-primitive)
+and send one `kind:"mermaid"` source per diagram. The local command below is for
+files outside Sideshow, not a second publishing path.
 
 ### Render
 Resolve the bundled script relative to this skill directory. From the input's working directory:
@@ -144,8 +150,13 @@ This writes `out/diagram.verdigris.svg` (literal colours) and `out/diagram.verdi
 ### Colours
 Edit this skill's `pele/verdigris.json`: direct `--pele-*` keys and hex values, initially copied from the accepted showcase palette. The next render reads it. This does not change Herdr's theme.
 
-### Examples
-See `../../../plan/pele-showcase/src/`: `01-flowchart.mmd` for agent roles, `04-state.mmd` for Tandem, and `12-xychart.mmd` for an illustrative Usage chart. The showcase README lists all supported families and their syntax.
+### Family examples
+Choose the family by the question in the [Sideshow map](../sideshow/SKILL.md#choose-a-primitive).
+Use the [official Pele examples](https://pele.run/examples) to find syntax for
+that family, then use the [local showcase](../../../plan/pele-showcase/README.md)
+for examples already rendered by Studio. Its [source files](../../../plan/pele-showcase/src/)
+include agent roles, Tandem state, and an illustrative XY chart. Put the real
+facts of the post into the chosen form; do not present example data as evidence.
 
 ### Use the files
 Use SVG or PNG in a README, plan/research artifact or image view. Render outside the vault and deliver the file; do not write it into vault notes.
@@ -158,8 +169,10 @@ Pele outputs SVG; the script inlines CSS functions before PNG rasterisation. Wid
 ### When to use
 A document someone reads end to end: a report, spec, research write-up or
 handout, especially one with math, tables or diagrams. Also a quick, readable
-look at a `.md` file in a terminal. For a diagram alone use Pele; for something
-to review with Algorant, with versions and comments, use Sideshow.
+look at a `.md` file in a terminal. For a diagram alone use Pele. If Algorant
+is reviewing the whole document, make it with Words and link it from the short
+[Sideshow review post](../sideshow/SKILL.md#choose-a-primitive). If the short post
+itself is the entire artifact, write its Markdown in Sideshow instead.
 
 ### Render
 Resolve the bundled script relative to this skill directory. From the input's
