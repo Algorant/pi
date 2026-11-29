@@ -150,23 +150,36 @@ export function isCephTerminal(caller: HookCaller): boolean {
  * The key is the new envelope's id, even for a request that carries `reply_to`; the label is its headline
  * exactly as `headlineOf` reads it (herdra-open refuses an unfit one, which shows as a failed hook).
  */
-export async function requestStart(env: Envelope, sender: HookCaller["record"], target: TargetRead | undefined, redact = false): Promise<HookReport | undefined> {
+export async function requestStart(env: Envelope, sender: HookCaller["record"], target: TargetRead | undefined, redact = false, label?: string): Promise<HookReport | undefined> {
   const key = env.id;
+  // A label is never dropped silently: a request that is not tracked is still queued, and says the label went unused.
+  const unused = (reason: string): HookReport | undefined => label === undefined ? undefined : { edge: "request-start", key, status: "skipped", message: `the label was not used (${reason}); the request is queued as sent` };
   try {
-    if (env.kind !== "request" || env.control || !isHerdraMain({ core: env.from.core, terminal: env.from.terminal, record: sender })) return undefined;
-    if (env.to.core === env.from.core && env.to.terminal === env.from.terminal) return undefined;
+    if (env.kind !== "request" || env.control) return unused("only a plain request is tracked");
+    if (!isHerdraMain({ core: env.from.core, terminal: env.from.terminal, record: sender })) return unused("only Herdra's main terminal tracks a request");
+    if (env.to.core === env.from.core && env.to.terminal === env.from.terminal) return unused("the recipient is this terminal");
     if (!target) return { edge: "request-start", key, status: "failed", message: "the recipient was never resolved to a core, so no Ceph check or route exists" };
     if (!target.record) {
-      return target.status.state === "unknown" ? { edge: "request-start", key, status: "failed", message: `the recipient could not be verified as a Ceph: ${oneLine(target.status.msg ?? "unknown", 300)}` } : undefined;
+      return target.status.state === "unknown" ? { edge: "request-start", key, status: "failed", message: `the recipient could not be verified as a Ceph: ${oneLine(target.status.msg ?? "unknown", 300)}` } : unused("the recipient is gone, so not a verified Ceph");
     }
     const project = cephMainProject(target.record, target.status);
-    if (project === undefined) return undefined;
+    if (project === undefined) return unused("the recipient is not a live project Ceph");
     if (target.record.address !== target.route) return { edge: "request-start", key, status: "failed", message: `hc reports the recipient at ${String(target.record.address)}, not at the queried route ${target.route}` };
-    const report = await call("request-start", key, [project, target.route, headlineOf(env.body)], redact);
+    const report = await call("request-start", key, [project, target.route, headlineOf(env.body), ...(label === undefined ? [] : ["--label", label])], redact);
     return report.status === "ok" && report.message !== `r-${key}` ? { ...report, status: "failed", message: redact ? `unexpected output (expected r-${key})` : `unexpected output "${report.message}" (expected r-${key})` } : report;
   } catch (error) {
     return { edge: "request-start", key, status: "failed", message: oneLine(error instanceof Error ? error.message : String(error), 300) };
   }
+}
+
+/**
+ * A labelled non-ask request's row: `requestStart` with the label, its diagnostics redacted (never the label or an arbitrary CLI
+ * line), and a failed stage gets the same exact-id, no-resend repair guidance the ask stages carry.
+ */
+export async function startLabeledRequest(env: Envelope, sender: HookCaller["record"], target: TargetRead | undefined, label: string): Promise<HookReport | undefined> {
+  const report = await requestStart(env, sender, target, true, label);
+  if (report?.status !== "failed") return report;
+  return { ...report, message: `${report.message.replace(/[.\s]+$/, "")}; state of r-${env.id} UNKNOWN. Inspect inbox thread ${env.id} and the raw row r-${env.id} in ~/.local/state/herdra/open.jsonl before repairing; retry request-start only for this id, reusing the label from the original tool call, never a resend; a deliberate rename is an explicit row update on that row` };
 }
 
 /**
@@ -183,6 +196,20 @@ const ARGV_STRING_MAX = 131071;
 /** Room left in that argument for the row's other fields (thread link, flags, JSON punctuation), measured with margin. */
 const ARGV_RESERVE = 512;
 const HEADLINE_BYTES = 160;
+
+/**
+ * The row title Pi sends beside the brief: an ask's `question` or a request's `label`. Shape only (herdra-open owns
+ * any wording rule): one nonblank line (CR, LF, U+2028 and U+2029 are line breaks, per Herdra), at most 160 UTF-8 bytes, no control character, no leading `--` (read as a flag).
+ * The reason names the field and a size, never the text.
+ */
+export function titleRefusal(field: "question" | "label", value: string): string | undefined {
+  if (!/\S/.test(value)) return `${field} is empty or only whitespace`;
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return `${field} is not one line of plain text (it contains a line break, line or paragraph separator, or control character)`;
+  if (value.startsWith("--")) return `${field} starts with \`--\`, which herdra-open reads as a flag`;
+  const bytes = Buffer.byteLength(value);
+  if (bytes > HEADLINE_BYTES) return `${field} is ${bytes} bytes; at most ${HEADLINE_BYTES}`;
+  return undefined;
+}
 
 /**
  * herdra-open's `ask` hands the words to jq twice (`words` and `ask`) JSON-escaped in ONE `--argjson`
@@ -224,27 +251,28 @@ export async function checkAskTarget(target: string, caller: { core: string; ter
 
 /** The no-stage variants: nothing ran after the queue, so this call wrote no row; the id and the no-resend guidance are still exact. */
 const NO_STAGE = (id: string, reason: string) => `request ${id} queued; ${reason}; no row stage ran, so this call wrote no row. Do not resend: inspect inbox thread ${id}, then run request-start and ask for that id in order (never a bare ask).`;
-const INSPECT = (id: string) => `Inspect inbox thread ${id} and the raw row r-${id} in ~/.local/state/herdra/open.jsonl before repairing; repair in order (request-start, then ask on the open row), never a bare ask, never a resend.`;
+const INSPECT = (id: string, question: boolean) => `Inspect inbox thread ${id} and the raw row r-${id} in ~/.local/state/herdra/open.jsonl before repairing; repair in order (request-start, then ask on the open row), never a bare ask, never a resend${question ? ", reusing the question from the original tool call; a deliberate rename is an explicit row update on that row" : ""}.`;
 
 /**
  * After a confirmed queue of an `ask` request. One report: `ask` ok when r-<id> was opened and adopted;
  * otherwise the failed stage. The caller and recipient must be exactly the ones `checkAskTarget` saw.
  */
-export async function trackAsk(env: Envelope, sender: HookCaller["record"], read: TargetRead | undefined, words: string, plan: AskPlan): Promise<HookReport> {
+export async function trackAsk(env: Envelope, sender: HookCaller["record"], read: TargetRead | undefined, words: string, plan: AskPlan, question?: string): Promise<HookReport> {
+  const inspect = INSPECT(env.id, question !== undefined);
   const key = env.id;
   const failed = (edge: HookReport["edge"], message: string): HookReport => ({ edge, key, status: "failed", message });
   try {
     if (env.from.core !== plan.caller.core || env.from.terminal !== plan.caller.terminal) return failed("ask", NO_STAGE(key, "the sender differs from the pre-queue check"));
     if (!read?.record || read.route !== plan.address || cephMainProject(read.record, read.status) !== plan.project) return failed("ask", NO_STAGE(key, "the recipient differs from the pre-queue check"));
-    const start = await requestStart(env, sender, read, true);
+    const start = await requestStart(env, sender, read, true, question);
     if (!start) return failed("request-start", NO_STAGE(key, "request-start did not apply to this request"));
-    if (start.status !== "ok") return failed("request-start", `${start.message}; ask not run; state of r-${key} UNKNOWN. ${INSPECT(key)}`);
-    const done = await runHerdraOpen(["ask", headlineOf(env.body), "--ask", words, "--project", plan.project, "--on", read.route, "--thread", key], true);
-    if (!done.ok) return failed("ask", `ask stage NOT confirmed (${done.error}); state of r-${key} UNKNOWN. ${INSPECT(key)}`);
-    if (done.out !== `r-${key}`) return failed("ask", `ask stage printed unexpected output (expected r-${key}); state of r-${key} UNKNOWN. ${INSPECT(key)}`);
+    if (start.status !== "ok") return failed("request-start", `${start.message}; ask not run; state of r-${key} UNKNOWN. ${inspect}`);
+    const done = await runHerdraOpen(["ask", headlineOf(env.body), "--ask", words, "--project", plan.project, "--on", read.route, "--thread", key, ...(question === undefined ? [] : ["--question", question])], true);
+    if (!done.ok) return failed("ask", `ask stage NOT confirmed (${done.error}); state of r-${key} UNKNOWN. ${inspect}`);
+    if (done.out !== `r-${key}`) return failed("ask", `ask stage printed unexpected output (expected r-${key}); state of r-${key} UNKNOWN. ${inspect}`);
     return { edge: "ask", key, status: "ok", message: `r-${key} opened and adopted as an ask (two writes; words stored exactly as sent)` };
   } catch (error) {
-    return failed("ask", `${oneLine(error instanceof Error ? error.message : String(error), 200)}; state of r-${key} UNKNOWN. ${INSPECT(key)}`);
+    return failed("ask", `${oneLine(error instanceof Error ? error.message : String(error), 200)}; state of r-${key} UNKNOWN. ${inspect}`);
   }
 }
 
