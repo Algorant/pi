@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { hcEndpoint, isHc } from "../pi-herdr/core.ts";
 import { isCephTerminal } from "../pi-herdr/herdra-work.ts";
 import { NSTAR_INBOX } from "../pi-agency/nstar-note.ts";
-import { classify, failureGroups, FAILURE_BINDING, FAILURE_CALL, FAILURE_GROUPS_EVENT, FAILURE_MEMORY_EVENT, FAILURE_SCOPE, isCephRequest, resultText, sessionScope, type FailureGroupsRequest, type FailureRecord } from "./failure-summary";
+import { admitTrackingFailure, classify, failureGroups, FAILURE_BINDING, FAILURE_CALL, FAILURE_GROUPS_EVENT, FAILURE_MEMORY_EVENT, FAILURE_SCOPE, isCephRequest, resultText, sessionScope, TEMPLATES, type FailureGroupsRequest, type FailureRecord } from "./failure-summary";
 
 type FailedCall = { toolName: string; detail: string };
 
@@ -124,6 +124,13 @@ export function registerFailedCallContext(pi: ExtensionAPI): void {
 	pi.on("tool_execution_end", async (event) => {
 		const captured = scopes.get(event.toolCallId) ?? null;
 		scopes.delete(event.toolCallId);
+		if (!event.isError && event.parentToolCallId === undefined) {
+			const tracking = admitTrackingFailure({ type: "message", message: { role: "toolResult", toolCallId: event.toolCallId, toolName: event.toolName, details: (event.result as any)?.details } });
+			if (tracking) {
+				records.set(tracking.id, { ...tracking, scope: captured });
+				failedCalls.push({ toolName: tracking.tool, detail: TEMPLATES[tracking.code] });
+			}
+		}
 		if (event.isError) records.set(event.toolCallId, { id: event.toolCallId, tool: event.toolName, code: classify(resultText(event.result), event.toolName), scope: captured });
 		if (!event.isError || event.parentToolCallId !== undefined) return;
 		failedCalls.push({

@@ -2,10 +2,10 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 /**
  * Automatic failed-call summaries for completed work (task-836): Worker ready, helper final and an
- * explicitly marked manus final. Only structured tool failures count (a tool result with isError, or a
- * failed nested call Pi records on its caller). Nothing from error text, arguments or output ever
- * leaves this module except a fixed template chosen from a closed set of codes; the tool name is
- * kept only when it is a registered tool. Pure functions, so every caller may import them freely.
+ * explicitly marked manus final. Only structured tool failures count (a tool result with isError, a
+ * failed nested call Pi records on its caller, or a typed failed tracking stage). Raw ordinary error
+ * text is available only transiently from the offline admission API for narrow cause classification;
+ * summaries export fixed templates and checked tool names, never arguments or tracking diagnostics.
  * There is no count, size or group cap anywhere (task-852): flood prevention is not this summary's job.
  */
 export const FAILURE_SCOPE = "failure-scope";
@@ -31,13 +31,43 @@ export const TEMPLATES = {
   "timeout": "command timed out",
   "script": "script failed",
   "manus-working": "Manus is working; wait for its delivery before finish.",
+  "tracking-request-start-timeout": "request-start tracking timed out",
+  "tracking-request-start-other": "request-start tracking failed",
+  "tracking-ask-timeout": "ask tracking timed out",
+  "tracking-ask-other": "ask tracking failed",
   "error": "tool reported an error",
 } as const;
 export type FailureCode = keyof typeof TEMPLATES;
+const CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/** Shared live/replay admission for a persisted top-level agent_send result; nested-call metadata never contains details. */
+export function admitTrackingFailure(value: unknown): FailureRecord | undefined {
+  const entry = value as { type?: string; message?: any };
+  const message = entry?.message ?? entry;
+  if (message?.role !== "toolResult" || message.isError === true || message.toolName !== "agent_send" || typeof message.toolCallId !== "string" || !CALL_ID.test(message.toolCallId)) return undefined;
+  const hook = message.details?.herdraHook;
+  if (!hook || hook.status !== "failed" || (hook.edge !== "request-start" && hook.edge !== "ask") || (hook.failureReason !== "timeout" && hook.failureReason !== "other")) return undefined;
+  return { id: message.toolCallId, tool: "agent_send", code: `tracking-${hook.edge}-${hook.failureReason}` as FailureCode };
+}
 
 const TOOL = /^[A-Za-z0-9_.-]{1,64}$/;
 const ORIGIN = /^[A-Za-z0-9_.:-]{1,64}$/;
 const UNREGISTERED = "unregistered";
+/** First-party extension tools accepted by offline consumers; unknown transcript names never become tool labels. */
+export const FIRST_PARTY_TOOL_NAMES = Object.freeze([
+  "bash", "read", "edit", "write", "find", "grep", "codemode",
+  "agent_send", "ask_me", "code_search", "dendra_start", "fetch_content", "get_search_content", "history", "manage_todo_list",
+  "memory_check", "memory_edit", "memory_read", "memory_search", "memory_trash", "memory_write", "manus_start", "ceph_start",
+  "scriptify", "sideshow_add_surface", "sideshow_edit_surface", "sideshow_get_post", "sideshow_list_posts", "sideshow_publish_post",
+  "sideshow_reply_to_user", "sideshow_update_post", "sideshow_upload_asset", "sideshow_wait_for_feedback", "tandem_accord",
+  "tandem_add", "tandem_close", "tandem_init", "tandem_read", "tandem_review", "tandem_rules", "tandem_status", "tandem_sync",
+  "tandem_update", "worker_ask", "worker_answer", "worker_discard", "worker_finish", "worker_feedback", "worker_handoff", "worker_pause",
+  "worker_progress", "worker_recover", "worker_report", "worker_resume", "worker_status", "report", "web_search", "x_bookmarks",
+] as const);
+const FIRST_PARTY_TOOL_SET: ReadonlySet<string> = new Set(FIRST_PARTY_TOOL_NAMES);
+export function normalizeFailureToolName(name: unknown, known: ReadonlySet<string> = FIRST_PARTY_TOOL_SET): string {
+  return typeof name === "string" && TOOL.test(name) && known.has(name) ? name : UNREGISTERED;
+}
 
 /** One assignment's failures: [tool, code, count] triples. `cut`: Pi's own nested-call record was incomplete, so counts are lower bounds. */
 export type FailureOrigin = { id: string; calls: [string, FailureCode, number][]; cut?: true };
@@ -68,12 +98,10 @@ const textOf = (content: unknown): string => Array.isArray(content)
   ? content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n") : "";
 export const resultText = (result: unknown): string => textOf((result as { content?: unknown } | null)?.content);
 
-const toolName = (name: unknown, known: ReadonlySet<string>): string => typeof name === "string" && TOOL.test(name) && known.has(name) ? name : UNREGISTERED;
-
 function origin(id: string, records: FailureRecord[], cut: boolean, known: ReadonlySet<string>): FailureOrigin | undefined {
   const counts = new Map<string, [string, FailureCode, number]>();
   for (const record of records) {
-    const tool = toolName(record.tool, known);
+    const tool = normalizeFailureToolName(record.tool, known);
     const key = `${tool}\u0000${record.code}`;
     const entry = counts.get(key);
     if (entry) entry[2] += 1; else counts.set(key, [tool, record.code, 1]);
@@ -119,18 +147,22 @@ export function mergeFailures(parts: Array<Failures | undefined>): Failures | un
 }
 
 type Entry = { type?: string; customType?: string; data?: any; details?: any; message?: any };
+export type AdmittedFailureCall = FailureRecord & { detail?: string };
+export type AdmittedFailureCalls = { calls: AdmittedFailureCall[]; complete: boolean };
 
-/** Failed calls of the entries from `start` on: tool results with isError and failed nested calls Pi recorded on their caller. `cut`: Pi's own nested record lost calls. */
-function scan(entries: readonly Entry[], start: number): { records: Map<string, FailureRecord>; cut: boolean } {
-  const records = new Map<string, FailureRecord>();
+/** Canonical persisted admission: top-level tool errors, Pi-recorded nested errors, and typed tracking outcomes. `detail` is transient ordinary error text for narrow internal cause classification; tracking never supplies it. */
+function scan(entries: readonly Entry[], start: number): { records: Map<string, AdmittedFailureCall>; cut: boolean } {
+  const records = new Map<string, AdmittedFailureCall>();
   let cut = false;
   for (const entry of entries.slice(start)) {
     const message = entry.type === "message" ? entry.message : undefined;
     if (message?.role !== "toolResult") continue;
-    if (message.isError === true && typeof message.toolCallId === "string") records.set(message.toolCallId, { id: message.toolCallId, tool: message.toolName, code: classify(textOf(message.content), message.toolName) });
+    if (message.isError === true && typeof message.toolCallId === "string") records.set(message.toolCallId, { id: message.toolCallId, tool: message.toolName, code: classify(textOf(message.content), message.toolName), detail: textOf(message.content) });
+    const tracking = admitTrackingFailure(entry);
+    if (tracking) records.set(tracking.id, tracking);
     const nested = message.nestedCalls;
     if (nested?.complete === false) cut = true;
-    for (const call of nested?.calls ?? []) if (call?.status === "error" && typeof call.id === "string") records.set(call.id, { id: call.id, tool: call.name, code: classify(typeof call.error === "string" ? call.error : "", call.name) });
+    for (const call of nested?.calls ?? []) if (call?.status === "error" && typeof call.id === "string") records.set(call.id, { id: call.id, tool: call.name, code: classify(typeof call.error === "string" ? call.error : "", call.name), detail: typeof call.error === "string" ? call.error : "" });
   }
   return { records, cut };
 }
@@ -156,19 +188,25 @@ export type FailureGroupsRequest = { session: string; groups?: FailureGroup[]; c
  * not-yet-persisted calls. `complete` is false when Pi's own nested record lost calls. Undefined when the session has
  * no marker, so a missing provenance is never reported as a clean history.
  */
-export function failureGroups(entries: readonly Entry[], sessionId: string, pending: readonly FailureRecord[], known: ReadonlySet<string>): { groups: FailureGroup[]; complete: boolean } | undefined {
+export function admittedFailureCalls(entries: readonly Entry[], sessionId: string, pending: readonly FailureRecord[] = [], known: ReadonlySet<string> = FIRST_PARTY_TOOL_SET): AdmittedFailureCalls | undefined {
   const start = entries.findIndex((entry) => entry.type === "custom" && entry.customType === FAILURE_SCOPE && entry.data?.session === sessionId);
   if (start < 0) return undefined;
   const { records, cut } = scan(entries, start + 1);
   for (const record of pending) if (!records.has(record.id)) records.set(record.id, record);
+  return { calls: [...records.values()].map((record) => ({ ...record, tool: normalizeFailureToolName(record.tool, known) })), complete: !cut };
+}
+
+export function failureGroups(entries: readonly Entry[], sessionId: string, pending: readonly FailureRecord[] = [], known: ReadonlySet<string> = FIRST_PARTY_TOOL_SET): { groups: FailureGroup[]; complete: boolean } | undefined {
+  const admitted = admittedFailureCalls(entries, sessionId, pending, known);
+  if (!admitted) return undefined;
   const groups = new Map<string, FailureGroup>();
-  for (const record of records.values()) {
-    const tool = toolName(record.tool, known);
+  for (const record of admitted.calls) {
+    const tool = normalizeFailureToolName(record.tool, known);
     const signature = `${tool}/${record.code}`;
     const group = groups.get(signature);
     if (group) group.count += 1; else groups.set(signature, { signature, tool, code: record.code, error: TEMPLATES[record.code], count: 1 });
   }
-  return { groups: [...groups.values()].sort((a, b) => b.count - a.count || a.signature.localeCompare(b.signature)), complete: !cut };
+  return { groups: [...groups.values()].sort((a, b) => b.count - a.count || a.signature.localeCompare(b.signature)), complete: admitted.complete };
 }
 
 const REQUEST_ID = /^m[0-9a-f]{8}$/;

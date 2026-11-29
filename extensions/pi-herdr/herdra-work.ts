@@ -28,7 +28,7 @@ const UNDO_MAX_BYTES = 300;
 
 /** The caller's own `hc get` payload with its address and core: both owner paths already hold them. */
 export type HookCaller = { core: string; terminal: string; record: { state?: string; parent?: unknown; status?: { app?: string }; labels?: Record<string, string> } };
-export type HookReport = { edge: "work-start" | "work-done" | "request-start" | "ask"; key: string; status: "ok" | "failed" | "skipped"; message: string };
+export type HookReport = { edge: "work-start" | "work-done" | "request-start" | "ask"; key: string; status: "ok" | "failed" | "skipped"; message: string; failureReason?: "timeout" | "other" };
 
 /**
  * The current Herdra main terminal, read from its actual `hc get` payload (its hc name is null, so a name
@@ -57,23 +57,23 @@ const oneLine = (value: string, max: number): string => {
 };
 
 /** `redact` keeps the call's arguments (Algorant's words) out of the failure text: only the exit code, never stderr or the command line. */
-async function runHerdraOpen(args: string[], redact = false): Promise<{ ok: true; out: string } | { ok: false; error: string }> {
+async function runHerdraOpen(args: string[], redact = false): Promise<{ ok: true; out: string } | { ok: false; error: string; reason: "timeout" | "other" }> {
   try {
     const { stdout } = await execFileAsync(HERDRA_OPEN, args, { encoding: "utf8", timeout: HOOK_TIMEOUT_MS, maxBuffer: 64 * 1024 });
     return { ok: true, out: stdout.trim().split("\n")[0] ?? "" };
   } catch (error) {
-    const failure = error as { code?: unknown; killed?: boolean; stderr?: string; message?: string };
-    if (failure.code === "ENOENT") return { ok: false, error: `herdra-open not found at ${HERDRA_OPEN}` };
-    if (failure.killed) return { ok: false, error: `timed out after ${HOOK_TIMEOUT_MS / 1000} s; the row state is unknown` };
-    if (redact) return { ok: false, error: `exit ${String(failure.code)}` };
+    const failure = error as { code?: unknown; killed?: boolean; signal?: string | null; stderr?: string; message?: string };
+    if (failure.code === "ENOENT") return { ok: false, error: `herdra-open not found at ${HERDRA_OPEN}`, reason: "other" };
+    if (failure.killed === true && failure.signal === "SIGTERM") return { ok: false, error: `timed out after ${HOOK_TIMEOUT_MS / 1000} s; the row state is unknown`, reason: "timeout" };
+    if (redact) return { ok: false, error: `exit ${String(failure.code)}`, reason: "other" };
     const stderr = oneLine(failure.stderr ?? "", 300);
-    return { ok: false, error: `exit ${String(failure.code)}${stderr ? `: ${stderr}` : failure.message ? `: ${oneLine(failure.message, 300)}` : ""}` };
+    return { ok: false, error: `exit ${String(failure.code)}${stderr ? `: ${stderr}` : failure.message ? `: ${oneLine(failure.message, 300)}` : ""}`, reason: "other" };
   }
 }
 
 async function call(edge: HookReport["edge"], key: string, args: string[], redact = false): Promise<HookReport> {
   const done = await runHerdraOpen([edge, key, ...args], redact);
-  return done.ok ? { edge, key, status: "ok", message: done.out || "done" } : { edge, key, status: "failed", message: done.error };
+  return done.ok ? { edge, key, status: "ok", message: done.out || "done" } : { edge, key, status: "failed", message: done.error, failureReason: done.reason };
 }
 
 /**
@@ -166,7 +166,7 @@ export async function requestStart(env: Envelope, sender: HookCaller["record"], 
     if (project === undefined) return unused("the recipient is not a live project Ceph");
     if (target.record.address !== target.route) return { edge: "request-start", key, status: "failed", message: `hc reports the recipient at ${String(target.record.address)}, not at the queried route ${target.route}` };
     const report = await call("request-start", key, [project, target.route, headlineOf(env.body), ...(label === undefined ? [] : ["--label", label])], redact);
-    return report.status === "ok" && report.message !== `r-${key}` ? { ...report, status: "failed", message: redact ? `unexpected output (expected r-${key})` : `unexpected output "${report.message}" (expected r-${key})` } : report;
+    return report.status === "ok" && report.message !== `r-${key}` ? { ...report, status: "failed", message: redact ? `unexpected output (expected r-${key})` : `unexpected output "${report.message}" (expected r-${key})`, failureReason: "other" } : report;
   } catch (error) {
     return { edge: "request-start", key, status: "failed", message: oneLine(error instanceof Error ? error.message : String(error), 300) };
   }
@@ -266,10 +266,10 @@ export async function trackAsk(env: Envelope, sender: HookCaller["record"], read
     if (!read?.record || read.route !== plan.address || cephMainProject(read.record, read.status) !== plan.project) return failed("ask", NO_STAGE(key, "the recipient differs from the pre-queue check"));
     const start = await requestStart(env, sender, read, true, question);
     if (!start) return failed("request-start", NO_STAGE(key, "request-start did not apply to this request"));
-    if (start.status !== "ok") return failed("request-start", `${start.message}; ask not run; state of r-${key} UNKNOWN. ${inspect}`);
+    if (start.status !== "ok") return { ...failed("request-start", `${start.message}; ask not run; state of r-${key} UNKNOWN. ${inspect}`), ...(start.failureReason ? { failureReason: start.failureReason } : {}) };
     const done = await runHerdraOpen(["ask", headlineOf(env.body), "--ask", words, "--project", plan.project, "--on", read.route, "--thread", key, ...(question === undefined ? [] : ["--question", question])], true);
-    if (!done.ok) return failed("ask", `ask stage NOT confirmed (${done.error}); state of r-${key} UNKNOWN. ${inspect}`);
-    if (done.out !== `r-${key}`) return failed("ask", `ask stage printed unexpected output (expected r-${key}); state of r-${key} UNKNOWN. ${inspect}`);
+    if (!done.ok) return { ...failed("ask", `ask stage NOT confirmed (${done.error}); state of r-${key} UNKNOWN. ${inspect}`), failureReason: done.reason };
+    if (done.out !== `r-${key}`) return { ...failed("ask", `ask stage printed unexpected output (expected r-${key}); state of r-${key} UNKNOWN. ${inspect}`), failureReason: "other" };
     return { edge: "ask", key, status: "ok", message: `r-${key} opened and adopted as an ask (two writes; words stored exactly as sent)` };
   } catch (error) {
     return failed("ask", `${oneLine(error instanceof Error ? error.message : String(error), 200)}; state of r-${key} UNKNOWN. ${inspect}`);
