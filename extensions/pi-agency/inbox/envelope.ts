@@ -274,7 +274,7 @@ export function readEvents(): LogEvent[] {
 }
 
 /** The open index: `{ v, stamp, open }`. The stamp names the journal state it reflects. */
-type OpenIndex = { v: 1; stamp: string; open: MessageView[] };
+type OpenIndex = { v: 2; stamp: string; open: MessageView[] };
 const journalStat = () => { try { return statSync(LOG_PATH); } catch { return { size: 0, mtimeMs: 0 }; } };
 /** Size and modification time identify a journal state: any append, truncation or replacement changes one. */
 const stampOf = (stat: { size: number; mtimeMs: number }) => `${stat.size}:${stat.mtimeMs}`;
@@ -282,15 +282,15 @@ const stampOf = (stat: { size: number; mtimeMs: number }) => `${stat.size}:${sta
 function readOpenIndex(): OpenIndex | undefined {
   let index: any;
   try { index = JSON.parse(readFileSync(OPEN_PATH, "utf8")); } catch { return undefined; }
-  if (index?.v !== 1 || typeof index.stamp !== "string" || !Array.isArray(index.open)) return undefined;
+  if (index?.v !== 2 || typeof index.stamp !== "string" || !Array.isArray(index.open)) return undefined;
   const entries: any[] = index.open;
   if (!entries.every((view) => view && typeof view.id === "string" && typeof view.at === "string" && typeof view.body === "string" && typeof view.from?.terminal === "string" && typeof view.to?.terminal === "string")) return undefined;
-  return { v: 1, stamp: index.stamp, open: entries.map((view) => ({ ...view, headline: headlineOf(view.body) })) };
+  return { v: 2, stamp: index.stamp, open: entries.map((view) => ({ ...view, headline: headlineOf(view.body) })) };
 }
 
 /** No headline is stored anywhere: it is body line 1, derived on every read. */
 function writeOpenIndex(open: MessageView[], stamp: string): void {
-  writeAtomic(OPEN_PATH, JSON.stringify({ v: 1, stamp, open: open.map(({ headline, ...view }) => view) }), 0o644);
+  writeAtomic(OPEN_PATH, JSON.stringify({ v: 2, stamp, open: open.map(({ headline, ...view }) => view) }), 0o644);
 }
 
 /**
@@ -331,6 +331,10 @@ function applyOpenEvent(open: MessageView[], event: LogEvent): MessageView[] {
       break;
     }
     case "deliver": {
+      // Remote deliveries carry the envelope, so a reply closes its parent at the same
+      // journal event as replay. Local deliveries are id-only and cannot close again
+      // after a parent was explicitly reopened since the reply was sent.
+      if (event.env?.reply_to) byId.delete(event.env.reply_to);
       const id = event.env?.id ?? event.id;
       const view = byId.get(id) ?? (event.env ? viewOf(event.env) : undefined);
       if (!view) break; // a message this journal never saw sent or received, e.g. a result from afar
