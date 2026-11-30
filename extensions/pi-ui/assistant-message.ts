@@ -17,6 +17,8 @@ import { decorateDecisionBoxes } from "./decision-box";
  *   no fill and no icon, only for the approved vocabulary (the ask-me table minus
  *   `Needs You`); anything else stays literal. `[[TLDR]]` is such a word too, and
  *   the closing TLDR paragraph of a settled reply sits under one faint rule.
+ * - The task-state words in `MARKS` (task-889) are drawn instead as a tinted
+ *   mark and bold label, with no dot; see `MARKS`.
  * - Ordinary `**bold**` keeps its asterisks and is drawn in the theme text
  *   color; on a line that leads with `[[Decision]]` it is ochre at normal weight.
  *   Approved-word lead-ins (`**Git state:**`) are muted and not bold.
@@ -102,6 +104,26 @@ const TINTS: Record<string, FgRole> = Object.fromEntries(
 );
 
 const isAssistantWord = (word: string): boolean => Object.hasOwn(PILL_WORDS, word) && word !== ASSISTANT_EXCLUDED;
+
+/**
+ * Task-state marks (task-889, option A of herdra task-320): an explicit
+ * `[[Word]]` from this table, assistant-only, is drawn as its mark and bold
+ * label in one theme-role tint, joined by a non-breaking space, with no fill and
+ * no trailing dot. The same mark and tint lead a standalone `## Word` heading.
+ * `Look`, `Decide` and `Approve` name kinds of review (Nerd Font eye, scales,
+ * thumbs-up); they do not replace the `[[Decision]]` prompt or `## Decision`.
+ */
+const MARKS: Record<string, { mark: string; tint: FgRole }> = {
+  Review: { mark: "◆", tint: "warning" },
+  Working: { mark: "●", tint: "mdLink" },
+  Blocked: { mark: "⊘", tint: "error" },
+  "Up next": { mark: "○", tint: "muted" },
+  Done: { mark: "✓", tint: "accent" },
+  Look: { mark: "\u{F06E}", tint: "warning" },
+  Decide: { mark: "\u{F24E}", tint: "warning" },
+  Approve: { mark: "\u{F164}", tint: "warning" },
+};
+const isMarkWord = (word: string): boolean => Object.hasOwn(MARKS, word);
 const tintOf = (word: string): FgRole => (Object.hasOwn(TINTS, word) ? TINTS[word] : "muted");
 
 const TREE_TONE: FgRole = "muted";
@@ -176,8 +198,15 @@ function quietWord(theme: Theme, word: string): string {
   return `${theme.bold(theme.fg(tintOf(word), word))}${PAD}${theme.fg("muted", "·")}`;
 }
 
+/** Task-state mark: mark and bold label in the word's tint, one unbreakable token. */
+function markedWord(theme: Theme, word: string): string {
+  const { mark, tint } = MARKS[word];
+  return `${theme.fg(tint, `${mark}${PAD}`)}${theme.bold(theme.fg(tint, word.replaceAll(" ", PAD)))}`;
+}
+
 function replaceAssistantPills(theme: Theme, text: string): string {
   return text.replace(PILL_RE, (match, name: string) => {
+    if (isMarkWord(name)) return markedWord(theme, name);
     return isAssistantWord(name) ? quietWord(theme, name) : match;
   });
 }
@@ -188,7 +217,7 @@ function decorateText(theme: Theme, text: string, decisionLine: boolean): string
     if (decisionLine) return theme.fg("warning", inner);
     return `**${theme.fg("text", inner)}**`;
   });
-  return replaceAssistantPills(theme, out).replace(/✓|✗/g, (mark) => theme.fg(mark === "✓" ? "accent" : "error", mark));
+  return replaceAssistantPills(theme, out.replace(/✓|✗/g, (mark) => theme.fg(mark === "✓" ? "accent" : "error", mark)));
 }
 
 function decorateProtectedLine(line: string, decorate: (text: string) => string, protectedRe: RegExp): string {
@@ -249,7 +278,7 @@ const BLOCK_START_RE = /^(?: {4,}|\t|\s*(?:```|~~~|>|#|<|\[[^\]]+\]:|[-+*][ \t]|
 
 function headingWord(line: string): string | undefined {
   const word = HEADING_RE.exec(line)?.[1];
-  return word && isAssistantWord(word) ? word : undefined;
+  return word && (isAssistantWord(word) || isMarkWord(word)) ? word : undefined;
 }
 
 /** True when the next content line may sit directly under the heading without changing either block. */
@@ -290,8 +319,8 @@ function paintRule(theme: Theme, tint: FgRole, fill: string): string {
 
 /** Bold tinted word and a faint rule filling the line; the rule is left out when under MIN_RULE cells remain, so it can never wrap. */
 function renderHeading(theme: Theme, word: string, availableWidth: number): string {
-  const tint = tintOf(word);
-  const label = theme.bold(theme.fg(tint, word));
+  const tint = isMarkWord(word) ? MARKS[word].tint : tintOf(word);
+  const label = isMarkWord(word) ? markedWord(theme, word) : theme.bold(theme.fg(tint, word));
   const fillWidth = availableWidth - visibleWidth(label) - 1;
   return fillWidth < MIN_RULE ? label : `${label} ${paintRule(theme, tint, "─".repeat(fillWidth))}`;
 }
