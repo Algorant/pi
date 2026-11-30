@@ -41,7 +41,7 @@ Never stage, commit, push, edit, delete, or rename `.tandem/` or the `tandem` br
 | Owner discarded it, `retry` | `accord release <id> --disposition discarded --note <why>` | up next |
 | Owner discarded it, `landed` / `dropped` | `complete <id> --note` / `cancel <id> --note` | done / canceled |
 
-It answers with one line, `<id> → <state>.` or `task not moved: …`, which the announcing tool appends to its result; it never throws into that tool. Helpers, Task-free work and an owner's own work announce nothing; owners move those by hand.
+It answers with one line, `<id> → <state>.` or `task not moved: …`, which the announcing tool appends to its result; it never throws into that tool. A finish or discard whose Task is already closed (in Logs, for example completed by Algorant first) writes nothing and answers nothing. Helpers, Task-free work and an owner's own work announce nothing; owners move those by hand.
 
 ## /task
 

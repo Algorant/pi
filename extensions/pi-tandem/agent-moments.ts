@@ -36,13 +36,17 @@ export function momentCommand(m: AgentMoment): { args: string[]; shows: string }
 	}
 }
 
-/** Runs the moment's command on the agent's board: a one-line outcome either way. */
+/**
+ * Runs the moment's command on the agent's board: a one-line outcome either way. A finish or discard
+ * whose task is already closed (in Logs, for example completed by Algorant first) has nothing to do: no line.
+ */
 export async function moveTask(m: AgentMoment): Promise<string | undefined> {
 	let command: ReturnType<typeof momentCommand>;
 	try { command = momentCommand(m); }
 	catch (error) { return `task not moved: ${line(error instanceof Error ? error.message : String(error))}`; }
 	if (!command) return undefined;
 	try {
+		if ((m.moment === "finished" || m.moment === "discarded") && (await tandemJson(["show", m.taskId, "--json"], m.board)).location === "logs") return undefined;
 		await tandemJson([...command.args, "--json"], m.board);
 		return `${m.taskId} → ${command.shows}.`;
 	} catch (error) {
