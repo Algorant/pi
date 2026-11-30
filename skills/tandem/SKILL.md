@@ -9,7 +9,7 @@ Tandem is the one task list. Use the `tandem` CLI/tools; never edit `.tandem/`.
 - Fill in as you learn: `tandem update <id> --acceptance … --body … --related-file …`.
 - Waiting on something: `tandem accord block <id> --note "<on what>"`, then `resume` when it clears.
 - Needs Algorant's choice: `tandem review <id> --note "<question>"`; his answer: `tandem accord rework <id> --note "<answer>"`.
-- Done: `tandem accord deliver <id> --summary … --evidence …`, then the owner runs `tandem complete <id>`. Dropped: `tandem cancel <id> --note …`.
+- Done: agent work moves itself (start → in progress, blocked → blocked, finish → done, discard → per its outcome: retry → up next, landed → done, dropped → canceled). For your own work, `tandem complete <id> --note …`. Dropped: `tandem cancel <id> --note …`.
 - Work grows: add subtasks (`--parent <id>`). No Epics unless Algorant asks.
 - Papercuts only when Algorant asks. No reminders, triage passes or digests.
 - Decisions are ADRs only (a lasting architecture choice), set `accepted` when made.

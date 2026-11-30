@@ -247,7 +247,17 @@ Task-free Worker/manus starts require it; otherwise it falls back to the Task ti
 scriptify); there is no registry. The hc name, and a Worker's or manus's
 branch, is the label's slug (`cleaner-alert-cards`), `-2`, `-3`… when a live hc
 terminal, any Worker's durable name or a branch of that repo already has it.
-Labels never depend on a Task id; a Task id rides in the `task=` label. A Ceph
+Labels never depend on a Task id; a Task id rides in the `task=` label
+(`<board>:<task-id>`), set at a Worker's or manus's launch and kept for its whole
+life: every Worker invocation is launched with it and the child closes at finish or
+discard, so it clears with the terminal. `handed=1` sits beside it while the agent's
+work is with its owner (task-887); Herdra's list shows Working only when `task=` is
+set and `handed` is absent. A Worker sets it on its own terminal when its report
+(ready, plan or needs-input) or question is saved; a continuation to a kept terminal
+removes it in the same relabel (`handed=`), and any other continuation starts a new
+invocation without it. A manus has no typed delivery: `handed.ts` sets it when a
+manus turn ends after an `agent_send` result to its `starter=` route, and removes it
+at the start of the next turn the inbox starts. Both use the ordinary `hc label` path. A Ceph
 keeps its project as hc name (its route); its label defaults to
 "<project> Ceph". Scriptify's app-created terminal is the other exception:
 its readable native label names it at its address, with no fabricated hc name.
@@ -633,7 +643,7 @@ Files left by the retired legacy Worker runtime are not read.
   creates anything, blocks on pre-switch/pre-start, and dispatches
   post-start/post-switch in the background, so hooks run exactly once and
   pre-start finishes before Pi starts. A lifecycle failure after creation keeps
-  the checkout for inspection. It writes the pending record (no Tandem write), then runs
+  the checkout for inspection. It writes the pending record, then runs
   `hc run --bg --rm --no-notify --outlive-parent --name <worker> --cwd <checkout>
   --label pi.worker.invocation=<id> --label kind=worker --label task=<project>:<taskId>
   --label label=<label> -- child-exit pi <owner's -e set> --session-id <id>
@@ -660,7 +670,7 @@ Files left by the retired legacy Worker runtime are not read.
   invocation is relabelled to the new invocation and continued in place; an
   unkept live one that is still starting/closing is refused. Plan approval
   (a plan handoff needs `approve:true` again) and question IDs are unchanged;
-  continuation writes no Tandem. Each delivery
+  continuation announces `resumed`. Each delivery
   records its exact direction (start prompt, feedback, approval or answer) and
   the delivery whose typed handoff it answers; it reached the Worker exactly
   when that invocation acknowledged its start. A refused send/launch fails the delivery, an
@@ -674,7 +684,7 @@ Files left by the retired legacy Worker runtime are not read.
   invocation, carrying only owner data, with no relabel, so a running
   invocation's late handoff and notice reach the new owner. `worker_status`
   shows its terminal, runtime and `report · delivery` state; `worker_pause`
-  marks its control paused (no Tandem write), interrupts and confirms
+  marks its control paused (announced as `paused`), interrupts and confirms
   it stopped working (a handoff published first still wins).
 - `worker_recover` also adopts a **manus** whose starter terminal a restart
   replaced, and `worker_finish`/`worker_discard` run that same adoption in place
@@ -698,8 +708,7 @@ Files left by the retired legacy Worker runtime are not read.
 - A ready `worker_report` runs the checks once in the Worker checkout
   (`git diff --check` from the captured base plus the project's rule check
   commands) and records their exit codes against the reported HEAD in the
-  immutable report (`checks`; a failure is recorded, not hidden). It writes no
-  Tandem. Its owner notice carries the report,
+  immutable report (`checks`; a failure is recorded, not hidden). Its owner notice carries the report,
   the diffstat and a short diff (at most 120 lines / 8000 characters, with a
   `[diff cut: …]` marker naming the full `git diff` command), so the owner can
   review and call `worker_finish` without another read.
@@ -715,8 +724,9 @@ Files left by the retired legacy Worker runtime are not read.
   A retry resumes unfinished steps only.
   Removal stamps its intent first; a retry after a lost marker accepts the step
   only from that intent plus observed Git state (checkout unregistered and
-  gone), never from absence alone. Neither tool writes Tandem: the owner
-  delivers and completes any linked Task with the tandem CLI. One
+  gone), never from absence alone. A Task-backed `worker_discard` requires
+  `outcome` (`retry`, `landed` or `dropped`), checked before any side effect; a
+  Task-free one refuses it. One
   owner's lifecycle tools for the same Worker run one at a time.
 - The merge itself is serialized per repository across every owner Pi on the
   machine (`integrateSource`, `pi-agency/workers/shared.ts`): `flock(1)` runs one
@@ -742,7 +752,35 @@ Files left by the retired legacy Worker runtime are not read.
   any other Pi is refused by name. Finish runs the baseline diff-check plus the
   project's rule check commands at the manus HEAD; a failing check blocks the merge.
 - Explicit worktree:false refuses a second active worktree-less Worker on the same checkout. Source and target are that checkout, launch HEAD is the diff base. Finish accepts committed work there without merging and closes only its child; finish/discard retain shared checkout/branch and uncommitted work. No lock or queue. The shared accepted range covers commits since dispatch; owners coordinate other actors there.
-- No Worker or manus report, continuation, recovery, pause, finish or discard writes Tandem. needsAlgorant and originating thread survive recovery. worker_status/handoff/recover/resume accept an unambiguous label or hc name; recovery taskId is optional and must match when supplied. Receipts retain label, optional Task, originating thread, accepted git range and revert. Uncommitted work cannot be ready: it is preserved and reported needs-input.
+- Tasks move with their agents (below). needsAlgorant and originating thread survive recovery. worker_status/handoff/recover/resume accept an unambiguous label or hc name; recovery taskId is optional and must match when supplied. Receipts retain label, optional Task, originating thread, accepted git range and revert. Uncommitted work cannot be ready: it is preserved and reported needs-input.
+
+### Tasks move with their agents (task-887)
+
+pi-herdr never names the task list. After each step is saved it sends one typed
+in-process announcement, `AGENT_MOMENT_EVENT` (`pi-agency/agent-moments.ts`):
+moment, board (the project checkout), Task id, agent name and role, plus the
+handoff kind, reason or summary, the finish receipt's merge range, target tip and
+revert, and a discard's outcome. Only Task-backed Workers and manus announce;
+Task-free and helper launches send nothing. The announcement awaits its listeners,
+so a Worker that closes right after its report cannot cut the write short. The
+listener is pi-tandem's `agent-moments.ts`, which runs one tandem command per moment.
+Seven places announce:
+
+| Where | Moment |
+|---|---|
+| `dendra_start` Worker launch | `started` |
+| `manus_start` launch | `started` |
+| Worker handoff saved (`worker_report`, `worker_ask`; a turn that ended without either, unless paused or discarding) | `handed-back` with `ready`, `plan`, `needs-input`, `question` or `crashed` |
+| `worker_pause` (only when it actually paused) | `paused` |
+| `worker_feedback`, `worker_answer`, `worker_resume` new delivery cycle | `resumed` |
+| `worker_finish` (the call that completes it; an already-finished receipt announces nothing) | `finished` |
+| `worker_discard` | `discarded` with `outcome` |
+
+A listener's one-line outcome ("<task> → done." or "task not moved: …") is appended to
+the tool's result and shown on its card; a failed write never fails a launch, merge
+or discard. A crash outcome, having no tool result, is shown as a notification.
+A manus reports "blocked" with an ordinary message, so it blocks its own Task with
+the tandem command itself.
 
 Every native Worker tool (owner and Worker side) draws the pi-ui Worker card,
 also through a load-time renderer resolver, so rows rebuilt by `/reload` or a

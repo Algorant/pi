@@ -3,7 +3,7 @@ import { durationLabel, fieldLine, joinTitleParts, section, statusIcon, toolName
 import type { BoxedToolRenderInput, ToolUiBoxModel, ToolUiSectionModel, ToolUiTone } from "../core/types";
 
 type WorkerToolKind = "ask" | "answer" | "start" | "recover" | "resume" | "status" | "handoff" | "feedback" | "discard" | "pause" | "finish" | "report";
-type Args = { agent?: unknown; taskId?: unknown; disposition?: unknown; action?: unknown; prompt?: unknown; message?: unknown; note?: unknown; question?: unknown; questionId?: unknown; answer?: unknown; status?: unknown; approve?: unknown };
+type Args = { agent?: unknown; outcome?: unknown; taskId?: unknown; disposition?: unknown; action?: unknown; prompt?: unknown; message?: unknown; note?: unknown; question?: unknown; questionId?: unknown; answer?: unknown; status?: unknown; approve?: unknown };
 type Details = {
   taskId?: unknown;
   title?: unknown;
@@ -12,6 +12,10 @@ type Details = {
   checkoutRetained?: boolean;
   accepted?: boolean;
   integrationOutcome?: { mergeRange?: string; revert?: string };
+  /** discard only: what the discard means for its linked task. */
+  outcome?: unknown;
+  /** One line per announced task move (or "task not moved: …"). */
+  taskMoves?: unknown;
   agent?: unknown;
   label?: unknown;
   state?: unknown;
@@ -127,7 +131,7 @@ function callSummary(kind: WorkerToolKind, agent: string, args: Args, details?: 
   if (kind === "resume") return `continue ${truncatePlain(agent, 90)}`;
   if (kind === "handoff") return `retrieve ${truncatePlain(agent, 90)}`;
   if (kind === "feedback") return args.approve === true ? `approve plan · ${truncatePlain(agent, 90)}` : `message ${truncatePlain(agent, 90)} · no plan approval`;
-  if (kind === "discard") return `discard ${truncatePlain(agent, 90)}`;
+  if (kind === "discard") return `discard ${truncatePlain(agent, 90)}${text(args.outcome) ? ` · ${DISCARD_OUTCOME[text(args.outcome)] ?? text(args.outcome)}` : ""}`;
   if (kind === "status") return `inspect ${truncatePlain(agent, 90)}`;
   if (kind === "report") return `report ${truncatePlain(text(args.taskId) || agent, 70)} · ${reportSummary(args.status)}`;
   if (kind === "pause") return `interrupt ${truncatePlain(agent, 90)}`;
@@ -239,6 +243,7 @@ function integrationSection(details: Details, theme: any, expanded: boolean) {
     fieldLine(theme, "receipt", [details.alreadyIntegrated === true ? "already integrated, no new merge" : "merged once", "accepted", "terminal closed", details.checkoutRetained ? "shared checkout retained · no merge/removal" : details.removed === true ? "checkout removed" : "removal pending"].join(" · "), "success"),
     text(details.integrationOutcome?.mergeRange) ? fieldLine(theme, "range", text(details.integrationOutcome?.mergeRange), "muted") : undefined,
     expanded && text(details.integrationOutcome?.revert) ? fieldLine(theme, "revert", text(details.integrationOutcome?.revert), "toolOutput") : undefined,
+    taskMoveLine(theme, details),
     expanded && text(details.source?.checkoutPath) ? fieldLine(theme, "source checkout", truncatePlain(text(details.source?.checkoutPath), 260), "muted") : undefined,
     expanded && text(details.target?.checkoutPath) ? fieldLine(theme, "target checkout", truncatePlain(text(details.target?.checkoutPath), 260), "muted") : undefined,
   ]);
@@ -250,11 +255,24 @@ function cleanupSection(details: Details, theme: any, expanded: boolean) {
   return section("Cleanup", [
     fieldLine(theme, "agent", text(details.agent) || "—", "accent"),
     fieldLine(theme, "disposition", text(details.disposition) || "—", "toolOutput"),
+    text(details.outcome) ? fieldLine(theme, "outcome", DISCARD_OUTCOME[text(details.outcome)] ?? text(details.outcome), "accent") : undefined,
+    taskMoveLine(theme, details),
     location(theme, details),
     details.durableOutcomeRecovered === true && text(details.deliveryId) ? fieldLine(theme, "durable record", text(details.deliveryId), "success") : undefined,
     fieldLine(theme, "branch", branch ? `${truncatePlain(branch, 120)} · ${branchOutcome}` : branchOutcome, details.branchDeleted === true ? "success" : "muted"),
     expanded && text(details.worktreePath) ? fieldLine(theme, "worktree", truncatePlain(text(details.worktreePath), 260), "muted") : undefined,
   ]);
+}
+
+/** What each discard outcome does to the linked task. */
+const DISCARD_OUTCOME: Record<string, string> = { retry: "retry · task back to up next", landed: "landed elsewhere · task done", dropped: "dropped · task canceled" };
+
+/** The announced task move, warning-toned when the task did not move. */
+function taskMoveLine(theme: any, details: Details): string | undefined {
+  const moves = asList(details.taskMoves).map(text).filter(Boolean);
+  if (moves.length === 0) return undefined;
+  const failed = moves.some((move) => move.startsWith("task not moved"));
+  return fieldLine(theme, "task", truncatePlain(moves.join(" · "), 260), failed ? "warning" : "success");
 }
 
 function reportSummary(status: unknown): string {

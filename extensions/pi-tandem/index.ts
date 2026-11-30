@@ -19,6 +19,7 @@ import {
 	tandemPromptGuidance,
 } from "./guidance";
 import { registerTaskCommand } from "./task/index";
+import { registerAgentMoments } from "./agent-moments";
 
 export { tandemPromptGuidance } from "./guidance";
 type Cwd = { cwd?: string; timeoutMs?: number };
@@ -1074,6 +1075,7 @@ export default function piTandem(pi: ExtensionAPI) {
 		},
 	});
 	registerTaskCommand(pi);
+	registerAgentMoments(pi);
 	pi.on("before_agent_start", async (e, ctx) => {
 		const w = await workspace(ctx.cwd, ctx.signal);
 		const mentioned =

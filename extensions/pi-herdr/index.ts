@@ -10,6 +10,7 @@ import { registerHcWorkers } from "./workers.ts";
 import { registerDispatch } from "./dispatch.ts";
 import { registerPiReload } from "./reload.ts";
 import { registerHcTurnLabels } from "./turn-label.ts";
+import { registerManusHanded } from "./handed.ts";
 
 /** HC owns terminal identity/lifetime/status; Pi already emits OSC 7501. */
 export default function piHc(pi: ExtensionAPI): void {
@@ -25,6 +26,7 @@ export default function piHc(pi: ExtensionAPI): void {
   registerAgencyProfile(pi, child.startupFailed);
   registerHcModelLabel(pi);
   registerHcTurnLabels(pi);
+  registerManusHanded(pi);
   registerScriptify(pi);
   const workers = registerHcWorkers(pi);
   registerDispatch(pi, workers.startWorker);

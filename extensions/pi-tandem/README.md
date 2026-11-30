@@ -26,6 +26,23 @@ Use `tandem_sync` for `sync`, local/no-network `sync status`, and `sync resolve 
 
 Never stage, commit, push, edit, delete, or rename `.tandem/` or the `tandem` branch. Source Git push is independent of board synchronization; do not require `.tandem/` to be clean.
 
+## Tasks move with their agents
+
+`agent-moments.ts` (task-887, a module of this extension) listens for pi-agency's `AGENT_MOMENT_EVENT`, which pi-herdr's Worker and manus tools announce after each saved step, and runs one tandem command on that agent's own Task, on the board named in the announcement (a subtask Worker moves only its subtask):
+
+| Moment | Command | Shows |
+|---|---|---|
+| Worker or manus started | `accord claim <id> --assignee pi:<agent>` | in progress |
+| Worker handed back `needs-input`, or a turn ended without a report | `accord block <id> --note <reason>` | blocked |
+| Owner paused it | `accord block <id> --note <note>` | blocked |
+| Owner resumed it or sent direction | `accord resume <id>` | in progress |
+| Handed back `ready`, `plan` or a `question` | nothing | in progress |
+| Owner finished it | `complete <id> --note "<summary>; merged <range>; revert: <command>"` | done |
+| Owner discarded it, `retry` | `accord release <id> --disposition discarded --note <why>` | up next |
+| Owner discarded it, `landed` / `dropped` | `complete <id> --note` / `cancel <id> --note` | done / canceled |
+
+It answers with one line, `<id> → <state>.` or `task not moved: …`, which the announcing tool appends to its result; it never throws into that tool. Helpers, Task-free work and an owner's own work announce nothing; owners move those by hand.
+
 ## /task
 
 `/task` has two entrypoints, both interactive-UI only, both adding **no LLM-callable tool**:
