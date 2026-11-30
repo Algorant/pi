@@ -63,7 +63,12 @@ Read local files with Pi's own file tools, never `file://` URLs or the browser a
 
 ## Signed-in work, logins, challenges
 
-- The browser holds the user's own sessions, in that Chromium profile. For a login, 2FA, captcha or payment, `handoff(message)` shows a card with instructions; he acts in that tab, then clicks Continue. Tell him in chat first, and say plainly that Proton Pass and his passkeys are his to use there: never type credentials into a tool call and never pretend to complete a passkey step. The session he creates persists in that profile afterwards, until the site expires it or he clears it.
+- **Try agentic sign-in before handing over a manual login.** In order:
+  1. **Existing session:** check whether the site is already signed in (open the page; a redirect to a login form means no session). Many sign-in asks end here.
+  2. **Proton Pass lookup:** he keeps his logins in Proton Pass (`pass-cli`, via the `utils` skill's Secrets section — value-free metadata only; never print, log or type a stored credential). If an item for the site exists, use `handoff(message)` naming the item: he fills it in the tab with one paste or his passkey, then clicks Continue. Say in chat first: "Proton Pass item <name> fills this; your passkey handles the rest."
+  3. **Ask him whether an item exists at all** ("is Namecheap in your Proton Pass?") before ever instructing a from-scratch manual login. If it's not there, the ask is "create/save the item in Proton Pass and sign in once" — one ask, and the session persists afterwards until the site expires it.
+- Never instruct him to "just log in" as the first step, and never walk him through typing credentials by hand when a stored login or passkey can fill it. `handoff(message)` for the 2FA/captcha/passkey moments only; he acts in that tab, then clicks Continue.
+- The session he creates persists in that profile afterwards, until the site expires it or he clears it.
 - Never complete a payment, put credentials in a tool call, or echo cookie or storage values.
 - When navigation reports a bot challenge, hand the interactive one over; never solve it or retry in a
   loop.
