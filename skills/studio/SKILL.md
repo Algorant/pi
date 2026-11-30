@@ -159,13 +159,21 @@ include agent roles, Tandem state, and an illustrative XY chart. Put the real
 facts of the post into the chosen form; do not present example data as evidence.
 
 ### Look-book
-Five recipes, one per common need, checked through the hand-drawn Sideshow
-renderer. Pick the family that matches what the reader must judge; a flowchart
-is only for a path that matters. Replace the content with the post's real facts.
-`%% roles: id=colour` (aqua, patina, fern, teal, ochre, copper, oxblood) tints
-nodes in the hand-drawn render; Pele ignores it.
+Twelve recipes, one per common need, checked through the hand-drawn Sideshow
+renderer. Pick the family that matches what the reader must judge, and replace
+the content with the post's real facts.
 
-**Before → after.** A change: what was different and what replaced it, row by row. Family: `block-beta`, two columns.
+A flowchart is only for a path that branches. A plain sequence of steps with
+no branches is a numbered list, not a diagram; when its dates matter use the
+schedule (`gantt`) recipe, and when its status matters use a `kanban` board.
+
+The bridge also draws `kanban` (columns tinted by `%% roles: done=fern …`),
+`sankey-beta` (where a total flows and splits), `mindmap` and `journey`.
+`%% roles: id=colour` (aqua, patina, fern, teal, ochre, copper, oxblood) tints
+nodes, clusters and quadrants in the hand-drawn render; `%% heads: id …` makes
+header nodes solid. Pele ignores both.
+
+**Before → after.** A change: what was different and what replaced it, row by row. Family: `block-beta`, two columns; `%% heads:` makes the column titles solid headers.
 
 ```mermaid
 block-beta
@@ -174,12 +182,13 @@ block-beta
   b1["Ceph reads screen dumps"] a1["Ceph reads the durable inbox"]
   b2["Worker polls with sleep"] a2["Worker ends turn, inbox wakes it"]
   b3["Report: free-form text"] a3["Report: typed worker_report"]
-  %% roles: bh=oxblood b1=oxblood b2=oxblood b3=oxblood ah=fern a1=fern a2=fern a3=fern
+  %% heads: bh ah
+  %% roles: bh=copper b1=copper b2=copper b3=copper ah=fern a1=fern a2=fern a3=fern
 ```
 
-Reads well because each row pairs one old fact with its replacement, and colour alone says which side is which.
+Reads well because each row pairs one old fact with its replacement; the headers are solid and larger, so they never read as another row.
 
-**A measured comparison.** Numbers that change a choice: a few items on one measure. Family: `xychart-beta` bar.
+**A measured comparison.** A few items on one measure, where the numbers change a choice. Family: `xychart-beta` bar.
 
 ```mermaid
 xychart-beta
@@ -191,18 +200,70 @@ xychart-beta
 
 Reads well because the unit is in the title, the axis starts at zero, and one series keeps it uncluttered; mark example data ILLUSTRATIVE.
 
-**A plan's steps.** An ordered plan the reader approves, with the current step marked. Family: `flowchart TD`.
+**Share of a whole.** How one total splits into a handful of parts. Family: `pie`.
 
 ```mermaid
-flowchart TD
-  A["1. Draft recipes"] --> B["2. Render via bridge"]
-  B --> C["3. Fix what crowds"]
-  C --> D["4. Publish gallery"]
-  D --> E["5. Algorant reviews"]
-  %% roles: A=fern B=fern C=aqua D=patina E=ochre
+pie title ILLUSTRATIVE where a Worker's time goes
+  "Reading code" : 45
+  "Editing" : 25
+  "Checks" : 20
+  "Reporting" : 10
 ```
 
-Reads well because numbered verbs stack vertically, so five steps stay readable; LR becomes a thin strip past three or four.
+Reads well because four to six slices with a legend; beyond that, use the bar chart.
+
+**Prioritise on two axes.** Placing options by two judgements (value and effort, urgent and important). Family: `quadrantChart`; `%% roles: 1=… 4=…` tints the quadrants.
+
+```mermaid
+quadrantChart
+  title ILLUSTRATIVE next fixes
+  x-axis Low effort --> High effort
+  y-axis Low value --> High value
+  quadrant-1 Plan it
+  quadrant-2 Do now
+  quadrant-3 Batch later
+  quadrant-4 Drop
+  Timeline text: [0.3, 0.85]
+  Venn labels: [0.25, 0.6]
+  Bound arrows: [0.8, 0.7]
+  Icon support: [0.75, 0.2]
+  Font hinting: [0.2, 0.15]
+  %% roles: 1=aqua 2=fern 3=teal 4=copper
+```
+
+Reads well because each quadrant names its action, and points are short labels; coordinates are 0 to 1.
+
+**What overlaps.** Where two or three groups share traits, and what sits in the middle. Family: `venn-beta`; give sets short ids with a display label: `set Fit["Fitting family"]`.
+
+```mermaid
+venn-beta
+  title What a good diagram needs
+  set Fit["Fitting family"]
+  set Read["Readable"]
+  set Real["Real facts"]
+  union Fit,Read["Stock demo"]
+  union Read,Real["Plain flowchart"]
+  union Fit,Real["Crowded"]
+  union Fit,Read,Real["Ship it"]
+```
+
+Reads well because two or three sets, one short phrase per region; set names must be ids, so multi-word names go in brackets.
+
+**A hierarchy.** Files, an org, or any parent-child structure the reader scans. Family: `treeView-beta`; `## note` adds a right-hand comment.
+
+```mermaid
+treeView-beta
+  agent/
+    extensions/
+      pi-sideshow/ ## posts and assets
+      pi-herdr/ ## hc runtime
+    skills/
+      studio/ ## this look-book
+      sideshow/
+    model-roles.json ## dispatch defaults
+```
+
+Reads well because indentation is the structure and notes line up in one column; keep it to what the post discusses.
 
 **How pieces fit.** Which parts exist, where they run, and who talks to whom. Family: `C4Container`.
 
@@ -222,23 +283,90 @@ C4Container
 
 Reads well because one boundary groups what runs together, and each box carries name, technology and a one-line job.
 
-**A timeline.** Phases over dates, done versus in progress, and the next milestone. Family: `gantt` with `done`, `active` and `milestone`.
+**Who talks to whom, in order.** Messages between a few actors over time: a handoff, a request and its reply. Family: `sequenceDiagram`.
+
+```mermaid
+sequenceDiagram
+  participant H as Herdra
+  participant C as Ceph
+  participant W as Worker
+  H->>C: hand over the ask
+  C->>W: start with a brief
+  W-->>C: ready report
+  C->>C: check and merge
+  C-->>H: done, with evidence
+```
+
+Reads well because time runs down, each arrow is one message, and dashed arrows are replies.
+
+**A thing's lifecycle.** The states something moves through and what moves it. Family: `stateDiagram-v2`; `state "Long name" as Id` for spaced names.
+
+```mermaid
+stateDiagram-v2
+  state "In progress" as InProgress
+  [*] --> Open
+  Open --> InProgress: claim
+  InProgress --> Delivered: deliver
+  Delivered --> InProgress: rework
+  Delivered --> Done: complete
+  InProgress --> Blocked: block
+  Blocked --> InProgress: resume
+  Done --> [*]
+  %% roles: Blocked=oxblood Delivered=ochre Done=fern
+```
+
+Reads well because each arrow is labelled with the action, loops (rework, resume) are visible, and colour marks the states that need attention.
+
+**A decision path.** A process that branches: checks, yes/no outcomes, loops back. Family: `flowchart TD` with `{decision}` nodes.
+
+```mermaid
+flowchart TD
+  A["Worker reports ready"] --> B{"Checks pass?"}
+  B -->|no| C["Send rework note"]
+  C --> A
+  B -->|yes| D{"Visible to Algorant?"}
+  D -->|no| E["Merge and close"]
+  D -->|yes| F["Post for review"]
+  F --> E
+  %% roles: C=oxblood E=fern F=ochre
+```
+
+Reads well because every diamond splits the path, so the diagram shows something a list cannot.
+
+**A timeline.** Dated events in order, grouped into eras. Family: `timeline` with `section`s; several `: event` lines stack under one date.
+
+```mermaid
+timeline
+  title Hand-drawn Sideshow diagrams
+  section Bridge
+    Nov 24 : Pele to Excalidraw bridge
+    Nov 27 : Every post hand-drawn
+  section Look-book
+    Nov 29 : Five recipes
+    Nov 30 : Twelve recipes
+           : Timeline and Venn drawn
+```
+
+Reads well because dates sit on one axis, events hang beneath them, and each section has its own colour.
+
+**A schedule.** Work over dates: durations, overlap, what is done and what is next. Family: `gantt` with `done`, `active` and `milestone`; `todayMarker off` for a fixed picture.
 
 ```mermaid
 gantt
-  title Hand-drawn Sideshow diagrams
+  title ILLUSTRATIVE look-book v2 schedule
   dateFormat YYYY-MM-DD
   axisFormat %b %d
+  todayMarker off
   section Bridge
-    Bridge built :done, b1, 2026-11-24, 3d
-  section Default
-    All hand-drawn :done, d1, after b1, 2d
-  section Look-book
-    Recipes :active, l1, after d1, 1d
-    Review :milestone, after l1, 0d
+    Fix timeline, Venn :done, s1, 2026-11-30, 2d
+  section Recipes
+    Draft twelve :active, s2, 2026-11-30, 4d
+    Publish gallery :s3, after s2, 2d
+  section Sign-off
+    Review :milestone, after s3, 0d
 ```
 
-Reads well because short bar labels fit inside their bars and the milestone marks the review. The `timeline` family currently draws its event text piled in the corner in the hand-drawn render; use `gantt` until that is fixed.
+Reads well because bars show length and overlap; done is green, active ochre, planned aqua, and the milestone marks the review.
 
 ### Use the files
 Use SVG or PNG in a README, plan/research artifact or image view. Render outside the vault and deliver the file; do not write it into vault notes.
