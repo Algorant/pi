@@ -84,6 +84,8 @@ reaches Sideshow; [Studio](../studio/SKILL.md) owns how to make it.
 | A browser interaction | `html` body fragment; `issues` or `slides` when the kit fits | [Authored surfaces and kits](#authored-surfaces) |
 | A short diagnosis or incident explanation | Typed `explanation` → issue, how, solution; not an obligatory diagram | [Other post rules](#other-post-rules) |
 
+Before drawing, pick the fitting family from [Studio: Look-book](../studio/SKILL.md#look-book) (before → after, measured comparison, plan steps, how pieces fit, timeline); do not default to a flowchart.
+
 For a Pele diagram, get syntax from the [official examples](https://pele.run/examples)
 or the [local showcase](../../../plan/pele-showcase/README.md). Use that syntax
 with the real content, not stock example data. Send the Mermaid source to

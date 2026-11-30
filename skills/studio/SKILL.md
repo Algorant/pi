@@ -158,6 +158,88 @@ for examples already rendered by Studio. Its [source files](../../../plan/pele-s
 include agent roles, Tandem state, and an illustrative XY chart. Put the real
 facts of the post into the chosen form; do not present example data as evidence.
 
+### Look-book
+Five recipes, one per common need, checked through the hand-drawn Sideshow
+renderer. Pick the family that matches what the reader must judge; a flowchart
+is only for a path that matters. Replace the content with the post's real facts.
+`%% roles: id=colour` (aqua, patina, fern, teal, ochre, copper, oxblood) tints
+nodes in the hand-drawn render; Pele ignores it.
+
+**Before → after.** A change: what was different and what replaced it, row by row. Family: `block-beta`, two columns.
+
+```mermaid
+block-beta
+  columns 2
+  bh["Before"] ah["After"]
+  b1["Ceph reads screen dumps"] a1["Ceph reads the durable inbox"]
+  b2["Worker polls with sleep"] a2["Worker ends turn, inbox wakes it"]
+  b3["Report: free-form text"] a3["Report: typed worker_report"]
+  %% roles: bh=oxblood b1=oxblood b2=oxblood b3=oxblood ah=fern a1=fern a2=fern a3=fern
+```
+
+Reads well because each row pairs one old fact with its replacement, and colour alone says which side is which.
+
+**A measured comparison.** Numbers that change a choice: a few items on one measure. Family: `xychart-beta` bar.
+
+```mermaid
+xychart-beta
+  title "ILLUSTRATIVE cold Pi start, median of 5 runs (s)"
+  x-axis ["desktop", "laptop", "homelab-server"]
+  y-axis 0 --> 6
+  bar [1.8, 3.4, 4.9]
+```
+
+Reads well because the unit is in the title, the axis starts at zero, and one series keeps it uncluttered; mark example data ILLUSTRATIVE.
+
+**A plan's steps.** An ordered plan the reader approves, with the current step marked. Family: `flowchart TD`.
+
+```mermaid
+flowchart TD
+  A["1. Draft recipes"] --> B["2. Render via bridge"]
+  B --> C["3. Fix what crowds"]
+  C --> D["4. Publish gallery"]
+  D --> E["5. Algorant reviews"]
+  %% roles: A=fern B=fern C=aqua D=patina E=ochre
+```
+
+Reads well because numbered verbs stack vertically, so five steps stay readable; LR becomes a thin strip past three or four.
+
+**How pieces fit.** Which parts exist, where they run, and who talks to whom. Family: `C4Container`.
+
+```mermaid
+C4Container
+  System_Ext(alg, "Algorant", "Browser or Herdr window")
+  System_Boundary(desk, "desktop") {
+    Container(pi, "Pi agent", "pi-sideshow", "Sends Mermaid source")
+    Container(br, "Excalidraw bridge", "Bun", "Pele layout, rough strokes")
+    Container(ss, "Sideshow server", "Node", "Stores posts and assets")
+  }
+  Rel(pi, br, "renders via")
+  Rel(pi, ss, "publishes PNG")
+  Rel(alg, ss, "views post")
+  %% roles: alg=ochre
+```
+
+Reads well because one boundary groups what runs together, and each box carries name, technology and a one-line job.
+
+**A timeline.** Phases over dates, done versus in progress, and the next milestone. Family: `gantt` with `done`, `active` and `milestone`.
+
+```mermaid
+gantt
+  title Hand-drawn Sideshow diagrams
+  dateFormat YYYY-MM-DD
+  axisFormat %b %d
+  section Bridge
+    Bridge built :done, b1, 2026-11-24, 3d
+  section Default
+    All hand-drawn :done, d1, after b1, 2d
+  section Look-book
+    Recipes :active, l1, after d1, 1d
+    Review :milestone, after l1, 0d
+```
+
+Reads well because short bar labels fit inside their bars and the milestone marks the review. The `timeline` family currently draws its event text piled in the corner in the hand-drawn render; use `gantt` until that is fixed.
+
 ### Use the files
 Use SVG or PNG in a README, plan/research artifact or image view. Render outside the vault and deliver the file; do not write it into vault notes.
 
