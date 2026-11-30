@@ -167,26 +167,70 @@ A flowchart is only for a path that branches. A plain sequence of steps with
 no branches is a numbered list, not a diagram; when its dates matter use the
 schedule (`gantt`) recipe, and when its status matters use a `kanban` board.
 
+`block-beta` is only for aligned structures (layers, a grid of parts), not for before → after; `%% heads: id …` makes its layer titles solid:
+
+```mermaid
+block-beta
+  columns 3
+  h1["Sideshow"]:3
+  s1["Posts"] s2["Assets"] s3["Comments"]
+  h2["Excalidraw bridge"]:3
+  b1["Pele layout"] b2["Excalidraw scene"] b3["resvg PNG"]
+  h3["Pi agent"]:3
+  p1["kind: mermaid"] p2["sideshow tools"] p3["studio skill"]
+  %% heads: h1 h2 h3
+  %% roles: h1=aqua s1=aqua s2=aqua s3=aqua h2=patina b1=patina b2=patina b3=patina h3=ochre p1=ochre p2=ochre p3=ochre
+```
+
 The bridge also draws `kanban` (columns tinted by `%% roles: done=fern …`),
 `sankey-beta` (where a total flows and splits), `mindmap` and `journey`.
 `%% roles: id=colour` (aqua, patina, fern, teal, ochre, copper, oxblood) tints
 nodes, clusters and quadrants in the hand-drawn render; `%% heads: id …` makes
-header nodes solid. Pele ignores both.
+header nodes solid; `%% change:` colours a before → after pair. Pele ignores all three.
 
-**Before → after.** A change: what was different and what replaced it, row by row. Family: `block-beta`, two columns; `%% heads:` makes the column titles solid headers.
+**Before → after.** A change. This is a pairing, not a diagram type; pick the pair by what changed:
+
+- *Something visible* (a screen, a window, a render): real captures side by side, same crop and scale, each captioned Before or After. Never redraw it as boxes.
+- *A change in structure or flow*: the same diagram type drawn twice with matching layout (same nodes and edges in the same order, so only the changed parts move), and the change colouring `%% change: id=removed id=new`. Removed parts are faded oxblood, dashed and struck through; new parts are fern and heavier; everything else is muted grey. Edge ids (`P e1@--> B`) mark changed edges; an edge touching a changed node takes its colour. Put the two renders side by side in one image: render each with the bridge (`bun ~/Projects/excalidraw/bridge/pele2excalidraw.ts before.mmd out/`), join them with `magick before.png after.png +append pair.png`, and post that as an image surface.
+- *A list of textual swaps*: a plain Markdown table with Before and After columns, not a drawing.
+
+Example (structure or flow, from task-887): how a task moves, drawn twice.
 
 ```mermaid
-block-beta
-  columns 2
-  bh["Before"] ah["After"]
-  b1["Ceph reads screen dumps"] a1["Ceph reads the durable inbox"]
-  b2["Worker polls with sleep"] a2["Worker ends turn, inbox wakes it"]
-  b3["Report: free-form text"] a3["Report: typed worker_report"]
-  %% heads: bh ah
-  %% roles: bh=copper b1=copper b2=copper b3=copper ah=fern a1=fern a2=fern a3=fern
+flowchart TD
+  U["Up next"] --> C["Owner runs tandem claim"]
+  C --> P["In progress"]
+  P e1@-->|owner blocks by hand| B["Blocked"]
+  B e2@-->|owner resumes by hand| P
+  P --> D["Worker runs accord deliver"]
+  D --> K["Owner runs tandem complete"]
+  K --> F["Done"]
+  P e3@-->|owner releases by hand| U
+  %% change: C=removed D=removed K=removed e1=removed e2=removed e3=removed
 ```
 
-Reads well because each row pairs one old fact with its replacement; the headers are solid and larger, so they never read as another row.
+```mermaid
+flowchart TD
+  U["Up next"] --> C["dendra_start claims it"]
+  C --> P["In progress"]
+  P e1@-->|needs input or paused| B["Blocked"]
+  B e2@-->|resumed| P
+  P --> D["Worker reports ready"]
+  D --> K["worker_finish completes it"]
+  K --> F["Done"]
+  P e3@-->|discard: retry| U
+  %% change: C=new K=new e1=new e2=new e3=new
+```
+
+Reads well because the two layouts match box for box, so the eye goes straight to the struck-out owner steps on the left and the green agent steps on the right.
+
+Example (textual swaps):
+
+| Before | After |
+|---|---|
+| Ceph reads screen dumps | Ceph reads the durable inbox |
+| Worker polls with sleep | Worker ends its turn; the inbox wakes it |
+| Report is free-form text | Report is a typed `worker_report` |
 
 **A measured comparison.** A few items on one measure, where the numbers change a choice. Family: `xychart-beta` bar.
 
