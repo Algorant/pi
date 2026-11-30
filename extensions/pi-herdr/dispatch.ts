@@ -1,6 +1,5 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { createDispatchRenderer, type DispatchTool } from "../pi-ui/tool-ui/custom-tools/dispatch.ts";
@@ -14,12 +13,11 @@ import { command, diagnosticText, MAX_PROMPT_LENGTH, captureWorkerAssignment, na
 import { createHcManusRecord, updateHcWorkerRecord, type HcWorkerIntegration } from "../pi-agency/workers/hc-record.ts";
 import { newId } from "../pi-agency/state.ts";
 import { nstarNote } from "../pi-agency/nstar-note.ts";
-import { requireContract, requireLaunchBrief } from "../pi-agency/workers/contract.ts";
+import { requireContract } from "../pi-agency/workers/contract.ts";
 import { KIND_KEY, LABEL_KEY, labelFrom, nameFor, terminalWho } from "../../scripts/whois.ts";
 import { CHILD_EXIT, coreId as appCoreId, hcJson, hcMachines, KICKOFF_FLAG } from "./core.ts";
 import { appCommand, localAppHost, resolveAppSpace, type AppHost } from "./app-host.ts";
 import { ownerExtensionArgs, type StartWorker } from "./workers.ts";
-import { withHook, workStart, type HookCaller } from "./herdra-work.ts";
 
 /**
  * One call to start any child, manus or Ceph (task-65 contract, task-559). Each tool checks its
@@ -52,9 +50,9 @@ const DendraParameters = Type.Object({
   label: Label("the Task title (Worker); required without a Task; or the task first line (helper)"),
   task: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Helpers: the self-contained bounded assignment (required)." })),
   taskId: Type.Optional(Type.String({ minLength: 1, description: "Worker: existing root Task; exactly one taskId or brief." })),
-  brief: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Worker: small-work contract with nonempty Request / Sources / Rejected / Return, then Outcome / Scope / Exclusions / Check / Done sections, all nine required in that order (a refusal prints the skeleton). Request's first line is `> ` Algorant's exact words (relayed metadata may follow), or exactly `No direct quote: <reason>` with a durable source in Sources; Rejected says `none` only when true. Scope lists repo-relative files/dirs (dirs end in /); Check uses runnable `$ ` lines. Cold-read the draft with a scout first (agency skill). Exactly one taskId or brief; label required without a Task." })),
+  brief: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Worker: the work in plain words. Exactly one taskId or brief; label required without a Task." })),
   worktree: Type.Optional(Type.Boolean({ description: "Worker: default true, false explicitly skips isolation and uses this checkout." })),
-  needsAlgorant: Type.Optional(Type.Boolean({ description: "Default false; true delivers for Algorant judgement and forbids auto-finish." })),
+  needsAlgorant: Type.Optional(Type.Boolean({ description: "Default false; true delivers for Algorant judgement." })),
   prompt: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Worker: optional temporary direction; durable scope stays in the Task." })),
   ...ModelOverride,
   from: From,
@@ -62,7 +60,7 @@ const DendraParameters = Type.Object({
 
 const ManusParameters = Type.Object({
   taskId: Type.Optional(Type.String({ minLength: 1, description: "Existing project Task; exactly one taskId or brief." })),
-  brief: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Track contract with nonempty Request / Sources / Rejected / Return, then Outcome / Scope / Exclusions / Check / Done sections, all nine required in that order (a refusal prints the skeleton). Request's first line is `> ` Algorant's exact words (relayed metadata may follow), or exactly `No direct quote: <reason>` with a durable source in Sources; Rejected says `none` only when true. Scope lists repo-relative files/dirs. Cold-read the draft with a scout first (agency skill). Exactly one taskId or brief; label required without a Task." })),
+  brief: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "The track in plain words. Exactly one taskId or brief; label required without a Task." })),
   needsAlgorant: Type.Optional(Type.Boolean({ description: "Default false; true requires Algorant judgement before integration." })),
   label: Label("the Task title; the label is also its tab name and its slug its branch"),
   worktree: Type.Optional(Type.Boolean({ description: "Default true: own Worktrunk checkout; false explicitly skips it (research/shared checkout)." })),
@@ -80,7 +78,7 @@ const CephParameters = Type.Object({
   from: From,
 }, { additionalProperties: false });
 
-type Caller = { address: string; route: string; label: string; core: string; space?: string; tab?: string; labels: Record<string, string>; hc: HookCaller["record"] };
+type Caller = { address: string; route: string; label: string; core: string; space?: string; tab?: string; labels: Record<string, string> };
 type Result = AgentToolResult<Record<string, unknown>>;
 
 const result = (text: string, details: Record<string, unknown>): Result => ({ content: [{ type: "text", text }], details });
@@ -91,7 +89,7 @@ async function caller(): Promise<Caller> {
   if (!id) throw new Error("Dispatch tools require a native hc terminal (HC_TERMINAL_ID is unset).");
   const [self, server] = await Promise.all([hcJson(["get", id]), hcJson(["server", "status"])]);
   if (typeof self.address !== "string" || typeof server.core?.id !== "string") throw new Error("hc did not return this terminal's address and core id.");
-  return { address: self.address, route: self.name || self.address, label: terminalWho(self).label, core: server.core.id, space: self.labels?.["herdr.space"] || undefined, tab: self.labels?.["herdr.tab"] || undefined, labels: self.labels ?? {}, hc: self };
+  return { address: self.address, route: self.name || self.address, label: terminalWho(self).label, core: server.core.id, space: self.labels?.["herdr.space"] || undefined, tab: self.labels?.["herdr.tab"] || undefined, labels: self.labels ?? {} };
 }
 
 /** `from` must be an open request or blocker addressed to this terminal; checked before anything starts. */
@@ -178,12 +176,8 @@ async function launchRaw(args: string[], name: string): Promise<any> {
   return started;
 }
 
-/** The one cold-read definition, the same file the audit skill's Cold read check applies (task-755). */
-const COLD_READ = fileURLToPath(new URL("../../skills/audit/cold-read.md", import.meta.url));
-
 /**
- * The one read-only helper launch: `dendra_start` scout/researcher/reviewer, and the cold read after a
- * Ceph kickoff. Preconditions are settled by the caller; this names the terminal, resolves the
+ * The one read-only helper launch: `dendra_start` scout/researcher/reviewer. Preconditions are settled by the caller; this names the terminal, resolves the
  * child's model (a role default cuts over only when quota alone blocks it; an explicit one never)
  * and runs one hc child. It never selects, waits, polls or retries.
  */
@@ -208,53 +202,17 @@ async function launchHelper(kind: "scout" | "researcher" | "reviewer", label: st
   let started: any;
   try {
     started = await launchRaw(["--bg", "--rm", "--no-notify", "--json", "--name", name, "--cwd", ctx.cwd, "--label", `${LABEL_KEY}=${label}`, "--label", `${KIND_KEY}=${kind}`,
-      "--", CHILD_EXIT, "pi", `--${KICKOFF_FLAG}`, ...ownerExtensionArgs(), ...explicitLaunchArgs(resolved.selection), "--agency-profile", kind, "--", `${task.trim()}\n\nUse the automatic failed-call summary in your final report for this invocation; do not infer failures or repeat the summary.`], name);
+      "--", CHILD_EXIT, "pi", `--${KICKOFF_FLAG}`, ...ownerExtensionArgs(), ...explicitLaunchArgs(resolved.selection), "--agency-profile", kind, "--", task.trim()], name);
   } catch (error) {
     throw new Error(`${diagnosticText(error)}${helperSwitch ? `${helperSwitch} That cutover stays applied.` : ""}`);
   }
   return { name, address: started.address, ...(resolved.switched ? { switched: resolved.switched } : {}), helperSwitch, selection: resolved.selection };
 }
 
-/**
- * One advisory cold read after a confirmed Ceph kickoff (a Task-free brief is cold-read by its caller before launch, never here). The definition is inline
- * in the helper's task with the text and the repository root, so the helper never depends on which
- * agent directory it loaded. It never delays, blocks or retries the launch: a refusal or launch error
- * leaves the launch standing and returns one reported line for the card.
- */
-async function coldRead(what: "kickoff", label: string, text: string, root: string, ctx: ExtensionContext): Promise<Record<string, unknown>> {
-  let definition: string;
-  try { definition = readFileSync(COLD_READ, "utf8").trim(); }
-  catch (error) { return { status: "not started", error: `${COLD_READ} is unreadable: ${diagnosticText(error)}` }; }
-  const helperLabel = `Cold read ${label.trim().split(/\s+/).slice(0, 3).join(" ")}`;
-  const task = [
-    "You are a cold reader, not an editor. Apply exactly the checks in this definition:",
-    definition,
-    `The ${what} under review is "${label}", verbatim:`,
-    text.trim(),
-    `Repository root for every path and command you check: ${root}`,
-    "Report only the three gaps the definition names, in its format. Never rewrite the text, and do not judge its description, triggers or ambition.",
-  ].join("\n\n");
-  try {
-    const helper = await launchHelper("scout", helperLabel, task, ctx);
-    return { status: "started", label: helperLabel, name: helper.name, terminal: helper.address };
-  } catch (error) {
-    return { status: "not started", label: helperLabel, error: diagnosticText(error) };
-  }
-}
-
-/** What the launch says about its cold read, or nothing when it had none to start. */
-function coldReadNote(facts: Record<string, unknown> | undefined): string {
-  if (!facts) return "";
-  return facts.status === "started"
-    ? ` Advisory cold read ${facts.label} (${facts.name}) started; its findings arrive in your inbox.`
-    : ` No cold read: ${facts.error}`;
-}
-
 const appRoute = (host: AppHost) => host.machine ? `hc exec --on ${host.machine} -- herdr-app` : "herdr-app";
+const reportRule = (route: string) => `Report to ${route} with agent_send at start, when blocked, and when done.`;
 const rules = (route: string, name: string, tabName: string, host: AppHost) => [
-  `Check in to your actual starter/owner ${route} one level up with ordinary agent_send kind=result (never reply_to), one headline under 160 characters: “doing X; next Y”. Follow the global AGENTS.md check-in cadence; cite the assignment in the body.`,
-  `Report results, questions and blockers only to ${route} with agent_send terminal=${route}: line 1 is the answer (one line, at most 160 characters), detail below or in an artifact.`,
-  "Never select or focus any space, tab or terminal. Never sleep, poll or wait on a timer: start work, end the turn, act when the inbox delivers.",
+  reportRule(route),
   `Your app tab should be named "${tabName}". If the tab in \`${appRoute(host)} ls\` whose terminals include $HC_TERMINAL_ID has another name, rename it: ${appRoute(host)} do tab.rename --id <that tab> --name "${tabName}". Your hc name is ${name}.`,
 ];
 
@@ -268,7 +226,6 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     const self = await caller();
     if (params.kind === "worker") {
       requireContract(params);
-      requireLaunchBrief(params);
       if (params.label !== undefined) labelOf(params.label, "");
       if (params.task !== undefined) throw new Error("dendra_start worker takes taskId or brief, not task. Nothing was started.");
       requireOpenRequest(params.from, self);
@@ -296,7 +253,6 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
   async function manusStart(params: { taskId?: string; brief?: string; label?: string; worktree?: boolean; needsAlgorant?: boolean; direction?: string; model?: string; thinking?: string; from?: string }, signal: AbortSignal | undefined, ctx: ExtensionContext): Promise<Result> {
     // Preconditions, all before any side effect.
     requireContract(params);
-    requireLaunchBrief(params);
     const worktree = params.worktree ?? true;
     const needsAlgorant = params.needsAlgorant ?? false;
     const self = await caller();
@@ -363,19 +319,11 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     // The existing starter brief/label bind the one local note before the child starts.
     if (!task) await nstarNote({ cwd, label }, { initialize: true, brief: params.brief });
     const brief = [
-      `You are manus "${label}" (hc name ${name}), started by ${self.label} (${self.route}) for ${project}${task ? ` Task ${task.id}: ${task.title}` : " (Task-free)"}.`,
-      task ? `Your contract is \`tandem show ${task.id}\` (board in ${repo.repoRoot}); Algorant\'s words in it are acceptance, verbatim.` : `Your contract (verbatim):\n${params.brief}`,
-      `needsAlgorant: ${needsAlgorant}. ${needsAlgorant ? "Deliver for Algorant judgement through your starter before integration." : "Deliver ready, verified work to your starter for integration."}`,
-      params.from ? `Originating inbox thread: ${params.from}.` : undefined,
-      task ? "Validation: run the Task's validations and applicable project checks; report actual observations." : `Validation: git diff --check ${baseHead}...HEAD plus the brief Check and applicable project checks; report actual observations.`,
+      `You are manus "${label}" (hc name ${name}), started by ${self.label} (${self.route}) for ${project}.`,
+      task ? `Your Task is ${task.id}: ${task.title}. Read it with \`tandem show ${task.id}\` (board in ${repo.repoRoot}).` : `Your work, in the starter's words:\n${params.brief}`,
       params.direction?.trim() ? `Direction from your starter: ${params.direction.trim()}` : undefined,
-      worktree ? `You work in your own Worktrunk checkout ${cwd} on branch ${branch}; edit only there.` : `You run in the captured shared project checkout ${cwd}. Stay inside the contract; do not merge, remove this checkout or delete its branch.`,
-      "",
-      "Standing rules:",
-      task ? `- Claim the Task now with yourself as assignee: tandem accord claim ${task.id} --assignee pi:${name}.` : "- This work is Task-free: git and the originating inbox thread are the record. Do not fabricate a Task or write Tandem for it.",
-      ...rules(self.route, name, label, host).map((rule) => `- ${rule}`),
-      `- Deliver to ${self.route} with agent_send terminal=${self.route} kind=result when your work is committed, verified and ready (line 1 the answer, at most 160 characters), then end your turn and wait. ${self.label} (${self.route}) finishes or discards your delivery with worker_finish/worker_discard, which merges through Worktrunk after Algorant's yes when needed. Do not merge, close this terminal, remove this checkout or delete its branch yourself.`,
-      "- When you finish this track, mark the handoff to your starter as complete. Use the automatic failed-call summary for this track, including your completed Workers and helpers, without repeating their counts.",
+      worktree ? `Your checkout is ${cwd} on branch ${branch}; work only there and commit. ${self.label} merges it; do not merge, remove it or delete its branch.` : `You work in the shared project checkout ${cwd}; do not merge, remove it or delete its branch.`,
+      ...rules(self.route, name, label, host),
     ].filter((entry) => entry !== undefined).join("\n");
     const labels = { "herdr.space": spaceId, ...(task ? { task: `${project}:${task.id}` } : {}), starter: self.route, needsAlgorant: String(needsAlgorant), [LABEL_KEY]: label, [KIND_KEY]: "manus" };
     const failedAfter = worktree ? ` Checkout ${cwd} (branch ${branch}) is preserved; no automatic removal.` : "";
@@ -390,12 +338,10 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     } catch (error) {
       throw new Error(`Manus ${label} (${name}, ${started.address}) is running, but its record ${record.deliveryId} could not record that terminal. Finish or discard it by name. ${diagnosticText(error)}`);
     }
-    // The launch is confirmed and recorded: the row hook never throws, and runs before the tab step can fail.
-    const rowHook = await workStart(record, started.address, { core: self.core, terminal: self.address, record: self.hc });
     const tab = await nameTab(host, spaceId, started.address, label);
     const closed = closeRequest(params.from, `${label} (${name})`, self);
-    return withHook(result(`Started manus ${label} (${name}, ${started.address}) ${task ? `for ${task.id} ` : "(Task-free) "}in ${cwd}, space ${space.name}; tab ${tab.tab === "pending" ? "adoption pending (it names its own tab)" : `${tab.tabName}`}. Model ${describeSelection(manusModel)}${manusSwitch}. Its reports arrive in your inbox; do not wait or poll. Finish it with worker_finish {agent: "${name}"} once it delivers, or dispose it with worker_discard.`,
-      { label, name, terminal: started.address, taskId: task?.id, title: task?.title, worktree, needsAlgorant, cwd, ...(worktree ? { branch } : {}), model: record.model, selection: manusModel, modelSet: manusModel.set, modelQuota: manusModel.quota, ...(manus.switched ? { modelSwitched: manus.switched } : {}), space: spaceId, spaceName: space.name, appHost: host.machine ?? "local", labels, route: self.route, brief, deliveryId: record.deliveryId, ...tab, ...closed }), rowHook);
+    return result(`Started manus ${label} (${name}, ${started.address}) ${task ? `for ${task.id} ` : "(Task-free) "}in ${cwd}, space ${space.name}; tab ${tab.tab === "pending" ? "adoption pending (it names its own tab)" : `${tab.tabName}`}. Model ${describeSelection(manusModel)}${manusSwitch}. Its reports arrive in your inbox; do not wait or poll. Finish it with worker_finish {agent: "${name}"} once it delivers, or dispose it with worker_discard.`,
+      { label, name, terminal: started.address, taskId: task?.id, title: task?.title, worktree, needsAlgorant, cwd, ...(worktree ? { branch } : {}), model: record.model, selection: manusModel, modelSet: manusModel.set, modelQuota: manusModel.quota, ...(manus.switched ? { modelSwitched: manus.switched } : {}), space: spaceId, spaceName: space.name, appHost: host.machine ?? "local", labels, route: self.route, brief, deliveryId: record.deliveryId, ...tab, ...closed });
     } catch (error) {
       // A switch that already happened stays applied; a later failure never hides it.
       throw new Error(`${diagnosticText(error)}${manusSwitch ? `${manusSwitch} That cutover stays applied.` : ""}`);
@@ -470,8 +416,6 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
       params.kickoff.trim(),
       "",
       `You are the Ceph of ${name} ("${label}"): hc name ${name}, in the main tab of its app space, cwd ${folder}.`,
-      `- ${rules(self.route, name, "main", { core: self.core, machines: [] })[1]}`,
-      `- ${rules(self.route, name, "main", { core: self.core, machines: [] })[2]}`,
       `Your return route is ${self.route}: report back when ready with agent_send terminal=${self.route} kind=result, body "[${name}] <outcome>" (line 1 at most 160 characters).`,
     ].join("\n");
     let started: any;
@@ -481,9 +425,8 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     } catch (error) { throw new Error(`${diagnosticText(error)} Space ${spaceId} is kept as it is; no automatic removal.`); }
     const tab = await nameTab(await localAppHost(), spaceId, started.address, "main");
     const closed = closeRequest(params.from, `${label} (${name})`, self);
-    const cold = await coldRead("kickoff", label, params.kickoff, folder, ctx);
-    return result(`Started Ceph ${label} (${name}, ${started.address}) in ${folder}, space ${name} ${existing ? "(reused, not switched)" : "(new, not shown)"}; tab ${tab.tab === "pending" ? "adoption pending (it names its own tab main)" : tab.tabName}. Model ${describeSelection(cephChoice)}.${cephSwitch}${notChecked.length ? ` Duplicate check skipped unreachable ${notChecked.join(", ")}.` : ""} It reports back to ${self.route}; do not wait or poll.${coldReadNote(cold)}`,
-      { label, name, terminal: started.address, cwd: folder, space: spaceId, spaceName: name, createdSpace: !existing, tandemTab, notChecked, route: self.route, model: cephModel, selection: cephChoice, modelSet: cephChoice.set, modelQuota: cephChoice.quota, ...(orchestrator.switched ? { modelSwitched: orchestrator.switched } : {}), brief: kickoff, coldRead: cold, ...tab, ...closed });
+    return result(`Started Ceph ${label} (${name}, ${started.address}) in ${folder}, space ${name} ${existing ? "(reused, not switched)" : "(new, not shown)"}; tab ${tab.tab === "pending" ? "adoption pending (it names its own tab main)" : tab.tabName}. Model ${describeSelection(cephChoice)}.${cephSwitch}${notChecked.length ? ` Duplicate check skipped unreachable ${notChecked.join(", ")}.` : ""} It reports back to ${self.route}; do not wait or poll.`,
+      { label, name, terminal: started.address, cwd: folder, space: spaceId, spaceName: name, createdSpace: !existing, tandemTab, notChecked, route: self.route, model: cephModel, selection: cephChoice, modelSet: cephChoice.set, modelQuota: cephChoice.quota, ...(orchestrator.switched ? { modelSwitched: orchestrator.switched } : {}), brief: kickoff, ...tab, ...closed });
     } catch (error) {
       // A switch that already happened is a committed machine change: never hide it behind a
       // later failure of the space, tab or launch.
@@ -494,7 +437,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
   const tools = [
     {
       name: "dendra_start", label: "Dendra Start", executionMode: "sequential" as const,
-      description: "Start one child of this Pi: a read-only helper (scout, researcher or reviewer; task required, its report arrives in your inbox) or a Worker (exactly taskId OR brief; required label without a Task; worktree default true, explicit false skips it; needsAlgorant forbids auto-finish; handoffs through worker_handoff). model (exact provider/id) and thinking are optional for every kind: omitted, the role default; given, exact and preflighted (catalog, auth, provider policy, quota) before anything is created, refused rather than substituted, and kept by the child through startup, continuation and a provider 429. The result shows the resolved model, thinking and default/override. label (2-5 plain words) names it for Algorant; its slug is the hc name (and a Worker's branch), returned. A temporary machine policy can pause reviewer launches; nothing is started then. A role default is resolved after the read-only checks and, when quota alone blocks that set, cut over first; an explicit model is never cut over. Never selects/focuses, waits or polls. from closes the inbox request it dispatches.",
+      description: "Start one child of this Pi: a read-only helper (scout, researcher or reviewer; task required, its report arrives in your inbox) or a Worker (exactly taskId OR brief; required label without a Task; worktree default true, explicit false skips it; needsAlgorant marks it for Algorant judgement; handoffs through worker_handoff). model (exact provider/id) and thinking are optional for every kind: omitted, the role default; given, exact and preflighted (catalog, auth, provider policy, quota) before anything is created, refused rather than substituted, and kept by the child through startup, continuation and a provider 429. The result shows the resolved model, thinking and default/override. label (2-5 plain words) names it for Algorant; its slug is the hc name (and a Worker's branch), returned. A temporary machine policy can pause reviewer launches; nothing is started then. A role default is resolved after the read-only checks and, when quota alone blocks that set, cut over first; an explicit model is never cut over. Never selects/focuses, waits or polls. from closes the inbox request it dispatches.",
       promptSnippet: "Delegate a bounded helper or Worker (exactly taskId OR brief; label required Task-free); optional model/thinking choose any child's exact model; outcomes arrive in your inbox.",
       parameters: DendraParameters,
       execute: (_id: string, params: any, signal: AbortSignal | undefined, _u: unknown, ctx: ExtensionContext) => dendraStart(params, signal, ctx),

@@ -4,11 +4,13 @@ import { hcJson } from "./core.ts";
 
 /**
  * Idle compaction (task-399, task-597): an unparented app Pi (Herdra, a Ceph or a
- * manus) that settles idle at or above 60% of its window compacts. Nothing else:
- * nstar (pi-agency/nstar.ts) is the only post-compaction injector. Pi's native
+ * manus) that settles idle at or above 60% of its window compacts, except Codex
+ * Astra, which uses an absolute token threshold. Nothing else: nstar
+ * (pi-agency/nstar.ts) is the only post-compaction injector. Pi's native
  * auto-compaction stays the backstop; the inbox holds delivery during any compaction.
  */
 const THRESHOLD_PERCENT = 60;
+const CODEX_ASTRA_THRESHOLD_TOKENS = 800_000;
 
 function endedOnProviderError(ctx: ExtensionContext): boolean {
   const last = ctx.sessionManager.getBranch().filter((entry) => entry.type === "message").at(-1);
@@ -28,7 +30,9 @@ export function registerHcIdleCompaction(pi: ExtensionAPI): void {
   pi.on("agent_settled", (_event, ctx: ExtensionContext) => {
     if (!live || ctx.mode !== "tui" || endedOnProviderError(ctx)) return;
     const usage = ctx.getContextUsage();
-    if (!usage || usage.percent === null || usage.tokens === null || usage.percent < THRESHOLD_PERCENT) return;
+    if (!usage || usage.percent === null || usage.tokens === null) return;
+    const isCodexAstra = ctx.model?.provider === "openai-codex" && ctx.model.id === "gpt-6.2-astra";
+    if (isCodexAstra ? usage.tokens < CODEX_ASTRA_THRESHOLD_TOKENS : usage.percent < THRESHOLD_PERCENT) return;
     // The inbox registers first: a message it just delivered starts a turn, and the next settle re-evaluates.
     if (compacting || inboxGate.turnPending || !ctx.isIdle() || ctx.hasPendingMessages()) return;
     if (failedAtTokens !== undefined && usage.tokens <= failedAtTokens) return;

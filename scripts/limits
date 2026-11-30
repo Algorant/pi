@@ -129,6 +129,7 @@ type LimitsProviderReading = {
   provider: LimitsProvider;
   status: "cached" | "ready" | "error";
   windows: Array<{ label: string; usedPercent: number; resetAt: string | null }>;
+  planType?: string;
   error?: string;
   [key: string]: unknown;
 };
@@ -153,6 +154,7 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
       usedPercent: window.usedPercent,
       resetAt: window.resetAt ?? null,
     })),
+    ...(provider === "openai" && source.planType ? { planType: source.planType } : {}),
     ...(source.money?.length ? { money: source.money } : {}),
     ...(source.balance ? { balance: source.balance } : {}),
     ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : {}),

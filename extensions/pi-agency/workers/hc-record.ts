@@ -3,11 +3,10 @@ import { basename, dirname, join, isAbsolute } from "node:path";
 import { newId } from "../state.ts";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import {
-  type WorkerAssignment, type WorkerCompletionMetrics, type WorkerQuestion, type WorkerReport,
+  type WorkerAssignment, type WorkerQuestion, type WorkerReport,
   validateWorkerAssignment, validateWorkerQuestion, validateWorkerReport,
   handoffRecordDirectory, integrationOutcomeDirectory, recordPath, writeWorkerRecordJson,
 } from "./handoff-record.ts";
-import { validateFailures, type Failures } from "../../pi-tandem/failure-summary.ts";
 
 /**
  * Native Worker records in the existing handoff store, one writer per file:
@@ -80,13 +79,8 @@ export type HcWorkerRecord = {
   diagnostic?: string;
   /** Set when the orchestrator explicitly approves a plan (worker_feedback approve:true); a new plan report clears it. */
   planAcceptedAt?: number;
-  /** Intent precedes native mutation; an interrupted intent must never be replayed blindly. */
-  accordReworkRequestedAt?: number;
-  /** Post-delivery feedback records exactly one native Accord rework. */
-  accordReworkRecordedAt?: number;
   /** Discard receipts retry only the unfinished presentation/removal steps. */
   discardNote?: string;
-  discardReleasedAt?: number;
   discardPresentationClosedAt?: number;
   discardRemovalResult?: string;
   discardRemovalCompletedAt?: number;
@@ -116,9 +110,7 @@ export type HcWorkerRecord = {
   noticeId?: string;
   /** Set when this owner read the invocation\'s ready report through worker_handoff. */
   handoffReadAt?: number;
-  /** Discard intent stamps: a retry proves a step from them plus observed Tandem/Worktrunk state. */
-  discardReleaseRequestedAt?: number;
-  discardedCountBefore?: number;
+  /** Discard intent stamp: a retry proves removal from it plus observed Worktrunk state. */
   discardRemovalRequestedAt?: number;
 };
 
@@ -132,8 +124,6 @@ export type HcWorkerHandoff = {
   version: 1; invocationId: string; taskId?: string; childAgent: string; childSessionId: string;
   child: HcWorkerEndpoint; sessionPath: string; publishedAt: number;
   question?: WorkerQuestion; report?: WorkerReport; diagnostic?: string;
-  /** Automatic failed-call summary of this invocation: only on a ready report, absent when nothing failed. */
-  failures?: Failures;
 };
 
 export type HcWorkerOutcome = {
@@ -154,11 +144,8 @@ export type HcWorkerOutcome = {
   sourceTip?: string;
   targetTip?: string;
   worktrunkResult?: string;
-  /** Set only after the owner records the accepted Tandem outcome. */
+  /** Set once finish records the accepted outcome (no Tandem write). */
   acceptedAt?: number;
-  taskCompletedAt?: number;
-  /** Discrete completion snapshot: attempt/rework/discard counts and total time. */
-  completionMetrics?: WorkerCompletionMetrics;
   finalSummary?: string;
   finalEvidence?: string[];
   finalFilesChanged?: string[];
@@ -167,8 +154,7 @@ export type HcWorkerOutcome = {
   removalResult?: string;
   removalCompletedAt?: number;
   finishDiagnostic?: string;
-  /** Finish intent stamps: a retry proves a step from them plus observed Tandem/Worktrunk state. */
-  taskCompletionRequestedAt?: number;
+  /** Finish intent stamp: a retry proves removal from it plus observed Worktrunk state. */
   removalRequestedAt?: number;
 };
 
@@ -252,8 +238,8 @@ export function validateHcWorkerRecord(value: unknown): HcWorkerRecord {
     throw new Error("Task-free work requires a label, brief and needsAlgorant, not a fabricated Task assignment.");
   }
   if (isManusRecord(record)) {
-    // A manus has no Worker delivery cycle: no direction, plan approval or rework receipts.
-    const workerOnly = ["direction", "planAcceptedAt", "accordReworkRequestedAt", "accordReworkRecordedAt"] as const;
+    // A manus has no Worker delivery cycle: no direction or plan approval.
+    const workerOnly = ["direction", "planAcceptedAt"] as const;
     const present = workerOnly.filter((key) => record[key] !== undefined);
     if (present.length) throw new Error(`Manus record ${record.deliveryId} cannot hold Worker-only ${present.join(", ")}.`);
     if (!record.label) throw new Error("A manus record requires its label.");
@@ -290,10 +276,6 @@ export function validateHcWorkerHandoff(value: unknown): HcWorkerHandoff {
   if (handoff.report) {
     handoff.report = validateWorkerReport(handoff.report);
     if (handoff.report.taskId !== handoff.taskId || handoff.report.deliveryId !== handoff.invocationId) throw new Error("Native Worker report identity differs from its invocation.");
-  }
-  if (handoff.failures !== undefined) {
-    if (handoff.report?.status !== "ready") throw new Error("A failed-call summary belongs only to a ready native Worker report.");
-    handoff.failures = validateFailures(handoff.failures);
   }
   if (handoff.diagnostic !== undefined && (typeof handoff.diagnostic !== "string" || !handoff.diagnostic.trim())) throw new Error("Invalid native Worker failure diagnostic.");
   return handoff;

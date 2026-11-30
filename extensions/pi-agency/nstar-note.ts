@@ -54,11 +54,6 @@ function format(note: NstarNote): string {
   return START + "## northstar\n\n" + HEADINGS.map((heading, index) => `### ${heading}\n${values[index]}`).join("\n\n") + END + note.rest;
 }
 
-function briefSection(brief: string, name: string): string {
-  const match = new RegExp(`(?:^|\\n)[ \\t]*(?:#{1,6}[ \\t]+)?(?:\\*\\*)?${name}(?:\\*\\*)?[ \\t]*(?::[ \\t]*|\\n)([\\s\\S]*?)(?=\\n[ \\t]*(?:#{1,6}[ \\t]+)?(?:\\*\\*)?(?:Outcome|Scope|Exclusions|Check|Done)(?:\\*\\*)?[ \\t]*(?::|\\n)|$)`, "i").exec(brief);
-  return match?.[1]?.trim() || "Read the starter contract below.";
-}
-
 const NO_CAPTURES: NstarCaptures = { approvals: [], next: "", handoffs: [], notes: "" };
 
 export const nstarLocation = (binding: NstarBinding) => "taskId" in binding ? `${binding.taskId} (${binding.cwd})` : join(binding.cwd, ".pi", "notes", `${binding.label}.md`);
@@ -124,9 +119,9 @@ export async function nstarNote(binding: NstarBinding, options: { initialize?: b
     if (!note && !options.initialize) throw new Error(`No initialized northstar note at ${location}.`);
     note ??= {
       ...structuredClone(NO_CAPTURES),
-      goal: options.brief ? briefSection(options.brief, "Outcome") : binding.label,
-      limits: options.brief ? `Scope: ${briefSection(options.brief, "Scope")}\nExclusions: ${briefSection(options.brief, "Exclusions")}` : "",
-      rest: body || (options.brief ? `## Starter contract (verbatim; agent, not Algorant)\n\n${options.brief}` : ""),
+      goal: options.brief?.trim() ?? "",
+      limits: "",
+      rest: body,
     };
     options.change?.(note);
     trim(note);

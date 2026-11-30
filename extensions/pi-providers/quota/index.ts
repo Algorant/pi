@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { BalanceInfo, MoneyLine, ProviderLimits, RateWindow, UsageProvider } from "./quota-service.ts";
-import { CACHE_TTL_MS, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, readCachedLimits, writeCachedLimits } from "./quota-service.ts";
+import { CACHE_TTL_MS, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, readCachedLimits, writeCachedLimits } from "./quota-service.ts";
 import { isCodexLoginNeeded } from "./codex-auth.ts";
 
 export { CACHE_TTL_MS };
@@ -28,6 +28,7 @@ export type ProviderView = {
   provider: LimitsProvider;
   status: "loading" | "ready" | "error";
   windows: RateWindow[];
+  planType?: ProviderLimits["planType"];
   money?: MoneyLine[];
   balance?: BalanceInfo;
   fetchedAt?: number;
@@ -48,7 +49,7 @@ export function providerConfigured(provider: LimitsProvider, ctx: ExtensionComma
 export function buildFetchers(ctx: ExtensionCommandContext): Partial<Record<LimitsProvider, (signal?: AbortSignal) => Promise<ProviderLimits | RateWindow[]>>> {
   return {
     anthropic: fetchAnthropicLimits,
-    openai: (signal) => fetchCodexLimits(signal),
+    openai: (signal) => fetchCodexPlanLimits(signal),
     xai: fetchXaiLimits,
     "opencode-go": (signal) => fetchOpenCodeGoLimits(ctx, signal),
     openrouter: (signal) => fetchOpenRouterLimits(ctx, signal),
@@ -84,6 +85,7 @@ export class LimitsController {
         provider,
         status: "loading",
         windows: cached?.windows ?? [],
+        ...(provider === "openai" && cached?.planType ? { planType: cached.planType } : {}),
         money: cached?.money ?? [],
         balance: cached?.balance,
         fetchedAt: cached?.fetchedAt,
@@ -116,12 +118,12 @@ export class LimitsController {
         if (!fetcher) throw new Error(`no fetcher for ${provider}`);
         // Codex Spark windows are omitted for the same reason as in the powerbar.
         const raw = await fetcher(controller.signal);
-        const { windows, money, balance } = Array.isArray(raw)
-          ? { windows: filterPowerbarWindows(raw), money: [], balance: undefined }
-          : { windows: filterPowerbarWindows(raw.windows), money: raw.money ?? [], balance: raw.balance };
+        const { windows, money, balance, planType } = Array.isArray(raw)
+          ? { windows: filterPowerbarWindows(raw), money: [], balance: undefined, planType: undefined }
+          : { windows: filterPowerbarWindows(raw.windows), money: raw.money ?? [], balance: raw.balance, planType: provider === "openai" ? raw.planType : undefined };
         if (controller.signal.aborted) return;
-        this.views.set(provider, { provider, status: "ready", windows, money, balance, fetchedAt: now() });
-        writeCache(provider, { windows, money, balance });
+        this.views.set(provider, { provider, status: "ready", windows, money, balance, ...(planType ? { planType } : {}), fetchedAt: now() });
+        writeCache(provider, { windows, money, balance, ...(planType ? { planType } : {}) });
       } catch (error) {
         if (!controller.signal.aborted) {
           // An auth-invalid reading is unknown, not a stale reading: drop its numbers.

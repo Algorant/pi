@@ -48,10 +48,6 @@ function assignmentSizeDiagnostic(taskId: string, assignment: WorkerAssignment, 
   ].join("\n");
 }
 
-// Validation belongs to the assigned project, not this extension's repository.
-export const WORKER_TEST_RUNNER_GUIDANCE =
-  "\nValidation: follow the assigned project's current rules. Report exact observations and remaining gaps; test or checklist counts are not acceptance evidence.";
-
 // Keep directions as ordinary chat, not slash commands/skill invocations.
 export function workerDirection(request: string): string {
   if (!request.trim()) throw new Error("Worker direction must not be empty.");
@@ -69,17 +65,20 @@ function formatActiveProjectRules(rules: readonly WorkerProjectRule[]): string {
   ].join(newline);
 }
 
-export function taskFreeBrief(label: string, brief: string, needsAlgorant: boolean, rules: readonly WorkerProjectRule[]): string {
+const MECHANICS = [
+  "Work only in this checkout and commit; the owner merges and cleans up, so do not merge, push, delete branches or remove the checkout.",
+  "If this needs a plan first, worker_report status=plan and wait for approval (worker_feedback approve:true) before editing.",
+];
+
+export function taskFreeBrief(label: string, brief: string, rules: readonly WorkerProjectRule[]): string {
   return [
-    `Current Worker brief: ${label}. Task-free small, self-contained work; git and the originating inbox thread are the record.`,
-    `needsAlgorant: ${needsAlgorant}. ${needsAlgorant ? "Deliver for Algorant's judgement through your owner; never auto-finish." : "Passing in-scope work may auto-finish."}`,
-    "The starter's contract follows verbatim. Stay inside Scope and Exclusions. If it grows, report needs-input; do not silently widen scope or fabricate a Task. Do not write Tandem. Follow applicable project rules.",
-    "Do not merge, push, delete branches or remove checkouts. The owner decides integration and cleanup. Commit all changes before reporting ready; uncommitted work cannot be ready. If you cannot commit, preserve the changes and report needs-input with the blocker.",
-    "Use worker_ask alone for a blocking question, then stop. Otherwise worker_report alone with {status, summary, files, evidence} (plus blockers for needs-input); runtime attaches the contract, HEAD and check evidence. Every report/question ends this invocation. Plain final text is not a report.",
-    "Ready checks: runtime runs git diff --check from the captured base, the Check section's runnable `$ ` commands and applicable project rule commands once, recording the exact HEAD. Do not rerun those checks yourself; report supplemental real observations as evidence.",
+    `You are a Worker for "${label}" (Task-free). Your work, in the starter's words:`,
+    brief,
+    "",
+    ...MECHANICS,
+    workerReportGuidance(),
     formatActiveProjectRules(rules),
-    "Starter contract (verbatim):\n" + brief,
-  ].join("\n\n");
+  ].join("\n");
 }
 
 export function workerBrief(
@@ -88,27 +87,18 @@ export function workerBrief(
   planRequired: boolean,
   planAccepted = false,
   activeProjectRules: readonly WorkerProjectRule[] = [],
-  shortReport = false,
 ): string {
   const assignedContext = serializeAssignmentContext(assignment.root, assignment.milestones);
   if (assignedContext.length > WORKER_ASSIGNMENT_CONTEXT_LIMIT) {
     throw new Error(assignmentSizeDiagnostic(taskId, assignment, assignedContext.length));
   }
   return [
-    "Current Worker brief — authoritative captured assignment. Earlier Task briefs in conversation history are historical, not the current contract.",
-    "You are a Worker Pi process working in your own Worktrunk Git checkout.",
-    "You have normal project permissions. Follow project rules and the assigned Tandem Task.",
-    "You may use the tandem_read tool with show, list, or search to read any Task, including referenced Tasks; use its cwd argument for the captured Task workspace when needed. Do not use the Tandem CLI or another route to bypass tool boundaries. Do not deliver, accept, complete, or otherwise mutate Tandem workflow for this Task except through worker_progress: you may start, report, block, or resume only an active milestone already captured in this assignment. worker_progress derives your Worker/session/delivery identity and applies the milestone update in the Task's Tandem workspace for you. Never target the root Task, acceptance, completion, scope, ownership, dependencies, unrelated Tasks, or archived records with workflow writes; report implementation evidence to the parent instead. Task-free Workers do not write Tandem.",
-    "Do not merge, push, delete branches, or remove the worktree. The parent decides integration and cleanup.",
-    `Track local steps with manage_todo_list only when it adds value: a tiny single-step Task may omit a checklist, while multistep work benefits from one linked to this Task (${taskId}). The runtime attaches the captured assignment and your latest checklist to worker_report, so do not retype either one; assigned native milestones remain authoritative.`,
-    "Before editing, check whether a consequential instruction is ambiguous. Research locally verifiable facts and state what you verified; use worker_ask for a blocking ambiguity or a decision only the parent can make, then stop for worker_answer; worker_ask must be the only tool call in that turn, and do not ask the human or use worker_report as a question transport. If this Task requires plan-first review, submit a concise plan (outcome/boundary, approach, owned files, validation, unresolved assumptions or decisions) and wait for explicit approval before editing. Otherwise proceed under the Task contract.",
-    ...(planRequired && !planAccepted ? ["Plan-first review is required for this Task; wait for explicit approval (worker_feedback with approve:true) before editing. Feedback without that approval, including read-only or inspection-only direction, asks you to revise and resubmit the plan; it never authorizes edits."] : []),
-    ...(planAccepted ? ["The orchestrator explicitly approved your plan (worker_feedback approve:true). Proceed with the requested implementation. If new requirements or a scope correction make the approved plan wrong, submit a new plan with worker_report(status=plan): it clears the approval, and you must stop and wait for explicit approval again."] : []),
-    "When ready or blocked for a reason other than a clarification question, call worker_report with status=ready or status=needs-input, then stop. The parent decides acceptance and integration.",
-    WORKER_TEST_RUNNER_GUIDANCE,
-    workerReportGuidance(taskId, shortReport),
-    // Project rules are separate authoritative context, not part of the bounded Task definition.
+    `You are a Worker for Task ${taskId}. Its record follows; read more with tandem_read if needed.`,
+    ...MECHANICS,
+    ...(planRequired && !planAccepted ? ["This Task is tagged plan-first: submit a plan and wait for explicit approval (worker_feedback approve:true) before editing."] : []),
+    ...(planAccepted ? ["Your plan is approved (worker_feedback approve:true); implement it. A new plan (worker_report status=plan) clears the approval."] : []),
+    workerReportGuidance(),
     formatActiveProjectRules(activeProjectRules),
-    "\nAssigned Tandem context:\n" + assignedContext,
+    "\nTask:\n" + assignedContext,
   ].join("\n");
 }

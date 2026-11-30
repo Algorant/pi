@@ -13,14 +13,12 @@ import { accessSync, constants, statSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { closeTaskRequests } from "../pi-agency/inbox/envelope.ts";
 import { createTandemToolRenderer } from "../pi-ui/tool-ui/custom-tools/tandem.ts";
 import {
 	promptMentionsDurableCoordination,
 	tandemPromptGuidance,
 } from "./guidance";
 import { registerTaskCommand } from "./task/index";
-import { registerFailedCallContext } from "./failed-calls";
 
 export { tandemPromptGuidance } from "./guidance";
 type Cwd = { cwd?: string; timeoutMs?: number };
@@ -350,7 +348,7 @@ export const tandemReadParameters = Type.Object(
 		kind: Type.Optional(
 			Type.String({
 				description:
-					'Record kind filter (e.g. "papercut", "research", or "epic"); may include other kinds.',
+					'Record kind filter (e.g. "research" or "epic"); may include other kinds.',
 			}),
 		),
 		assignee: Type.Optional(Type.String()),
@@ -388,12 +386,6 @@ export function buildAddArgs(p: AddParams): string[] {
 	if (p.action === "task") {
 		if (p.deciders !== undefined || p.supersedes !== undefined)
 			throw new Error("tandem_add task rejects decision-only fields");
-		if (
-			!Array.isArray(p.acceptance) ||
-			!p.acceptance.length ||
-			p.acceptance.some((x) => typeof x !== "string" || !x.trim())
-		)
-			throw new Error("tandem_add task requires non-empty acceptance");
 		repeated(a, "--acceptance", p.acceptance);
 		optional(a, "--body", p.body);
 		optional(a, "--kind", p.kind);
@@ -444,7 +436,7 @@ export const tandemAddParameters = Type.Object(
 		kind: Type.Optional(
 			stringEnum(["papercut", "research", "epic"] as const, {
 				description:
-					"papercut for small friction, research for investigation-only, epic only with Algorant's explicit approval; omit for an ordinary Task.",
+					"research for investigation-only, epic only with Algorant's explicit approval; omit for an ordinary Task.",
 			}),
 		),
 		priority: Type.Optional(Type.String()),
@@ -522,7 +514,7 @@ export const tandemUpdateParameters = Type.Object(
 		kind: Type.Optional(
 			stringEnum(["papercut", "research", "epic"] as const, {
 				description:
-					"papercut for small friction, research for investigation-only, epic only with Algorant's explicit approval; omit for an ordinary Task.",
+					"research for investigation-only, epic only with Algorant's explicit approval; omit for an ordinary Task.",
 			}),
 		),
 		priority: Type.Optional(Type.String()),
@@ -560,7 +552,7 @@ export function buildAccordArgs(p: AccordParams): string[] {
 		optional(
 			a,
 			"--assignee",
-			required(p.assignee, "tandem_accord claim requires assignee"),
+			required(p.assignee, "tandem_accord: the claim action requires assignee"),
 		);
 	else if (p.action === "deliver") {
 		optional(
@@ -772,11 +764,6 @@ export async function emitCloseEvents(
 			: 0,
 	});
 }
-/** A Task this tool completed or cancelled closes the open inbox requests linked to it (task-556); its project is its Git checkout's name, as in a manus's `task=` label. */
-async function closeLinkedInboxRequests(action: CloseParams["action"], id: string, cwd: string): Promise<string | undefined> {
-	const board = await workspace(cwd);
-	return closeTaskRequests({ ...(board.root ? { project: basename(board.root) } : {}), id }, action === "complete" ? "completed" : "cancelled");
-}
 const TOOL_GUIDANCE: Record<string, { snippet: string; guidelines: string[] }> =
 	{
 		tandem_read: {
@@ -799,7 +786,7 @@ const TOOL_GUIDANCE: Record<string, { snippet: string; guidelines: string[] }> =
 		tandem_accord: {
 			snippet: "Run a Tandem Accord lifecycle action.",
 			guidelines: [
-				"accord claim --assignee is the only write that sets an assignee.",
+				"Only the claim action (with --assignee) sets an assignee.",
 			],
 		},
 		tandem_review: {
@@ -998,7 +985,7 @@ export default function piTandem(pi: ExtensionAPI) {
 	tool(
 		"tandem_add",
 		"Tandem Add",
-		"Add a Task or Decision. All Tasks require at least one acceptance criterion; papercut capture has no separate tool — use action=task with priority low and kind papercut.",
+		"Add a Task or Decision. A Task needs only a title; body and acceptance are optional where tandem allows.",
 		tandemAddParameters,
 		buildAddArgs,
 	);
@@ -1045,7 +1032,6 @@ export default function piTandem(pi: ExtensionAPI) {
 		buildCloseArgs,
 		async (owner, params, cwd) => {
 			await emitCloseEvents(owner, params.action, params.id, cwd);
-			return closeLinkedInboxRequests(params.action, params.id, cwd);
 		},
 	);
 	tool(
@@ -1072,7 +1058,6 @@ export default function piTandem(pi: ExtensionAPI) {
 					"/tandem help    Show this help.",
 					"",
 					"LLM-callable tools: tandem_status, tandem_init, tandem_read, tandem_add, tandem_update, tandem_accord, tandem_review, tandem_close, tandem_sync, tandem_rules.",
-					"Papercut capture uses tandem_add action=task with priority low, kind papercut, and at least one acceptance criterion.",
 				]);
 				ctx.ui.notify("pi-tandem help shown", "info");
 				return;
@@ -1089,7 +1074,6 @@ export default function piTandem(pi: ExtensionAPI) {
 		},
 	});
 	registerTaskCommand(pi);
-	registerFailedCallContext(pi);
 	pi.on("before_agent_start", async (e, ctx) => {
 		const w = await workspace(ctx.cwd, ctx.signal);
 		const mentioned =

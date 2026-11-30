@@ -5,7 +5,6 @@ import { localAgencySettings, localSettingsPath } from "../local-settings.ts";
 import { hcEndpoint, isHc } from "../../pi-herdr/core.ts";
 import { THINKING_LEVELS, validateModelIdentifier } from "../subagents/profile.ts";
 import { newId as uniqueId, stateDir, writeAtomic } from "../state.ts";
-import type { Failures } from "../../pi-tandem/failure-summary.ts";
 
 /**
  * Agent-inbox envelope, journal and open index, shared by the pi-agency inbox and the
@@ -46,8 +45,6 @@ export type Envelope = {
   body: string;
   /** `<project>:<task-N>`: the sender's hc `task=` label (a manus's track), its request's linked Task. */
   task?: string;
-  /** Automatic failed-call summary of the completed work this message hands over (bounded, closed vocabulary); the receiver renders it after the body. */
-  failures?: Failures;
   /** The sender stopped the recipient's current turn before queueing this message; retained for history. */
   interrupt?: boolean;
   /** Typed Pi control request; ordinary message text never dispatches commands. */
@@ -144,6 +141,8 @@ export type LogEvent =
   | { op: "fail"; id: string; at: string; note: string };
 
 export const inboxDir = (key: string) => join(INBOX_ROOT, encodeURIComponent(key));
+/** A terminal's pause flag lives beside its queued envelopes, so resume also wakes its inbox watcher. */
+export const inboxPausePath = (address: Endpoint) => join(inboxDir(inboxKey(address)), "paused");
 
 export const ID_PATTERN = /^m[0-9a-f]{8}$/;
 export const newId = () => uniqueId("m", 8);
@@ -440,36 +439,6 @@ export async function localActor(): Promise<Actor> {
 /** Undo a close: the message is open again until the next reply or close. */
 export function reopenMessage(id: string, note: string, by: Actor): void {
   appendEvent({ op: "reopen", id, at: new Date().toISOString(), by, note });
-}
-
-const LINKED_TASK = /^([A-Za-z0-9._-]+):(task-\d+(?:-\d+)*)$/;
-
-/** The explicitly linked Task from the sender's project-qualified hc `task=` label. */
-export function linkedTask(view: Pick<Envelope, "task">): { project: string; id: string } | undefined {
-  const match = LINKED_TASK.exec(view.task ?? "");
-  return match ? { project: match[1]!, id: match[2]! } : undefined;
-}
-
-/**
- * A Task completed or cancelled through Pi (tandem_close, worker_finish): close every open request
- * or blocker in this machine's log linked to it, with the note "<project> <task> completed|cancelled".
- * Returns one line for the caller's result, or undefined when none was linked. The Tandem outcome
- * stands either way: a failed close is reported in that line, not retried.
- */
-export async function closeTaskRequests(task: { project?: string; id: string }, outcome: "completed" | "cancelled"): Promise<string | undefined> {
-  const note = `${task.project ? `${task.project} ` : ""}${task.id} ${outcome}`;
-  try {
-    const linked = openMessages().filter((view) => {
-      const link = linkedTask(view);
-      return link && link.id === task.id && link.project === task.project;
-    });
-    if (linked.length === 0) return undefined;
-    const by = await localActor();
-    for (const view of linked) closeMessage(view.id, note, by);
-    return `Closed linked inbox request${linked.length === 1 ? "" : "s"} ${linked.map((view) => view.id).join(", ")} (${note}); inbox reopen <id> undoes it.`;
-  } catch (error) {
-    return `Inbox requests linked to ${task.id} were not closed: ${error instanceof Error ? error.message : String(error)}`;
-  }
 }
 
 /** The whole conversation an id belongs to: its root and every reply below it, oldest first. */

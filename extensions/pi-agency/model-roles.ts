@@ -301,6 +301,7 @@ function resolveSetEntry(role: Exclude<ModelSetRole, "review">, registry: RoleRe
 export const PROVIDER_COMPANY: Readonly<Record<string, string>> = Object.freeze({
   anthropic: "anthropic",
   openai: "openai",
+  "openai-codex": "openai",
   // Approved 2026-11-13: review uses direct xai/grok-4.7 (xhigh), the verified selectable version; never Go unless Algorant explicitly asks.
   xai: "xai",
 });

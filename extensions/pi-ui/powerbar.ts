@@ -4,17 +4,17 @@ import { basename } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
 import {
-	fetchAnthropicLimits, fetchCodexLimits, fetchXaiLimits, filterPowerbarWindows, getUsageFailureRetryAt,
+	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, filterPowerbarWindows, getUsageFailureRetryAt,
 	getUsageProvider, isCodexLoginNeeded, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
 	readCachedLimits, writeCachedLimits, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH,
-	type LimitState, type RateWindow, type UsageProvider,
+	type LimitState, type ProviderLimits, type RateWindow, type UsageProvider,
 } from "../pi-providers/quota/index.ts";
 
 export { POWERBAR_METER_WIDTH };
 
-const PLAN_FETCHERS: Record<UsageProvider, (ctx: ExtensionContext, signal?: AbortSignal) => Promise<RateWindow[]>> = {
+const PLAN_FETCHERS: Record<UsageProvider, (ctx: ExtensionContext, signal?: AbortSignal) => Promise<ProviderLimits | RateWindow[]>> = {
 	anthropic: (_ctx, signal) => fetchAnthropicLimits(signal),
-	openai: (_ctx, signal) => fetchCodexLimits(signal),
+	openai: (_ctx, signal) => fetchCodexPlanLimits(signal),
 	xai: (_ctx, signal) => fetchXaiLimits(signal),
 };
 
@@ -143,6 +143,14 @@ function formatLimits(provider: UsageProvider | undefined, ctx: ExtensionContext
 	}).join(separator);
 }
 
+function codexWeekLimits(snapshot: LimitState | undefined): LimitState {
+	const now = Date.now();
+	const fetchedAt = snapshot?.fetchedAt ?? 0;
+	const week = snapshot && fetchedAt > 0 && fetchedAt <= now ? currentWindowUsage(snapshot.windows, "Week", now) : undefined;
+	if (!week || week.usedPercent < 0 || week.usedPercent > 100) return { status: "idle", windows: [] };
+	return { status: "ready", windows: [{ label: "Week", ...week }] };
+}
+
 function buildLine(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
@@ -150,6 +158,7 @@ function buildLine(
 	width: number,
 	provider: UsageProvider | undefined,
 	limits: LimitState,
+	codexWeekSnapshot: LimitState | undefined,
 	fast: OpenAIFastState,
 	totals: UsageTotals,
 	contextStats: { tokens?: number; percent?: number } | undefined,
@@ -168,6 +177,7 @@ function buildLine(
 	const modelText = `${theme.fg("muted", `${modelName}${thinking}`)}${fastIndicator}`;
 	const cwdBudget = width >= 110 ? 34 : width >= 90 ? 24 : 16;
 	const contentWidth = Math.max(0, width - rightGutter);
+	const codexWeek = model?.provider === "openai-codex" ? codexWeekLimits(codexWeekSnapshot) : undefined;
 
 	const compose = (tier: FooterTier) => {
 		const cwdText = tier.cwd === "full" ? formatCwd(ctx.cwd) : basename(ctx.cwd) || ctx.cwd;
@@ -180,7 +190,9 @@ function buildLine(
 		if (tier.cost && totals.cost > 0) tokenParts.push(`$${totals.cost.toFixed(2)}`);
 		const tokens = tokenParts.length > 0 ? theme.fg("dim", tokenParts.join(" ")) : "";
 		const left = [identity, tokens, formatContextBar(contextStats, theme, tier)].filter(Boolean).join(separator);
-		const limitsText = formatLimits(provider, ctx, theme, limits, tier, separator) ?? "";
+		const limitsText = codexWeek
+			? formatLimits("openai", ctx, theme, codexWeek, tier, separator) ?? ""
+			: formatLimits(provider, ctx, theme, limits, tier, separator) ?? "";
 		const right = limitsText ? `${limitsText}${separator}${modelText}` : modelText;
 		return { left, right };
 	};
@@ -194,15 +206,17 @@ function buildLine(
 			break;
 		}
 	}
+	const rightWidth = visibleWidth(right);
 	// Narrower than the last tier: keep quota meters and model, clip the left side.
-	left = truncateToWidth(left, Math.max(0, contentWidth - visibleWidth(right) - 1), "…");
-	const padding = Math.max(1, contentWidth - visibleWidth(left) - visibleWidth(right));
+	left = truncateToWidth(left, Math.max(0, contentWidth - rightWidth - 1), "…");
+	const padding = Math.max(1, contentWidth - visibleWidth(left) - rightWidth);
 	return `${truncateToWidth(`${left}${" ".repeat(padding)}${right}`, contentWidth)}${" ".repeat(rightGutter)}`;
 }
 
 export function registerPowerbar(pi: ExtensionAPI) {
 	let currentCtx: ExtensionContext | undefined;
 	const limitsByProvider = new Map<UsageProvider, LimitState>();
+	let codexWeekSnapshot: LimitState | undefined;
 	let fast: OpenAIFastState = { enabled: false, eligible: false };
 	const refreshInFlight = new Map<UsageProvider, Promise<void>>();
 	const refreshControllers = new Map<UsageProvider, AbortController>();
@@ -220,6 +234,11 @@ export function registerPowerbar(pi: ExtensionAPI) {
 		const cached = readCachedLimits(provider) ?? { status: "idle" as const, windows: [] };
 		limitsByProvider.set(provider, cached);
 		return cached;
+	}
+
+	// Codex only borrows the plan's cached Week; it does not join the refresh routing.
+	function readCodexWeekSnapshot(ctx: ExtensionContext) {
+		codexWeekSnapshot = ctx.model?.provider === "openai-codex" ? readCachedLimits("openai") : undefined;
 	}
 
 	// The powerbar owns the footer slot rather than a belowEditor widget so that no
@@ -249,7 +268,7 @@ export function registerPowerbar(pi: ExtensionAPI) {
 				try {
 					const provider = getUsageProvider(current);
 					const totals = usage.consume(current);
-					return [buildLine(pi, current, theme, width, provider, getLimitState(provider), fast, totals, contextStats)];
+					return [buildLine(pi, current, theme, width, provider, getLimitState(provider), codexWeekSnapshot, fast, totals, contextStats)];
 				} catch {
 					return [""];
 				}
@@ -279,9 +298,12 @@ export function registerPowerbar(pi: ExtensionAPI) {
 		const controller = new AbortController();
 		refreshControllers.set(provider, controller);
 		const refreshPromise = fetcher(ctx, controller.signal)
-			.then((windows) => {
-				limitsByProvider.set(provider, { status: "ready", windows, fetchedAt: Date.now() });
-				writeCachedLimits(provider, { windows });
+			.then((raw) => {
+				const windows = Array.isArray(raw) ? raw : raw.windows;
+				const planType = provider === "openai" && !Array.isArray(raw) ? raw.planType : undefined;
+				const limits: LimitState = { status: "ready", windows, ...(planType ? { planType } : {}), fetchedAt: Date.now() };
+				limitsByProvider.set(provider, limits);
+				writeCachedLimits(provider, { windows, ...(planType ? { planType } : {}) });
 			})
 			.catch((err) => {
 				const failureAt = Date.now();
@@ -321,6 +343,7 @@ export function registerPowerbar(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
 		usage.reset();
+		readCodexWeekSnapshot(ctx);
 		refresh();
 		setTimeout(() => scheduleLimitRefresh(ctx), 0).unref?.();
 	});
@@ -335,11 +358,13 @@ export function registerPowerbar(pi: ExtensionAPI) {
 		refreshControllers.clear();
 		usage.reset();
 		currentCtx = undefined;
+		codexWeekSnapshot = undefined;
 		fast = { enabled: false, eligible: false };
 	});
 
 	pi.on("model_select", async (_event, ctx) => {
 		currentCtx = ctx;
+		readCodexWeekSnapshot(ctx);
 		refresh();
 		scheduleLimitRefresh(ctx);
 	});
@@ -347,6 +372,7 @@ export function registerPowerbar(pi: ExtensionAPI) {
 	for (const eventName of ["thinking_level_select", "message_end", "tool_result", "turn_end"] as const) {
 		pi.on(eventName as any, async (_event: unknown, ctx: ExtensionContext) => {
 			currentCtx = ctx;
+			if (eventName === "turn_end") readCodexWeekSnapshot(ctx);
 			refresh();
 
 			// Keep subscription limits fresh during active sessions without blocking UI.

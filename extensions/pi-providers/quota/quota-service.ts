@@ -20,6 +20,7 @@ export type LimitState = {
 	fetchedAt?: number;
 	/** Last fetch attempt reserved by `limits --max-age`; cleared by the next success write. */
 	attemptedAt?: number;
+	planType?: OpenAIPlanType;
 	failureAt?: number;
 	retryAt?: number;
 	error?: string;
@@ -29,8 +30,17 @@ export type LimitState = {
 export type MoneyLine = { label: string; text: string };
 /** A meter that always means consumed (B1), carrying an explicit money detail. */
 export type BalanceInfo = { usedPercent: number; detail: string };
+export const OPENAI_PLAN_TYPES = ["prolite"] as const;
+export type OpenAIPlanType = (typeof OPENAI_PLAN_TYPES)[number];
+
+export function parseOpenAIPlanType(value: unknown): OpenAIPlanType | undefined {
+	return typeof value === "string" && (OPENAI_PLAN_TYPES as readonly string[]).includes(value)
+		? value as OpenAIPlanType
+		: undefined;
+}
+
 /** Everything `/limits` renders for one provider. */
-export type ProviderLimits = { windows: RateWindow[]; money?: MoneyLine[]; balance?: BalanceInfo };
+export type ProviderLimits = { windows: RateWindow[]; money?: MoneyLine[]; balance?: BalanceInfo; planType?: OpenAIPlanType };
 
 export type UsageProvider = "openai" | "anthropic" | "xai";
 
@@ -227,17 +237,19 @@ export function currentWindowUsage(windows: readonly RateWindow[], label: "Week"
 	return { usedPercent: week.usedPercent, resetDescription: formatReset(new Date(resetAt)) };
 }
 
-export function readCachedLimits(provider: string): (LimitState & Pick<ProviderLimits, "money" | "balance">) | undefined {
+export function readCachedLimits(provider: string): (LimitState & Pick<ProviderLimits, "money" | "balance" | "planType">) | undefined {
 	try {
 		const cachePath = CACHE_PATHS[provider];
 		if (!cachePath || !existsSync(cachePath)) return undefined;
 		const parsed = JSON.parse(readFileSync(cachePath, "utf8"));
 		if (!Array.isArray(parsed.windows)) return undefined;
+		const planType = provider === "openai" ? parseOpenAIPlanType(parsed.planType) : undefined;
 		return {
 			status: "ready",
 			windows: parsed.windows,
 			money: Array.isArray(parsed.money) ? parsed.money : undefined,
 			balance: parsed.balance && typeof parsed.balance === "object" ? parsed.balance : undefined,
+			...(planType ? { planType } : {}),
 			fetchedAt: typeof parsed.fetchedAt === "number" ? parsed.fetchedAt : undefined,
 			attemptedAt: typeof parsed.attemptedAt === "number" ? parsed.attemptedAt : undefined,
 		};
@@ -258,7 +270,8 @@ function writeCacheFile(provider: string, content: object): void {
 export function writeCachedLimits(provider: string, data: ProviderLimits): void {
 	try {
 		const { windows, money, balance } = data;
-		writeCacheFile(provider, { fetchedAt: Date.now(), windows, money, balance });
+		const planType = provider === "openai" ? parseOpenAIPlanType(data.planType) : undefined;
+		writeCacheFile(provider, { fetchedAt: Date.now(), windows, money, balance, ...(planType ? { planType } : {}) });
 	} catch {
 		// Cache failures should not affect the UI.
 	}
@@ -279,6 +292,7 @@ export function reserveLimitsAttempt(provider: string, attemptedAt = Date.now())
 		windows: current?.windows ?? [],
 		money: current?.money,
 		balance: current?.balance,
+		...(provider === "openai" && current?.planType ? { planType: current.planType } : {}),
 		attemptedAt,
 	});
 }
@@ -339,7 +353,7 @@ function clearCachedLimits(provider: string): void {
 	}
 }
 
-export async function fetchCodexLimits(signal?: AbortSignal): Promise<RateWindow[]> {
+export async function fetchCodexPlanLimits(signal?: AbortSignal): Promise<ProviderLimits> {
 	try {
 		return await fetchCodexLimitsOnce(signal);
 	} catch (error) {
@@ -348,7 +362,7 @@ export async function fetchCodexLimits(signal?: AbortSignal): Promise<RateWindow
 	}
 }
 
-async function fetchCodexLimitsOnce(signal?: AbortSignal): Promise<RateWindow[]> {
+async function fetchCodexLimitsOnce(signal?: AbortSignal): Promise<ProviderLimits> {
 	const accessToken = await resolveCodexUsageToken();
 	const controller = new AbortController();
 	const abort = () => controller.abort();
@@ -367,6 +381,7 @@ async function fetchCodexLimitsOnce(signal?: AbortSignal): Promise<RateWindow[]>
 		if (res.status === 401 || res.status === 403) throw new MissingCodexLoginError();
 		if (!res.ok) throw createUsageHttpError(res);
 		const data = await res.json() as {
+			plan_type?: unknown;
 			rate_limit?: unknown;
 			additional_rate_limits?: Array<{ limit_name?: string; metered_feature?: string; rate_limit?: unknown }>;
 		};
@@ -382,7 +397,8 @@ async function fetchCodexLimitsOnce(signal?: AbortSignal): Promise<RateWindow[]>
 				addRateWindows(windows, entry.rate_limit, prefix);
 			}
 		}
-		return windows;
+		const planType = parseOpenAIPlanType(data.plan_type);
+		return { windows, ...(planType ? { planType } : {}) };
 	} finally {
 		clearTimeout(timeout);
 		signal?.removeEventListener("abort", abort);

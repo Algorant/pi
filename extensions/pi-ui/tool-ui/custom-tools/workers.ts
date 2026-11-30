@@ -2,8 +2,8 @@ import { createBoxedToolRenderer } from "../core/card";
 import { durationLabel, fieldLine, joinTitleParts, section, statusIcon, toolName, truncatePlain } from "../core/text";
 import type { BoxedToolRenderInput, ToolUiBoxModel, ToolUiSectionModel, ToolUiTone } from "../core/types";
 
-type WorkerToolKind = "ask" | "answer" | "start" | "recover" | "resume" | "status" | "handoff" | "feedback" | "discard" | "pause" | "finish" | "report" | "progress";
-type Args = { agent?: unknown; taskId?: unknown; disposition?: unknown; action?: unknown; prompt?: unknown; message?: unknown; note?: unknown; question?: unknown; questionId?: unknown; answer?: unknown; status?: unknown; milestoneId?: unknown; approve?: unknown };
+type WorkerToolKind = "ask" | "answer" | "start" | "recover" | "resume" | "status" | "handoff" | "feedback" | "discard" | "pause" | "finish" | "report";
+type Args = { agent?: unknown; taskId?: unknown; disposition?: unknown; action?: unknown; prompt?: unknown; message?: unknown; note?: unknown; question?: unknown; questionId?: unknown; answer?: unknown; status?: unknown; approve?: unknown };
 type Details = {
   taskId?: unknown;
   title?: unknown;
@@ -53,12 +53,6 @@ type Details = {
   blockers?: unknown;
   risks?: unknown;
   evidence?: unknown;
-  nativeAction?: unknown;
-  rootTaskId?: unknown;
-  milestoneId?: unknown;
-  assignee?: unknown;
-  authoritativeCheckout?: unknown;
-  milestone?: { id?: unknown; title?: unknown; state?: unknown; accordStatus?: unknown; accord?: { status?: unknown } };
 };
 
 const LABEL: Record<WorkerToolKind, string> = {
@@ -74,7 +68,6 @@ const LABEL: Record<WorkerToolKind, string> = {
   pause: "Pause Worker",
   finish: "Finish Worker",
   report: "Worker Report",
-  progress: "Worker Progress",
 };
 
 export function createWorkerToolRenderer(kind: WorkerToolKind) {
@@ -118,23 +111,12 @@ function resultStatus(kind: WorkerToolKind, details: Details): string {
   if (kind === "pause") return "paused";
   if (kind === "finish") return details.accepted === true && (details.removed === true || details.checkoutRetained === true) ? "finished" : "partial";
   if (kind === "report") return details.status === "ready" ? "ready" : details.status === "plan" ? "plan" : details.status === "needs-input" ? "needs input" : "reported";
-  if (kind === "progress") return progressState(details);
   return text(details.state) || "inspected";
 }
 
 function resultTone(kind: WorkerToolKind, details: Details): ToolUiTone {
   if (kind === "report") return details.status === "needs-input" ? "warning" : details.status === "plan" ? "pending" : "success";
-  if (kind === "progress" && progressState(details) === "blocked") return "warning";
   return "success";
-}
-
-function progressState(details: Details): string {
-  const action = text(details.action) || text(details.nativeAction);
-  if (action === "start" || action === "claim") return "claimed";
-  if (action === "block") return "blocked";
-  if (action === "resume") return "resumed";
-  if (action === "report" || action === "deliver") return "delivered";
-  return "inspected";
 }
 
 function callSummary(kind: WorkerToolKind, agent: string, args: Args, details?: Details): string {
@@ -148,7 +130,6 @@ function callSummary(kind: WorkerToolKind, agent: string, args: Args, details?: 
   if (kind === "discard") return `discard ${truncatePlain(agent, 90)}`;
   if (kind === "status") return `inspect ${truncatePlain(agent, 90)}`;
   if (kind === "report") return `report ${truncatePlain(text(args.taskId) || agent, 70)} · ${reportSummary(args.status)}`;
-  if (kind === "progress") return `report milestone ${truncatePlain(text(args.milestoneId) || "—", 70)} · ${agent} ${text(details?.nativeAction) || text(args.action) || "progress"}`;
   if (kind === "pause") return `interrupt ${truncatePlain(agent, 90)}`;
   if (kind === "finish") return `finish ${truncatePlain(agent, 90)}`;
   return `inspect ${truncatePlain(agent, 90)}`;
@@ -180,7 +161,6 @@ function sectionFor(kind: WorkerToolKind, args: Args, details: Details, theme: a
   if (kind === "discard") return cleanupSection(details, theme, expanded);
   if (kind === "finish") return integrationSection(details, theme, expanded);
   if (kind === "report") return reportSections(args, details, theme, expanded);
-  if (kind === "progress") return progressSections(args, details, theme, expanded);
   return section("Pause", [
     fieldLine(theme, "agent", text(details.agent) || text(args.agent) || "—", "accent"),
     fieldLine(theme, "durable", text(details.durable) || "—", "warning"),
@@ -318,23 +298,6 @@ function reportSections(args: Args, details: Details, theme: any, expanded: bool
   } else if (summary) {
     sections.push(section(status === "plan" ? "Approach" : "Summary", [theme.fg("toolOutput", truncatePlain(summary, expanded ? 1000 : 180))]));
   }
-  return sections;
-}
-
-function progressSections(args: Args, details: Details, theme: any, expanded: boolean): ToolUiSectionModel[] {
-  const milestone = asRecord(details.milestone);
-  const sections = [section("Milestone", [
-    fieldLine(theme, "root", text(details.rootTaskId) || "—", "accent"),
-    fieldLine(theme, "milestone", text(details.milestoneId) || text(args.milestoneId) || "—", "accent"),
-    fieldLine(theme, "action", text(details.action) || text(args.action) || "progress", "toolOutput"),
-    fieldLine(theme, "assignee", text(details.assignee) || "—", "accent"),
-    fieldLine(theme, "accord", text(milestone.accord?.status) || text(milestone.accordStatus) || "—", "toolOutput"),
-    expanded && text(milestone.title) ? fieldLine(theme, "title", truncatePlain(text(milestone.title), 220), "muted") : undefined,
-    expanded && text(details.sessionPath) ? fieldLine(theme, "session", truncatePlain(text(details.sessionPath), 260), "muted") : undefined,
-    expanded && text(details.authoritativeCheckout) ? fieldLine(theme, "checkout", truncatePlain(text(details.authoritativeCheckout), 260), "muted") : undefined,
-  ])];
-  const note = text(args.note);
-  if (note) sections.push(section("Note", [theme.fg("warning", truncatePlain(note, expanded ? 1000 : 180))]));
   return sections;
 }
 

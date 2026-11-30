@@ -4,12 +4,10 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { createWorkerToolRenderer } from "../pi-ui/tool-ui/custom-tools/workers.ts";
-import { closeTaskRequests, headlineOf } from "../pi-agency/inbox/envelope.ts";
 import { NSTAR_WORKER } from "../pi-agency/nstar-note.ts";
 import { sendAgentMessage } from "../pi-agency/inbox/send.ts";
 import { taskFreeBrief, workerBrief, workerDirection } from "../pi-agency/workers/brief.ts";
 import { registerWorkerContext, workerContextCapability, WORKER_CONTEXT_FLAG } from "../pi-agency/workers/context.ts";
-import { collectFailures, openFailureScope, renderFailures } from "../pi-tandem/failure-summary.ts";
 import { checksPassed, formatChecks, formatWorkerReport, validateWorkerReport, type WorkerReport } from "../pi-agency/workers/handoff-record.ts";
 import {
   acknowledgeHcWorkerStart, createHcDeliveryId, createHcInvocationId, createHcWorkerRecord, hcRecordPath, isManusRecord, listHcWorkerOutcomes,
@@ -19,17 +17,14 @@ import {
 } from "../pi-agency/workers/hc-record.ts";
 import {
   DiscardParameters, FeedbackParameters, MAX_PROMPT_LENGTH, PauseParameters, REJECTED_REPORT_SUFFIX,
-  WorkerAnswerParameters, WorkerAskParameters, WorkerProgressParameters, WorkerReportParameters,
+  WorkerAnswerParameters, WorkerAskParameters, WorkerReportParameters,
   approvedHookTypes, captureWorkerAssignment, checkInNotifier, checkoutBranch, command, diagnosticText, formatWorkerDiff, integrateSource, IntegrationError, workerDiff,
-  ensureDeliveredThenRework, latestTodoList, nativeCheckoutPresent, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch,
-  providerErrorDiagnostic, rejectedReportDiagnostic, removeNativeWorkerCheckout, reportScopeMatchesCurrent,
-  requireActiveTask, requireCleanCheckout, requireNoOpenWorkerSubtasks, runRunnableValidations, runTandemCommand,
-  runWorkerProgressNative, sourceAlreadyIntegrated, tandemCounts, tandemShow,
-  tandemTaskMetrics, taskPlanRequired, validateCapturedCheckout, WORKER_LIGHT_EFFORTS, validateNativeRemovalResult, validateWorkerDispatch,
-  withCheckIn, benchmarkWorkerModelArgument, type WorkerProgressInput, type WorkerReportInput,
+  latestTodoList, nativeCheckoutPresent, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch,
+  providerErrorDiagnostic, rejectedReportDiagnostic, removeNativeWorkerCheckout, requireActiveTask, requireCleanCheckout, sourceAlreadyIntegrated, tandemCounts, tandemShow,
+  taskPlanRequired, validateCapturedCheckout, validateNativeRemovalResult, validateWorkerDispatch,
+  withCheckIn, benchmarkWorkerModelArgument, type WorkerReportInput,
 } from "../pi-agency/workers/shared.ts";
 import { hcProfileRequested } from "../pi-agency/subagents/profile.ts";
-import { finishOutcome, withHook, workDone, workStart, type HookCaller, type HookReport } from "./herdra-work.ts";
 import { EXPLICIT_MODEL_FLAG, describeSelection, explicitLaunchActive, selectLaunchModel } from "../pi-agency/launch-model.ts";
 import { resolveExplicitModel } from "../pi-agency/model-roles.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -37,8 +32,7 @@ import { provider429Diagnostic, registerProvider429Recovery } from "../pi-agency
 import { CHILD_EXIT, coreId as appCoreId, hcFind, hcJson, hcText, isHc, KICKOFF_FLAG } from "./core.ts";
 import { resolveAppSpace } from "./app-host.ts";
 import { KIND_KEY, LABEL_KEY, labelFrom, nameFor, workerLabel } from "../../scripts/whois.ts";
-import { briefContract, hasWorktree, projectRules, requireContract, taskFreeChecks, workerBase, workerName } from "../pi-agency/workers/contract.ts";
-import type { Envelope } from "../pi-agency/inbox/envelope.ts";
+import { hasWorktree, projectRules, requireContract, workerChecks, workerBase, workerName } from "../pi-agency/workers/contract.ts";
 
 /**
  * Native HC Workers. Tandem, Worktrunk and the existing handoff/receipt store
@@ -66,7 +60,7 @@ const FinishParameters = Type.Object({
   crashSummary: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Only when no Worker invocation is running and it ended without a ready report: your own verified summary of the surviving checkout, which replaces that report. A manus never takes this." })),
 }, { additionalProperties: false });
 
-type Owner = { core: string; terminal: string; sessionId: string; hc: HookCaller["record"] };
+type Owner = { core: string; terminal: string; sessionId: string };
 /** A control record with what its invocation produced. A read-only view: never persisted. */
 type WorkerView = { record: HcWorkerRecord; started?: HcWorkerStart; handoff?: HcWorkerHandoff };
 /** The invocation one Worker run serves, captured once from its own label when the run starts. */
@@ -274,14 +268,6 @@ async function waitSettled(address: string): Promise<any | undefined> {
   return hcFind(address);
 }
 
-async function recordReworkOnce({ record, handoff }: WorkerView, cwd: string, message: string): Promise<void> {
-  if (!record.taskId || handoff?.report?.status !== "ready" || record.accordReworkRecordedAt !== undefined) return;
-  if (record.accordReworkRequestedAt !== undefined) throw new Error(`Worker ${record.childAgent} has an interrupted native rework request. Inspect delivery ${record.deliveryId} and the Tandem outcome; feedback will not replay the transition.`);
-  await updateHcWorkerRecord(record.deliveryId, (current) => ({ ...current, accordReworkRequestedAt: Date.now() }));
-  await ensureDeliveredThenRework(record.taskId, cwd, message, handoff.report);
-  await updateHcWorkerRecord(record.deliveryId, (current) => ({ ...current, accordReworkRecordedAt: Date.now() }));
-}
-
 class LaunchError extends Error { constructor(message: string, readonly uncertain: boolean) { super(message); } }
 
 /**
@@ -349,13 +335,6 @@ async function launchInvocation(record: HcWorkerRecord, prompt: string, registry
   return started;
 }
 
-/** The one Tandem delivery of a ready report: summary, evidence and changed files. */
-async function deliverReport(taskId: string, cwd: string, report: Pick<WorkerReport, "summary" | "evidence" | "files">): Promise<void> {
-  await command("tandem", ["accord", "deliver", taskId, "--summary", report.summary,
-    ...report.evidence.flatMap(({ criterion, observation }) => ["--evidence", `${criterion}: ${observation}`]),
-    ...report.files.flatMap((file) => ["--file-changed", file]), "--json"], cwd);
-}
-
 /** A manus hands back through the inbox, not a typed report: the accepted outcome of
  * its finish is the Worktrunk integration plus the files it changed. */
 async function manusAcceptance(record: HcWorkerRecord, outcome: HcWorkerOutcome): Promise<Pick<WorkerReport, "summary" | "evidence" | "files">> {
@@ -399,15 +378,13 @@ function noticeBody({ record, handoff }: WorkerView, review?: string): string {
 const NATIVE_TOOL_CARDS = {
   worker_handoff: "handoff", worker_feedback: "feedback", worker_answer: "answer", worker_recover: "recover",
   worker_resume: "resume", worker_status: "status", worker_pause: "pause", worker_finish: "finish", worker_discard: "discard",
-  worker_ask: "ask", worker_report: "report", worker_progress: "progress",
+  worker_ask: "ask", worker_report: "report",
 } as const;
 
 export type StartWorker = (params: { taskId?: string; brief?: string; label?: string; worktree?: boolean; needsAlgorant?: boolean; model?: string; thinking?: string; from?: string; prompt: string }, signal: AbortSignal | undefined, ctx: ExtensionContext) => Promise<AgentToolResult<any>>;
-export type ReadyNotice = (env: Envelope, ctx: ExtensionContext) => Promise<Envelope | undefined>;
 
-const READY_HEADLINE = /^Worker handoff ready for review: .+ \(([a-z0-9_-]+)\)$/;
 
-export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker; readyNotice: ReadyNotice } {
+export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker } {
   // Tools register at session_start (owner or Worker role), but /reload and resume rebuild
   // transcript rows before that: a load-time resolver keeps those rows on the same cards.
   const cards = new Map(Object.entries(NATIVE_TOOL_CARDS).map(([name, kind]) => [name, createWorkerToolRenderer(kind) as ToolRenderers]));
@@ -449,7 +426,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
   }
 
   /** Creates the invocation's one immutable handoff; false when it already has one (left intact). */
-  async function publish(current: WorkerRun, ctx: ExtensionContext, outcome: Pick<HcWorkerHandoff, "question" | "report" | "diagnostic" | "failures">): Promise<boolean> {
+  async function publish(current: WorkerRun, ctx: ExtensionContext, outcome: Pick<HcWorkerHandoff, "question" | "report" | "diagnostic">): Promise<boolean> {
     const created = await publishHcWorkerHandoff({ version: 1, invocationId: current.invocationId, taskId: current.record.taskId, childAgent: current.self.name,
       childSessionId: current.record.childSessionId, child: { core: current.record.owner.core, terminal: current.self.address },
       sessionPath: ctx.sessionManager.getSessionFile()!, publishedAt: Date.now(), ...outcome });
@@ -465,7 +442,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
   async function currentOwner(ctx: ExtensionContext): Promise<Owner> {
     const self = await hcJson(["get", process.env.HC_TERMINAL_ID!]);
     if (workerMode || self.labels?.[INVOCATION_LABEL]) throw new Error("Workers may not own Workers; return a handoff to your owner instead.");
-    return { core: await coreId(), terminal: self.address, sessionId: ctx.sessionManager.getSessionId(), hc: self };
+    return { core: await coreId(), terminal: self.address, sessionId: ctx.sessionManager.getSessionId() };
   }
 
   /** `adoptManus` (worker_finish and worker_discard only, inside their lifecycle guard): a manus whose starter a
@@ -494,8 +471,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
       try {
         if (!run) {
           run = await captureRun(ctx);
-          // Everything this invocation does from here on is its own failed-call scope; a kept Worker's next invocation opens another.
-          openFailureScope(pi, run.invocationId);
           questionAsked = false;
         }
         const { record, self, invocationId } = run;
@@ -507,11 +482,14 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
         const existing = await readHcWorkerHandoff(invocationId);
         const target = record.integration.target.checkoutPath;
         if (existing?.question) questionAsked = true;
-        const [rules, task] = await Promise.all([projectRules(record.integration.repoKey, target, ctx.signal), record.taskId ? tandemShow(record.taskId, target) : undefined]);
+        const rules = await projectRules(record.integration.repoKey, target, ctx.signal);
         const contract = record.taskId
-          ? workerBrief(record.taskId, record.assignment!, record.planRequired, record.planAcceptedAt !== undefined, rules, WORKER_LIGHT_EFFORTS.has(task.effort))
-          : taskFreeBrief(record.label!, record.brief!, record.needsAlgorant!, rules);
-        const brief = `${contract}\n\nLabel: ${record.label ?? record.childAgent}. Owner/return route: ${record.owner.terminal}. Project: ${dirname(record.integration.repoKey)}. Checkout: ${record.integration.source.checkoutPath}. needsAlgorant: ${record.needsAlgorant ?? false}.${record.from ? ` Originating inbox thread: ${record.from}.` : ""}\nCheck in to this actual owner one level up using ordinary agent_send kind=result (never reply_to), one headline under 160 characters: “doing X; next Y”; cite the assignment in the body and follow the global AGENTS.md cadence.\nDeliver through the normal ready handoff. Use the automatic failed-call summary for this delivery cycle; do not repeat it in a plan, question or check-in.\nYou run as a native HC Worker invocation. Work only in this captured checkout.${hasWorktree(record) ? ` The owner target checkout ${target} is off-limits. Use relative paths.` : " worktree:false explicitly uses this shared checkout; never merge or remove it."} You are the last delegation level: do not start Subagents, Reviewers, Workers, hc terminals or any other agent; if you need help, a decision or a user-run Scriptify step (give the reviewed script path), use worker_ask. Each worker_report or worker_ask ends this invocation and hands the outcome to your owner; plain final text without one is an error outcome. Continuations reopen this same session.`;
+          ? workerBrief(record.taskId, record.assignment!, record.planRequired, record.planAcceptedAt !== undefined, rules)
+          : taskFreeBrief(record.label!, record.brief!, rules);
+        const checkout = hasWorktree(record)
+          ? `Your checkout is ${record.integration.source.checkoutPath}; use relative paths. The owner checkout ${target} is off-limits.`
+          : `You work in the shared checkout ${record.integration.source.checkoutPath}; never merge or remove it.`;
+        const brief = `${contract}\n\n${checkout}\nReport to ${record.owner.terminal} with agent_send at start, when blocked, and when done; the done or blocked report is worker_report (a question is worker_ask), which reaches ${record.owner.terminal} itself. You are the last delegation level: start no other agents.`;
         pi.events.emit(NSTAR_WORKER, { ctx, taskId: record.taskId, label: record.label ?? record.childAgent, brief: record.brief, cwd: target, starter: record.owner });
         return {
           brief: existing ? `${brief}\n\nThis invocation already handed back ${existing.question ? "a clarification question" : existing.report ? `a ${existing.report.status} report` : "its outcome"}. Await the owner's continuation; do not edit or submit another report.` : brief,
@@ -540,11 +518,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     async execute(_id: string, params: { question: string }, _signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
       const current = await runForSubmission();
       const { self, record } = current;
-      if (record.taskId) {
-        const task = await tandemShow(record.taskId, record.integration.target.checkoutPath);
-        requireActiveTask(task, record.taskId, "Worker question");
-        if (task.assignee !== self.name) throw new Error(`Worker ${self.name} does not own native Task ${record.taskId}.`);
-      }
       const question = { id: newId("question-"), text: params.question.trim(), askedAt: Date.now() };
       if (!await publish(current, ctx, { question })) throw new Error(`Invocation ${current.invocationId} already handed back its outcome; the question was not recorded. Stop and wait.`);
       questionAsked = true;
@@ -562,17 +535,11 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     async execute(_id: string, params: WorkerReportInput, signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext): Promise<AgentToolResult<WorkerReport> & { terminate: true }> {
       let report: WorkerReport;
       let current: WorkerRun;
-      let failures: HcWorkerHandoff["failures"];
       try {
         if (params.status === "ready" && params.evidence.length === 0) throw new Error("A ready report needs at least one evidence item (criterion and observation).");
         current = await runForSubmission();
         const { record } = current;
         if (params.taskId !== undefined && record.taskId !== params.taskId) throw new Error(`worker_report identity is not the assigned Worker for ${params.taskId}.`);
-        // Short form for trivial/small Tasks (task-568); medium and larger keep the full report.
-        const shown = record.taskId ? await tandemShow(record.taskId, record.integration.target.checkoutPath) : undefined;
-        const effort = shown?.effort;
-        const missing = !shown || WORKER_LIGHT_EFFORTS.has(effort) ? [] : (["version", "taskId", "validation", "blockers", "risks"] as const).filter((key) => params[key] === undefined);
-        if (missing.length) throw new Error(`worker_report for a ${effort ?? "no-effort"} Task needs the full report; missing ${missing.join(", ")}.`);
         const source = record.integration.source.checkoutPath;
         const head = (await command("git", ["rev-parse", "HEAD"], source)).trim();
         const statusPorcelain = await command("git", ["status", "--porcelain"], source);
@@ -582,54 +549,17 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
         if (report.status === "ready" && statusPorcelain.trim()) report = { ...report, status: "needs-input", blockers: [...report.blockers, "Uncommitted work cannot be ready. Changes preserved; commit before ready, or ask the owner if committing is blocked."] };
         if (report.status === "ready" && record.planRequired && record.planAcceptedAt === undefined) throw new Error(`Worker report for ${record.taskId} is missing the accepted plan required by its delivery.`);
         if (report.status === "ready") {
-          // The Task's runnable validations run once, here, against the reported HEAD; finish reuses
-          // passing results at that same HEAD. A failure is recorded for the owner, not hidden.
-          const target = record.integration.target.checkoutPath;
-          const checks = record.taskId ? await runRunnableValidations(record.taskId, target, source, checkInNotifier(ctx), signal) : await taskFreeChecks(record, checkInNotifier(ctx), signal);
+          // The checks run once, here, against the reported HEAD; finish reuses passing results at that
+          // same HEAD. A failure is recorded for the owner, not hidden.
+          const checks = await workerChecks(record, checkInNotifier(ctx), signal);
           report = { ...report, checks: { head, ...checks } };
-          // Delivery belongs to the ready handoff: finish then makes the one accepting write.
-          if (record.taskId && shown.accord?.status !== "delivered") await deliverReport(record.taskId, target, report);
-          // Snapshot at completion, still inside this invocation's scope; absent when nothing failed.
-          failures = collectFailures(pi, ctx, current.invocationId);
         }
       } catch (error) {
         throw new Error(`${diagnosticText(error)}${REJECTED_REPORT_SUFFIX}`);
       }
-      if (!await publish(current, ctx, { report, ...(failures ? { failures } : {}) })) throw new Error(`Invocation ${current.invocationId} already handed back its outcome; this report was NOT recorded. Stop and wait for the owner.`);
+      if (!await publish(current, ctx, { report })) throw new Error(`Invocation ${current.invocationId} already handed back its outcome; this report was NOT recorded. Stop and wait for the owner.`);
       const checks = report.checks ? ` Checks: ${formatChecks(report.checks)}${checksPassed(report.checks) ? "" : "; a failed check goes to the owner with this report"}.` : "";
       return { content: [{ type: "text", text: `Worker report recorded for ${report.label ?? report.taskId} (needsAlgorant:${report.needsAlgorant ?? false}) with status ${report.status}; this invocation hands it to the owner and closes.${checks}` }], details: report, terminate: true };
-    },
-  };
-
-  const progressTool = {
-    name: "worker_progress", label: "Worker Progress", exposure: "model-only" as const,
-    description: "Publish progress for one existing active milestone in your captured assignment: start, report, block, or resume. Native Tandem runs in the captured target checkout. Root Task acceptance, completion, scope and cleanup remain owner-owned.",
-    promptSnippet: "Use only for an assigned active milestone: start, report with summary/evidence, block with note, or resume.",
-    parameters: WorkerProgressParameters,
-    ...createWorkerToolRenderer("progress"),
-    async execute(_id: string, params: WorkerProgressInput, _signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
-      const { self, record } = currentRun();
-      if (!record.taskId || !record.assignment) throw new Error("Task-free Workers have no Tandem milestones; report through worker_report or worker_ask.");
-      const cwd = record.integration.target.checkoutPath;
-      await validateCapturedCheckout(record.integration.target, record.integration.repoKey, "Captured Worker target");
-      const rootTask = await tandemShow(record.assignment.root.id, cwd);
-      requireActiveTask(rootTask, rootTask.id, "Worker progress");
-      if (!record.assignment.milestones.some(({ id }) => id === params.milestoneId)) throw new Error(`Milestone ${params.milestoneId} is not in the assigned Worker milestone set.`);
-      if (!rootTask.children.some((child: { id: string }) => child.id === params.milestoneId)) throw new Error(`Milestone ${params.milestoneId} is not an active native subtask under root ${rootTask.id}.`);
-      const milestone = await tandemShow(params.milestoneId, cwd);
-      requireActiveTask(milestone, params.milestoneId, "Worker progress");
-      if (milestone.parentId !== rootTask.id) throw new Error(`Milestone ${params.milestoneId} belongs to native parent ${milestone.parentId}, not root ${rootTask.id}.`);
-      if (rootTask.assignee !== self.name) throw new Error(`Tandem ownership mismatch for root ${rootTask.id}: expected Worker ${self.name}, found ${rootTask.assignee ?? "none"}.`);
-      const assignee = milestone.assignee;
-      if (params.action === "start" ? assignee && assignee !== self.name : assignee !== self.name) throw new Error(`Milestone ${params.milestoneId} is assigned to ${assignee ?? "none"}, not Worker ${self.name}.`);
-      if (params.action === "report" && params.note !== undefined) throw new Error("worker_progress report accepts summary and evidence only.");
-      if (params.action === "block" && (params.summary !== undefined || params.evidence !== undefined)) throw new Error("worker_progress block accepts note only.");
-      if ((params.action === "start" || params.action === "resume") && [params.summary, params.evidence, params.note].some((value) => value !== undefined)) throw new Error(`worker_progress ${params.action} accepts milestoneId and action only.`);
-      const native = await runWorkerProgressNative(params.action, params.milestoneId, params, self.name, cwd);
-      const resulting = await tandemShow(params.milestoneId, cwd);
-      const details = { action: params.action, nativeAction: native.action, rootTaskId: rootTask.id, milestoneId: params.milestoneId, assignee: self.name,
-        terminal: self.address, deliveryId: record.deliveryId, sessionPath: ctx.sessionManager.getSessionFile(), authoritativeCheckout: cwd, native, milestone: resulting };
-      return text(JSON.stringify(details, null, 2), details);
     },
   };
 
@@ -659,7 +589,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
             const report = worker.handoff?.report;
             // The handoff is the authority: a diff that cannot be read is named, and the notice still goes.
             const review = report?.status === "ready" ? await readyReview(worker.record, report).catch((error) => `${formatWorkerReport(report)}\nDIFF: unavailable (${diagnosticText(error)})`) : undefined;
-            await sendAgentMessage(ctx, { terminal: worker.record.owner.terminal, kind: "result", body: noticeBody(worker, review), ...(report?.status === "ready" && worker.handoff?.failures ? { failures: worker.handoff.failures } : {}) });
+            await sendAgentMessage(ctx, { terminal: worker.record.owner.terminal, kind: "result", body: noticeBody(worker, review) });
           } catch (error) {
             // The handoff file is the authority; the owner (or a recovering owner) reads it.
             pi.appendEntry("pi-herdr-worker-notice-error", { deliveryId: worker.record.deliveryId, invocationId: settled.invocationId, error: diagnosticText(error) });
@@ -677,7 +607,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
 
   // ---------------- Owner side ----------------
 
-  async function continueWorker(params: { agent: string; message: string; approve?: boolean; questionId?: string; requireStopped?: boolean; resumeBlocked?: boolean; redeliver?: boolean }, ctx: ExtensionContext) {
+  async function continueWorker(params: { agent: string; message: string; approve?: boolean; questionId?: string; requireStopped?: boolean; redeliver?: boolean }, ctx: ExtensionContext) {
     if (!params.message.trim()) throw new Error("Worker continuation requires a non-empty answer or feedback message.");
     const { owner, worker } = await ownedWorker(params.agent, ctx);
     const previous = worker.record;
@@ -689,10 +619,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     await validateCapturedCheckout(integration.target, integration.repoKey, "Captured Worker target");
     const target = integration.target.checkoutPath;
     const task = previous.taskId ? await tandemShow(previous.taskId, target) : undefined;
-    if (task) {
-      requireActiveTask(task, task.id, "Worker continuation");
-      if (task.assignee !== previous.childAgent) throw new Error(`Tandem ownership mismatch for ${task.id}; expected ${previous.childAgent}, found ${task.assignee ?? "none"}.`);
-    }
+    if (task) requireActiveTask(task, task.id, "Worker continuation");
     // A direction that never reached the Worker is delivered exactly, by worker_resume, before anything new.
     const undelivered = undeliveredDirection(worker);
     if (undelivered && !params.redeliver) {
@@ -743,11 +670,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     const planRequired = task ? taskPlanRequired(task) : planPending || previous.planRequired;
     if (task) workerBrief(task.id, assignment!, planRequired, planAcceptedAt !== undefined);
     const prompt = workerDirection(request);
-    if (params.resumeBlocked && task?.accordStatus === "blocked") {
-      const resumed = await runTandemCommand(["accord", "resume", task.id], target);
-      if (!resumed.ok) throw new Error(`Could not resume durable Tandem state for Worker ${params.agent}; no continuation was sent. ${resumed.error}`);
-    }
-    if (!answering && !undelivered) await recordReworkOnce(worker, target, params.message);
     const now = Date.now();
     // Each continuation is a NEW invocation; a kept terminal is relabelled to it only once settled.
     const next: HcWorkerRecord = {
@@ -760,7 +682,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     };
     await createHcWorkerRecord(next);
     let terminal: string;
-    let rowHook: HookReport | undefined;
     try {
       if (live) {
         // Recheck the strict quota gate immediately before sending a new invocation to a kept child.
@@ -778,8 +699,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
         terminal = live.address;
       } else {
         terminal = (await launchInvocation(next, prompt, ctx.modelRegistry)).address;
-        // The launch is confirmed: a replacement invocation repeats the same attempt's row at its new address.
-        rowHook = await workStart(next, terminal, { core: owner.core, terminal: owner.terminal, record: owner.hc });
       }
     } catch (error) {
       // Never retried here. A refusal proves nothing arrived: the delivery fails and keeps its exact
@@ -793,11 +712,11 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
         ? "Inspect worker_status: a live invocation of this delivery continues as is; once none is running, worker_resume delivers the same direction."
         : "worker_resume delivers exactly this direction when you choose; do not resend it as new feedback."}`);
     }
-    return withHook(text(`${undelivered ? "Delivered the preserved direction to" : answering ? "Answered clarification for" : params.redeliver ? "Sent the generic continuation to" : "Sent feedback to"} Worker ${params.agent} in the same session and checkout (${terminal}); opened delivery ${next.deliveryId}.`,
+    return text(`${undelivered ? "Delivered the preserved direction to" : answering ? "Answered clarification for" : params.redeliver ? "Sent the generic continuation to" : "Sent feedback to"} Worker ${params.agent} in the same session and checkout (${terminal}); opened delivery ${next.deliveryId}.`,
       // The invocation now carrying this delivery: a kept one got a new turn, otherwise a new one is starting.
       { host: "hc", agent: params.agent, terminal, taskId: previous.taskId, deliveryId: next.deliveryId, invocationId: next.invocationId, state: live ? "kept · turn sent" : "new invocation · starting", routed: "new-cycle",
         direction: undelivered ? "redelivered" : "new", ...(live ? { kept: true } : {}), ...(benchmarkRecord ? { benchmark: benchmarkRecord } : {}), ...(previous.selection ? { selection: previous.selection } : {}),
-        ...(planPending && !answering ? { plan: params.approve ? "approved" : "revise" } : {}), ...(answering ? { questionId: params.questionId, answer: params.message.trim() } : {}) }), rowHook);
+        ...(planPending && !answering ? { plan: params.approve ? "approved" : "revise" } : {}), ...(answering ? { questionId: params.questionId, answer: params.message.trim() } : {}) });
   }
 
   async function recoverWorker(params: { taskId?: string; agent: string }, ctx: ExtensionContext, manus = false) {
@@ -816,7 +735,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
       if (previous.taskId) {
         const task = await tandemShow(previous.taskId, previous.integration.target.checkoutPath);
         requireActiveTask(task, previous.taskId, "Worker recovery");
-        if (task.assignee !== previous.childAgent) throw new Error(`Tandem ownership mismatch for ${previous.taskId}: expected ${previous.childAgent}, found ${task.assignee ?? "none"}. Recovery never claims.`);
       }
       // Refuses a terminal holding the Worker's name without its invocation; reads only.
       await liveInvocation(await view(previous));
@@ -845,7 +763,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     const task = params.taskId ? await tandemShow(params.taskId, ctx.cwd) : undefined;
     if (task) {
       requireActiveTask(task, task.id, "Starting a Worker");
-      await validateWorkerDispatch(task, ctx.cwd);
+      validateWorkerDispatch(task);
     }
     const assignment = task ? await captureWorkerAssignment(task, ctx.cwd) : undefined;
     const planRequired = task ? taskPlanRequired(task) : false;
@@ -886,7 +804,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     let checkoutPath: string | undefined;
     let provisioningFailed = false;
     let written = false;
-    let claimed = false;
     let launchAttempted = false;
     let launchUncertain = false;
     try {
@@ -899,7 +816,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
           created = JSON.parse(await command("wt", ["-C", project.repoRoot, "switch", "--create", branch, "--base", "@", "--no-cd", "--format", "json"], project.repoRoot, 0, signal));
         } catch (error) {
           const left = await nativeWorktreeForBranch(project.repoRoot, branch);
-          if (!left) throw new Error(`Worktrunk did not create Worker checkout ${branch}; nothing was created, claimed or started. ${diagnosticText(error)}`);
+          if (!left) throw new Error(`Worktrunk did not create Worker checkout ${branch}; nothing was created or started. ${diagnosticText(error)}`);
           checkoutPath = left;
           provisioningFailed = true;
           throw new Error(`Worktrunk created ${left} but its creation lifecycle did not complete; Pi was not started. ${diagnosticText(error)}`);
@@ -924,29 +841,21 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
       };
       await createHcWorkerRecord(record);
       written = true;
-      // `accord claim --assignee` is the single ownership write, before the first context-bearing run.
-      if (task) {
-        const claim = await runTandemCommand(["accord", "claim", task.id, "--assignee", agent], ctx.cwd);
-        if (!claim.ok && (await tandemShow(task.id, ctx.cwd)).assignee !== agent) throw new Error(claim.error || `Tandem could not claim ${task.id}.`);
-        claimed = true;
-      }
       launchAttempted = true;
       let started: any;
       try { started = await launchInvocation(record, prompt, ctx.modelRegistry); }
       catch (error) { launchUncertain = error instanceof LaunchError ? error.uncertain : true; throw error; }
       if (ctx.hasUI) ctx.ui.notify(`Worker ${label}: ${describeSelection(chosen)}`, "info");
       const switched = resolved.switched;
-      // The launch is confirmed; the row hook never throws, so it cannot turn this into an uncertain launch.
-      const rowHook = await workStart(record, started.address, { core: owner.core, terminal: owner.terminal, record: owner.hc });
-      return withHook(text(`Started native Worker ${label} (${agent}, ${started.address}) ${task ? `for ${task.id}` : "(Task-free)"} under ${owner.terminal}. Checkout: ${checkoutPath} (${worktree ? "created through Worktrunk" : "shared; no merge or removal"}). needsAlgorant:${needsAlgorant}. Model ${describeSelection(chosen)}.${switched ? ` Set ${switched.from} → ${switched.to} for worker (cutover ${switched.operation ?? "none"}${switched.partial ? "; some typed requests failed or a Pi was skipped" : ""}).` : ""}`,
+      return text(`Started native Worker ${label} (${agent}, ${started.address}) ${task ? `for ${task.id}` : "(Task-free)"} under ${owner.terminal}. Checkout: ${checkoutPath} (${worktree ? "created through Worktrunk" : "shared; no merge or removal"}). needsAlgorant:${needsAlgorant}. Model ${describeSelection(chosen)}.${switched ? ` Set ${switched.from} → ${switched.to} for worker (cutover ${switched.operation ?? "none"}${switched.partial ? "; some typed requests failed or a Pi was skipped" : ""}).` : ""}`,
         { host: "hc", state: "starting", taskId: task?.id, title: task?.title, label, worktree, needsAlgorant, from: params.from, agent, terminal: started.address, core: owner.core, worktreePath: checkoutPath, branch, deliveryId, invocationId: record.invocationId,
-          integrationTarget: record.integration.target, sessionId: record.childSessionId, model: workerModel, selection: chosen, ...(switched ? { modelSwitched: switched } : {}), outlivesParent: true }), rowHook);
+          integrationTarget: record.integration.target, sessionId: record.childSessionId, model: workerModel, selection: chosen, ...(switched ? { modelSwitched: switched } : {}), outlivesParent: true });
     } catch (error) {
       const note = workerSwitch ? `${workerSwitch} That cutover stays applied.` : "";
       const identity = `${task ? `Task ${task.id}, ` : ""}Worker ${agent}, checkout ${checkoutPath ?? "(none)"}, branch ${branch}, delivery ${deliveryId}`;
       if (provisioningFailed) throw new Error(`${diagnosticText(error)} Preserve ${identity} for inspection (wt -C ${JSON.stringify(checkoutPath)} config state logs). Resolve provisioning or dispose this checkout through Worktrunk before retrying; do not blindly rerun creation hooks.${note}`);
-      if (claimed || written && launchAttempted) {
-        throw new Error(`${diagnosticText(error)} Captured Worker ${agent} is preserved. ${launchUncertain ? "The native launch outcome is unconfirmed: inspect hc ls and worker_status before anything else." : "No Worker invocation started."} The pending record remains the identity of ${identity}: continue it with worker_resume (same checkout and session) or dispose it with worker_discard. Do not rerun dendra_start or claim again.${note}`);
+      if (written && launchAttempted) {
+        throw new Error(`${diagnosticText(error)} Captured Worker ${agent} is preserved. ${launchUncertain ? "The native launch outcome is unconfirmed: inspect hc ls and worker_status before anything else." : "No Worker invocation started."} The pending record remains the identity of ${identity}: continue it with worker_resume (same checkout and session) or dispose it with worker_discard. Do not rerun dendra_start.${note}`);
       }
       if (checkoutPath && worktree) {
         try {
@@ -954,7 +863,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
           await removeNativeWorkerCheckout({ cwd: project.repoRoot }, branch, checkInNotifier(ctx));
           if (written) await rm(hcRecordPath(deliveryId), { force: true });
         } catch (cleanup) {
-          throw new Error(`${diagnosticText(error)} Automatic cleanup of the new unclaimed checkout failed; preserve ${identity} and dispose it through Worktrunk. ${diagnosticText(cleanup)}${note}`);
+          throw new Error(`${diagnosticText(error)} Automatic cleanup of the new checkout failed; preserve ${identity} and dispose it through Worktrunk. ${diagnosticText(cleanup)}${note}`);
         }
       }
       throw note ? new Error(`${diagnosticText(error)}${note}`) : error;
@@ -1003,7 +912,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
             priorHandoff: prior?.handoff?.question ? "question" : prior?.handoff?.report?.status ?? "none" });
         }
         const counts = record.taskId ? tandemCounts(await tandemShow(record.taskId, record.integration.target.checkoutPath), record.taskId) : undefined;
-        const handoff = `${formatWorkerReport(published.report, counts)}${published.failures ? `\n${renderFailures(published.failures)}` : ""}`;
+        const handoff = formatWorkerReport(published.report, counts);
         // This owner has now read the report: its own control fact, never a copy of the report.
         const current = await updateHcWorkerRecord(record.deliveryId, (latest) => latest.handoffReadAt === undefined && !["discarding", "discarded"].includes(latest.state) ? { ...latest, handoffReadAt: Date.now() } : latest);
         return text(handoff, { ...base, deliveryState: deliveryState({ ...worker, record: current }), report: published.report });
@@ -1062,7 +971,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
           if (handoff?.report?.status === "ready") throw new Error(`Worker ${params.agent} is ready. Use worker_handoff/worker_finish; resume did not restart it.`);
           // An undelivered direction is delivered exactly; only a Worker that already received its
           // direction gets the generic continuation.
-          const continued = await continueWorker({ agent: params.agent, requireStopped: true, resumeBlocked: true, redeliver: true,
+          const continued = await continueWorker({ agent: params.agent, requireStopped: true, redeliver: true,
             message: "Continue your assigned task from where you paused. Preserve existing work and completed steps; do not start over. Report ready or needs-input when appropriate." }, ctx);
           return { ...continued, details: { ...continued.details, resumed: true, runtime: continued.details.direction === "redelivered" ? "preserved direction delivered" : "continuation sent" } };
         });
@@ -1087,8 +996,8 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     },
     {
       name: "worker_pause", label: "Pause Worker",
-      description: "Pause one working native Worker you own: record the durable Worker block (and linked Task when present), interrupt its invocation, and confirm it stopped working. The checkout and work are preserved; worker_resume continues the same session.",
-      promptSnippet: "Pause after recording the block in the existing Worker record (and linked Task if any), then interrupt and confirm stopped.",
+      description: "Pause one working native Worker you own: record the durable Worker block, interrupt its invocation, and confirm it stopped working. The checkout and work are preserved; worker_resume continues the same session.",
+      promptSnippet: "Pause after recording the block in the existing Worker record, then interrupt and confirm stopped.",
       parameters: PauseParameters,
       ...createWorkerToolRenderer("pause"),
       async execute(_id: string, params: { agent: string; note: string }, _signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
@@ -1101,8 +1010,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
           const note = params.note.trim();
           // Resolve the invocation first: a refusal must come before any durable write.
           const live = await liveInvocation(worker);
-          const blocked = record.taskId ? await runTandemCommand(["accord", "block", record.taskId, "--note", note], record.integration.target.checkoutPath) : { ok: true };
-          if (!blocked.ok) throw new Error(`Could not record durable pause for Worker ${params.agent}; it was not interrupted. ${blocked.error}`);
           // Owner control only; a handoff the Worker publishes meanwhile is its own file and stays authoritative.
           const control = await updateHcWorkerRecord(record.deliveryId, (current) => ["pending", "failed"].includes(current.state)
             ? { ...current, state: "paused", diagnostic: `paused: ${note}` } : current);
@@ -1116,46 +1023,33 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
           const paused = await view(control);
           const handedOff = deliveryState(paused) !== "paused";
           return text(handedOff
-            ? `Worker ${params.agent} handed off (${handoffState(paused)}) before pause: ${record.taskId ? "Tandem and Worker control recorded the block" : "Worker control recorded the block (no Tandem write)"}, the delivery keeps its handoff; invocation ${runtime}. worker_handoff reads it.`
-            : `Paused Worker ${params.agent}: ${record.taskId ? "Tandem and Worker control recorded a durable block" : "Worker control recorded a durable block (no Tandem write)"}; invocation ${runtime}. Checkout and work preserved.`,
+            ? `Worker ${params.agent} handed off (${handoffState(paused)}) before pause: Worker control recorded the block, the delivery keeps its handoff; invocation ${runtime}. worker_handoff reads it.`
+            : `Paused Worker ${params.agent}: Worker control recorded a durable block; invocation ${runtime}. Checkout and work preserved.`,
             { host: "hc", agent: params.agent, taskId: record.taskId, runtime, durable: "blocked", note, handoffState: handoffState(paused), terminal: live?.address });
         });
       },
     },
     {
       name: "worker_finish", label: "Finish Worker",
-      description: "Finish verified delivered work once for either child with a captured Worktrunk checkout: a Worker (its typed ready report is the gate) or a manus (its inbox delivery is the gate; its starter runs this). Reuses passing checks only at identical HEAD (reruns otherwise; a Task-backed manus runs the Task's runnable validations at its HEAD, and a failure blocks the merge); integrates through Worktrunk --no-remove; accepts any linked Task (a Task-free manus writes no Tandem); closes the captured child and removes only its captured checkout. worktree:false retains shared checkout/branch without merging/removing. Receipt retains git range/revert and retries only unfinished steps. needsAlgorant:true requires Algorant acceptance via owner first.",
+      description: "Finish verified delivered work once for either child with a captured Worktrunk checkout: a Worker (its typed ready report is the gate) or a manus (its inbox delivery is the gate; its starter runs this). Checks are git diff --check from the captured base plus the project's rule check commands at HEAD; passing checks are reused only at identical HEAD, and a failure blocks the merge. Integrates through Worktrunk --no-remove, closes the captured child and removes only its captured checkout. It never writes Tandem: deliver and complete any linked Task yourself with the tandem CLI. worktree:false retains shared checkout/branch without merging/removing. Receipt retains git range/revert and retries only unfinished steps. needsAlgorant:true requires Algorant acceptance via owner first.",
       promptSnippet: "After verifying the current ready handoff, finish it once; the receipt handles later failures.",
       parameters: FinishParameters,
       ...createWorkerToolRenderer("finish"),
       async execute(_id: string, params: { agent: string; crashSummary?: string }, signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
-        const finished = await withHcWorkerLifecycle(params.agent, () => finishWorker(params, signal, ctx));
-        // After the lifecycle lock is released and the whole native finish succeeded.
-        return withHook(finished, await closeRow(ctx, finished.details.childSessionId, finishOutcome(finished.details.integrationOutcome)));
+        return withHcWorkerLifecycle(params.agent, () => finishWorker(params, signal, ctx));
       },
     },
     {
       name: "worker_discard", label: "Discard Worker",
-      description: "Discard an unintegrated owned attempt (Worker or manus) with resumable receipt: close captured child, release any linked Task this attempt holds, remove only captured worktree/branch. Worktrunk refuses dirty or untracked changes. Task-free never writes Tandem; worktree:false preserves shared checkout/branch and changes. Integrated work is refused.",
+      description: "Discard an unintegrated owned attempt (Worker or manus) with resumable receipt: close captured child, remove only captured worktree/branch. Worktrunk refuses dirty or untracked changes. Never writes Tandem; worktree:false preserves shared checkout/branch and changes. Integrated work is refused.",
       promptSnippet: "Discard only a disposable Worker attempt; the receipt retries only unfinished steps.",
       parameters: DiscardParameters,
       ...createWorkerToolRenderer("discard"),
       async execute(_id: string, params: { agent: string; note: string }, _signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
-        const discarded = await withHcWorkerLifecycle(params.agent, () => discardWorker(params, ctx));
-        return withHook(discarded, await closeRow(ctx, discarded.details.childSessionId, { text: `discarded: ${params.note.trim()}` }));
+        return withHcWorkerLifecycle(params.agent, () => discardWorker(params, ctx));
       },
     },
   ];
-
-  /** The row's one close edge, run only after a native finish or discard returned. Never throws. */
-  async function closeRow(ctx: ExtensionContext, key: string, outcome: { text: string; undo?: string }): Promise<HookReport | undefined> {
-    try {
-      const owner = await currentOwner(ctx);
-      return await workDone(key, outcome, { core: owner.core, terminal: owner.terminal, record: owner.hc });
-    } catch (error) {
-      return { edge: "work-done", key, status: "failed", message: diagnosticText(error).slice(0, 300) };
-    }
-  }
 
   async function finishWorker(params: { agent: string; crashSummary?: string }, signal: AbortSignal | undefined, ctx: ExtensionContext) {
     const { owner, worker } = await ownedWorker(params.agent, ctx, true);
@@ -1173,7 +1067,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     if (outcomes.length > 1) throw new Error(`Multiple integration receipts exist for Worker ${params.agent}; finish refuses an ambiguous state.`);
     let outcome: HcWorkerOutcome | undefined = outcomes[0];
     // A receipt that already records every finish step makes this call an idempotent no-op.
-    const finishedEarlier = Boolean(outcome?.acceptedAt && (!record.taskId || outcome.taskCompletedAt) && outcome.presentationClosedAt && outcome.removalCompletedAt);
+    const finishedEarlier = Boolean(outcome?.acceptedAt && outcome.presentationClosedAt && outcome.removalCompletedAt);
     const { integration } = record;
     const target = integration.target.checkoutPath;
     await validateCapturedCheckout(integration.target, integration.repoKey, "Integration target");
@@ -1183,30 +1077,15 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     // The current invocation's own immutable report, whichever owner control references it.
     const report = worker.handoff?.report;
     if (crashSummary && report?.status === "ready") throw new Error(`Worker ${params.agent} has a ready report; finish it without crashSummary.`);
-    if (!outcome?.acceptedAt) {
-      if (manus) {
-        // Its inbox delivery is the handoff: no typed report, no invocation id, no Worker scope/assignee gate.
-        if (record.taskId) {
-          const task = await tandemShow(record.taskId, target);
-          requireActiveTask(task, record.taskId, "manus finish");
-          await requireNoOpenWorkerSubtasks(task, target, outcome ? "complete" : "merge");
-        }
-      } else {
-        if (!crashSummary && (report?.status !== "ready" || report.deliveryId !== record.invocationId || report.taskId !== record.taskId)) {
-          if (record.direction && !report) throw new Error(`Worker ${params.agent} delivery ${record.deliveryId} carries ${worker.started ? "a" : "an undelivered"} direction and no ready report of its own; worker_handoff shows it with the prior handoff. Finish made no changes.`);
-          throw new Error(`Worker ${params.agent} has no current typed ready report; verify and finish a ready handoff (or pass crashSummary when it ended without one).`);
-        }
-        if (record.taskId) {
-          const task = await tandemShow(record.taskId, target);
-          requireActiveTask(task, record.taskId, "Worker finish");
-          await requireNoOpenWorkerSubtasks(task, target, outcome ? "complete" : "merge");
-          if (!crashSummary && !reportScopeMatchesCurrent(report!, await captureWorkerAssignment(task, target))) throw new Error(`Worker ${params.agent} ready report is stale for the current Task scope; finish made no changes.`);
-          if (task.assignee !== params.agent) throw new Error(`Tandem ownership mismatch for ${record.taskId}: expected ${params.agent}, found ${task.assignee ?? "none"}. Finish made no changes.`);
-        } else if (!crashSummary && report?.brief !== record.brief) throw new Error("Task-free report differs from the captured brief; finish made no changes.");
+    // A manus's inbox delivery is its handoff: no typed report or invocation id to check.
+    if (!outcome?.acceptedAt && !manus) {
+      if (!crashSummary && (report?.status !== "ready" || report.deliveryId !== record.invocationId || report.taskId !== record.taskId)) {
+        if (record.direction && !report) throw new Error(`Worker ${params.agent} delivery ${record.deliveryId} carries ${worker.started ? "a" : "an undelivered"} direction and no ready report of its own; worker_handoff shows it with the prior handoff. Finish made no changes.`);
+        throw new Error(`Worker ${params.agent} has no current typed ready report; verify and finish a ready handoff (or pass crashSummary when it ended without one).`);
       }
+      if (!record.taskId && !crashSummary && report?.brief !== record.brief) throw new Error("Task-free report differs from the captured brief; finish made no changes.");
     }
     const write = async (next: HcWorkerOutcome) => { await writeHcWorkerOutcome(next); outcome = next; };
-    let inboxNote: string | undefined;
     let alreadyMerged = false;
     let checks: "reused" | "rerun" | undefined;
     // A saved receipt covers only the source tip it merged; a later Worker commit is never reported as integrated.
@@ -1221,15 +1100,15 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
       const checkedHead = await nativeHead(integration.source.checkoutPath, "Worker source");
       const reportedHead = report?.source?.head;
       if (!crashSummary && reportedHead && checkedHead !== reportedHead) throw new Error(`Worker ${params.agent} ready report was made at ${reportedHead}, but its checkout is now at ${checkedHead}; finish refuses to merge a commit made after the report. Have the Worker report again. Finish made no changes.`);
-      // Checks that passed at worker_report on this exact HEAD (the scope check above proved the
-      // same validations) are not run again; any other HEAD, or a recorded failure, reruns them.
+      // Checks that passed at worker_report on this exact HEAD are not run again; any other HEAD,
+      // or a recorded failure, reruns them: git diff --check plus the project's rule check commands.
       const recorded = report?.checks;
       if (!crashSummary && recorded && checksPassed(recorded) && recorded.head === checkedHead) checks = "reused";
       else {
         checks = "rerun";
-        const runnable = record.taskId ? await runRunnableValidations(record.taskId, target, integration.source.checkoutPath, checkInNotifier(ctx), signal) : await taskFreeChecks(record, checkInNotifier(ctx), signal);
+        const runnable = await workerChecks(record, checkInNotifier(ctx), signal);
         const failed = runnable.results.find((result) => result.exitCode !== 0);
-        if (failed) throw new Error(`Runnable validation failed before Worker finish merge: ${failed.command} (exit code ${failed.exitCode}). Not run: ${runnable.notRun.join("; ") || "none"}.\nOutput tail:\n${failed.outputTail || "(no output)"}`);
+        if (failed) throw new Error(`Check failed before Worker finish merge: ${failed.command} (exit code ${failed.exitCode}). Not run: ${runnable.notRun.join("; ") || "none"}.\nOutput tail:\n${failed.outputTail || "(no output)"}`);
       }
       let before = integration.baseHead!;
       let result: string;
@@ -1271,45 +1150,11 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
         throw new Error(`${failure} Do not retry the merge; retry worker_finish to resume only unfinished steps. ${diagnosticText(error)}`);
       }
     };
-    if (!record.taskId && !outcome!.acceptedAt) {
+    if (!outcome!.acceptedAt) {
       if (manus && manusAccepted) await write({ ...outcome!, acceptedAt: Date.now(), finalSummary: manusAccepted.summary,
         finalEvidence: manusAccepted.evidence.map(({ criterion, observation }) => `${criterion}: ${observation}`), finalFilesChanged: manusAccepted.files });
       else await write({ ...outcome!, acceptedAt: Date.now(), finalSummary: crashSummary ?? report!.summary, finalEvidence: report?.evidence.map(({ criterion, observation }) => `${criterion}: ${observation}`), finalFilesChanged: report?.files });
     }
-    const taskId = record.taskId;
-    if (taskId) await step(`${kindName} ${taskId} integrated, but the accepted Tandem outcome is incomplete.`, async () => {
-      // A ready report was delivered to Tandem when it was handed back, so accepting it is one
-      // write (`tandem complete`); only a crashSummary or a reworked Task still delivers here.
-      let shown: any;
-      if (!outcome!.acceptedAt) {
-        shown = await tandemShow(taskId, target);
-        if (shown.accord?.status !== "delivered") {
-          await deliverReport(taskId, target, manusAccepted ?? (crashSummary
-            ? { summary: crashSummary, evidence: [{ criterion: "Owner verification", observation: `the ${kindName} invocation ended without a typed ready report; the owner verified the surviving checkout and finished it.` }], files: [] }
-            : report!));
-          shown = await tandemShow(taskId, target);
-        }
-        if (shown.accord?.status !== "delivered") throw new Error(`Tandem Task ${taskId} has no current delivered outcome to accept.`);
-        await write({ ...outcome!, acceptedAt: Date.now(), finalSummary: shown.accord.summary, finalEvidence: shown.accord.evidence, finalFilesChanged: shown.accord.filesChanged, finishDiagnostic: undefined });
-      }
-      if (!outcome!.taskCompletedAt) {
-        const task = shown ?? await tandemShow(taskId, target);
-        if (task.location === "logs") {
-          // Archived: proven only as this finish's own completion (intent stamped first) that Tandem
-          // records as a completed outcome for this Worker. Never inferred from absence on the board.
-          if (outcome!.taskCompletionRequestedAt === undefined || task.resolution?.outcome !== "completed" || (!manus && task.assignee !== params.agent)) {
-            throw new Error(`Task ${taskId} is archived (outcome ${task.resolution?.outcome ?? "unknown"}, assignee ${task.assignee ?? "none"}) without a completion this finish requested; it records no completion.`);
-          }
-        } else {
-          await requireNoOpenWorkerSubtasks(task, target, "complete");
-          await write({ ...outcome!, taskCompletionRequestedAt: Date.now() });
-          await command("tandem", ["complete", taskId, "--note", `Merged by worker_finish: ${integration.source.branch} → ${integration.target.branch} at ${outcome!.targetTip}.`, "--json"], target);
-          inboxNote = await closeTaskRequests({ project: basename(dirname(integration.repoKey)), id: taskId }, "completed");
-        }
-        // Completion changes no count: the record read before it gives the same metrics.
-        await write({ ...outcome!, taskCompletedAt: Date.now(), completionMetrics: tandemTaskMetrics(task, taskId, Date.now()), finishDiagnostic: undefined });
-      }
-    });
     await step(`${kindName} ${workerName(record)} has an accepted outcome, but its captured terminal could not be closed.`, async () => {
       if (outcome!.presentationClosedAt) return;
       const open = await liveChild(worker);
@@ -1332,7 +1177,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
       const removal = validateNativeRemovalResult(await removeNativeWorkerCheckout({ cwd: target }, integration.source.branch, checkInNotifier(ctx)), integration);
       await write({ ...outcome!, removalResult: removal || undefined, removalCompletedAt: Date.now(), finishDiagnostic: undefined });
     });
-    const metrics = outcome!.completionMetrics;
     const route = `${integration.source.branch} → ${integration.target.branch}`;
     const summary = manus
       ? !hasWorktree(record)
@@ -1344,18 +1188,16 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
             : `Finished manus ${workerName(record)}: integrated ${route}, recorded the accepted outcome, closed its terminal and removed its captured checkout.`
       : !hasWorktree(record)
       ? `Finished Worker ${workerName(record)}: accepted committed work; closed only its captured child. Shared checkout retained; no merge or removal.`
-      : !record.taskId
-      ? `Finished Worker ${workerName(record)}: ${finishedEarlier ? "already finished; saved receipt reused, no new changes" : "integrated, accepted in git/inbox, closed child and removed captured worktree"}; no Tandem writes.`
       : finishedEarlier
-      ? `Worker ${record.taskId} was already finished: its saved receipt records the integration of ${route}, the accepted Tandem outcome, the closed terminal and the removed checkout. This call made no new merge, Tandem, terminal or checkout change.`
+      ? `Worker ${workerName(record)} was already finished: its saved receipt records the integration of ${route}, the closed terminal and the removed checkout. This call made no new change.`
       : outcomes.length > 0
-        ? `Finished Worker ${record.taskId}: resumed its saved receipt (${route} was already integrated; no new merge) and completed only the unfinished steps; the accepted Tandem outcome, closed terminal and removed checkout are now recorded.`
+        ? `Finished Worker ${workerName(record)}: resumed its saved receipt (${route} was already integrated; no new merge) and completed only the unfinished steps.`
         : alreadyMerged
-          ? `Finished Worker ${record.taskId}: ${route} was already merged in Git (no new merge); recorded its receipt and the accepted Tandem outcome, closed its terminal, and removed its captured checkout.`
-          : `Finished Worker ${record.taskId}: integrated ${route}, recorded the accepted Tandem outcome, closed its terminal, and removed its captured checkout.`;
+          ? `Finished Worker ${workerName(record)}: ${route} was already merged in Git (no new merge); recorded its receipt, closed its terminal, and removed its captured checkout.`
+          : `Finished Worker ${workerName(record)}: integrated ${route}, recorded its receipt, closed its terminal, and removed its captured checkout.`;
     const checked = manus ? "" : checks === "reused" ? " Checks passed at worker_report on this HEAD; not rerun." : checks === "rerun" ? " Checks rerun and passed." : "";
-    return text(`${summary}${checked}${metrics ? ` ${metrics.attemptCount} attempt(s), ${metrics.reworkCount} rework(s), ${metrics.elapsedMs} ms.` : ""}${inboxNote ? ` ${inboxNote}` : ""}`,
-      { agent: params.agent, kind: record.kind ?? "worker", taskId: record.taskId, deliveryId: record.deliveryId, childSessionId: record.childSessionId, source: integration.source, target: integration.target, accepted: true, merged: true, ...(checks && !manus ? { checks } : {}),
+    return text(`${summary}${checked} No Tandem write: deliver and complete any linked Task with the tandem CLI.`,
+      { agent: params.agent, kind: record.kind ?? "worker", taskId: record.taskId, deliveryId: record.deliveryId, source: integration.source, target: integration.target, accepted: true, merged: true, ...(checks && !manus ? { checks } : {}),
         alreadyIntegrated: outcomes.length > 0 || alreadyMerged, presentationClosed: true, removed: hasWorktree(record), checkoutRetained: !hasWorktree(record), worktree: hasWorktree(record), needsAlgorant: record.needsAlgorant ?? false, ...(crashSummary ? { deadRuntime: true } : {}), integrationOutcome: outcome, host: "hc", state: "closed" });
   }
 
@@ -1368,7 +1210,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     const chainIds = new Set((await workerChain(params.agent, owner.core)).map((entry) => entry.deliveryId));
     if ((await listHcWorkerOutcomes()).some((outcome) => chainIds.has(outcome.deliveryId))) throw new Error(`${kindName} ${params.agent} has an integrated outcome; finish it instead of discarding integrated work.`);
     const integration = current.integration;
-    const base = { host: "hc", agent: params.agent, kind: current.kind ?? "worker", taskId: current.taskId, deliveryId: current.deliveryId, childSessionId: current.childSessionId, disposition: "discarded", branch: integration.source.branch, worktreePath: integration.source.checkoutPath };
+    const base = { host: "hc", agent: params.agent, kind: current.kind ?? "worker", taskId: current.taskId, deliveryId: current.deliveryId, disposition: "discarded", branch: integration.source.branch, worktreePath: integration.source.checkoutPath };
     const branchDeleted = (record: HcWorkerRecord) => hasWorktree(record) && Boolean(record.discardRemovalCompletedAt) &&
       (/\"branch_outcome\"\s*:\s*\"deleted\"/.test(record.discardRemovalResult ?? "") || /branch no longer exist/i.test(record.discardRemovalResult ?? ""));
     if (current.state === "discarded") return text(`${kindName} ${params.agent} was already discarded; receipt ${current.deliveryId} made no changes.`, { ...base, state: "closed", removed: hasWorktree(current), branchDeleted: branchDeleted(current), checkoutRetained: !hasWorktree(current), alreadyDiscarded: true });
@@ -1379,8 +1221,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     let record = await updateHcWorkerRecord(deliveryId, (latest) => ({ ...latest, state: "discarding", discardNote: latest.discardNote ?? `discarded: ${note}`, discardDiagnostic: undefined }));
     const save = async (patch: Partial<HcWorkerRecord>) => { record = await updateHcWorkerRecord(deliveryId, (latest) => ({ ...latest, ...patch })); };
     const cwd = integration.target.checkoutPath;
-    // A resumed receipt reports steps an earlier attempt finished as such.
-    let tandemOutcome = record.discardReleasedAt ? "the Tandem discarded disposition was already recorded" : "recorded native Tandem discarded disposition";
     const closedEarlier = Boolean(record.discardPresentationClosedAt);
     let closedTerminal: string | undefined;
     try {
@@ -1392,23 +1232,6 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
           closedTerminal = live.address;
         }
         await save({ discardPresentationClosedAt: Date.now() });
-      }
-      if (!record.taskId) tandemOutcome = "recorded disposition in the existing receipt; no Tandem writes";
-      if (!record.discardReleasedAt && record.taskId) {
-        const task = await tandemShow(record.taskId, cwd);
-        const discardedCount = Number.isSafeInteger(task.discardedCount) ? task.discardedCount : 0;
-        // A manus claims as pi:<name>; it may also have left the Task with its starter.
-        const ours = task.assignee === params.agent || (manus && task.assignee === `pi:${params.agent}`);
-        if (task.location === "logs") tandemOutcome = `left Tandem unchanged because ${record.taskId} is already archived`;
-        else if (ours) {
-          await save({ discardReleaseRequestedAt: record.discardReleaseRequestedAt ?? Date.now(), discardedCountBefore: record.discardedCountBefore ?? discardedCount });
-          await command("tandem", ["accord", "release", record.taskId, "--note", record.discardNote!, "--disposition", "discarded", "--json"], cwd);
-        } else if (manus) tandemOutcome = `left Tandem unchanged because ${record.taskId} is assigned to ${task.assignee ?? "none"}, not this manus`;
-        else if (record.discardReleaseRequestedAt === undefined || record.discardedCountBefore === undefined || discardedCount <= record.discardedCountBefore) {
-          // Unassigned without a discard this receipt requested and Tandem counted: not proven ours.
-          throw new Error(`Task ${record.taskId} is no longer assigned to ${params.agent} (now ${task.assignee ?? "none"}, discardedCount ${discardedCount}), and this discard did not record that release; it records no disposition.`);
-        } else tandemOutcome = "observed the native Tandem discarded disposition this discard requested";
-        await save({ discardReleasedAt: Date.now() });
       }
       if (!record.discardRemovalCompletedAt && !hasWorktree(record)) await save({ discardRemovalResult: "Shared checkout retained; no merge, branch deletion or removal", discardRemovalCompletedAt: Date.now() });
       if (!record.discardRemovalCompletedAt) {
@@ -1427,77 +1250,10 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
       await save({ state: "discarded" });
     } catch (error) {
       await updateHcWorkerRecord(deliveryId, (latest) => ({ ...latest, discardDiagnostic: diagnosticText(error) })).catch(() => {});
-      throw new Error(`${kindName} ${record.taskId} discard receipt ${deliveryId} was preserved; retry resumes only unfinished steps. ${diagnosticText(error)}`);
+      throw new Error(`${kindName} ${workerName(record)} discard receipt ${deliveryId} was preserved; retry resumes only unfinished steps. ${diagnosticText(error)}`);
     }
-    return text(`Discarded ${kindName} ${workerName(record)}: ${tandemOutcome}, ${closedTerminal ? `closed its terminal ${closedTerminal}` : closedEarlier ? "its invocation was already closed" : "no invocation was running"}, and ${hasWorktree(record) ? `removed captured checkout ${integration.source.branch} through Worktrunk` : "retained shared checkout/branch and changes (no removal)"}.`,
+    return text(`Discarded ${kindName} ${workerName(record)} (no Tandem write): ${closedTerminal ? `closed its terminal ${closedTerminal}` : closedEarlier ? "its invocation was already closed" : "no invocation was running"}, and ${hasWorktree(record) ? `removed captured checkout ${integration.source.branch} through Worktrunk` : "retained shared checkout/branch and changes (no removal)"}.`,
       { ...base, state: "closed", terminal: closedTerminal, removed: hasWorktree(record), branchDeleted: branchDeleted(record), checkoutRetained: !hasWorktree(record), worktree: hasWorktree(record), presentationClosed: true, integration });
-  }
-
-  /**
-   * Auto-finish (Algorant, herdra task-68): when this owner's inbox receives its own Worker's
-   * ready notice for a small Task not tagged `review` (task-581) whose diff stays inside relatedFiles
-   * and whose recorded checks passed at the current HEAD, the owner Pi finishes it here, without a model call, and delivers
-   * a result notice naming the merge and how to revert it. Anything else keeps the normal review
-   * notice with the reason added; nothing is merged.
-   */
-  async function readyNotice(env: Envelope, ctx: ExtensionContext): Promise<Envelope | undefined> {
-    const match = env.kind === "result" && !workerMode ? READY_HEADLINE.exec(headlineOf(env.body)) : null;
-    if (!match) return undefined;
-    const agent = match[1]!;
-    let outcome: { reason: string } | { finished: Result; before: string; review: string; target: string; branch: string };
-    try {
-      outcome = await withHcWorkerLifecycle(agent, async () => {
-        const { worker } = await ownedWorker(agent, ctx);
-        const { record, handoff } = worker;
-        const report = handoff?.report;
-        if (report?.status !== "ready" || report.deliveryId !== record.invocationId) return { reason: "the notice is not this Worker's current ready report" };
-        if (env.from.core !== record.owner.core || env.from.terminal !== (worker.started?.child.terminal ?? record.child?.terminal)) return { reason: "the notice did not come from this Worker's own terminal" };
-        // The owner observes the existing inbox thread; no new result store or Worker-side control write.
-        await updateHcWorkerRecord(record.deliveryId, (current) => current.noticeId ? current : { ...current, noticeId: env.id });
-        const { source, target } = record.integration;
-        if (record.needsAlgorant) return { reason: "needsAlgorant:true: Algorant must see or judge the result" };
-        const task = record.taskId ? await tandemShow(record.taskId, target.checkoutPath) : undefined;
-        if (task && !WORKER_LIGHT_EFFORTS.has(task.effort)) return { reason: `effort is ${task.effort ?? "unset"}, not small` };
-        if (task && taskPlanRequired(task)) return { reason: "the Task requires plan review" };
-        if (Array.isArray(task?.tags) && task.tags.includes("review")) return { reason: "the Task is tagged `review`: Algorant must see or judge the result" };
-        if (report.blockers.length) return { reason: "the report lists blockers" };
-        const checks = report.checks;
-        if (!checks?.results.length) return { reason: "no runnable checks were recorded" };
-        const failed = checks.results.find((result) => result.exitCode !== 0);
-        if (failed || !checksPassed(checks)) return { reason: failed ? `check failed: \`${failed.command}\` exit ${failed.exitCode}` : `checks not run: ${checks.notRun.join("; ")}` };
-        const head = await nativeHead(source.checkoutPath, "Worker source");
-        if (checks.head !== head) return { reason: `the Worker checkout moved from the checked ${checks.head.slice(0, 12)} to ${head.slice(0, 12)}` };
-        const diff = await workerDiff(source.checkoutPath, workerBase(record), head);
-        const related: string[] = task ? (Array.isArray(task.relatedFiles) ? task.relatedFiles : []) : briefContract(record.brief!).scope;
-        const outside = diff.files.filter((file) => !related.some((entry) => entry === file || (entry.endsWith("/") && file.startsWith(entry))));
-        if (!diff.files.length) return { reason: "the diff is empty" };
-        if (outside.length) return { reason: `files outside ${task ? "relatedFiles" : "brief Scope"}: ${outside.join(", ")}` };
-        if ((await command("git", ["status", "--porcelain"], target.checkoutPath)).trim()) return { reason: `the target checkout ${target.checkoutPath} has uncommitted changes` };
-        const before = await nativeHead(target.checkoutPath, "Integration target");
-        const review = `${formatWorkerReport(report)}\n${formatWorkerDiff(diff)}`;
-        try {
-          return { finished: await finishWorker({ agent }, undefined, ctx), before, review, target: target.checkoutPath, branch: target.branch };
-        } catch (error) {
-          return { reason: `worker_finish stopped: ${diagnosticText(error)}` };
-        }
-      });
-    } catch (error) {
-      outcome = { reason: diagnosticText(error) };
-    }
-    if ("reason" in outcome) {
-      return { ...env, body: `${env.body}\nAuto-finish not applied: ${outcome.reason}. Review it as usual.` };
-    }
-    const after: string = outcome.finished.details.integrationOutcome.targetTip;
-    const receipt = outcome.finished.details.integrationOutcome as HcWorkerOutcome;
-    // After the lifecycle lock is released and the whole native finish succeeded; its line joins the finish text below.
-    const finished = withHook(outcome.finished, await closeRow(ctx, outcome.finished.details.childSessionId, finishOutcome(receipt)));
-    const headline = `Worker auto-finished: ${(receipt.label ?? agent).slice(0, 50)}${receipt.taskId ? ` [${receipt.taskId}]` : ""} (${agent}) at ${after.slice(0, 12)}`;
-    return { ...env, body: [headline,
-      (finished.content[0] as { text: string }).text,
-      `${receipt.integration.worktree === false ? "Accepted on shared checkout (no merge)" : "Merged"} into ${outcome.branch} in ${outcome.target}: ${receipt.mergeRange ?? `${outcome.before}..${after}`}.`,
-      `Revert: ${receipt.revert ?? `git -C ${outcome.target} revert --no-edit ${outcome.before}..${after}`}`,
-      "Auto-finished: small work, needsAlgorant:false, diff inside declared scope and checks passed at this HEAD; no owner call needed.",
-      outcome.review].join("\n") };
   }
 
   /** Each result names its Worker by its whois label (from the Worker's record) for the card. */
@@ -1523,7 +1279,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker;
     run = undefined;
     // Read-only profile children never own Workers.
     if (!workerMode && hcProfileRequested()) return;
-    for (const tool of workerMode ? [askTool, reportTool, progressTool] : ownerTools) pi.registerTool(labelled(tool) as any);
+    for (const tool of workerMode ? [askTool, reportTool] : ownerTools) pi.registerTool(labelled(tool) as any);
   });
-  return { startWorker, readyNotice };
+  return { startWorker };
 }

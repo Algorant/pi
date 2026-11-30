@@ -14,7 +14,7 @@ export const QUESTIONS_VERSION = "task-capture-v2";
 export type Kind = "papercut" | "task" | "research";
 export const KINDS: readonly Kind[] = ["papercut", "task", "research"];
 
-export const STANDARD_ACCEPTANCE = "Scope and acceptance criteria are refined at triage before work begins.";
+export const STANDARD_ACCEPTANCE = "Done as the title and details describe.";
 
 /** Probability a candidate needs before it is offered as a possible duplicate. */
 export const DUPLICATE_THRESHOLD = 0.2;

@@ -1,17 +1,14 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { mkdirSync, readdirSync, readFileSync, unlinkSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { join } from "node:path";
 import { createAgentSendRenderer, renderAgentMessage } from "../../pi-ui/tool-ui/custom-tools/agent-inbox";
 import { NSTAR_INBOX } from "../nstar-note.ts";
 import { inboxGate } from "./gate.ts";
-import { deliveryHint, dropLocalEnvelope, readTarget, sendAgentMessage, statusText, type SendParams } from "./send.ts";
-import { ASK_MARK, askRefusal, checkAskTarget, isCephTerminal, requestStart, startLabeledRequest, titleRefusal, trackAsk, withHook, type AskPlan } from "../../pi-herdr/herdra-work.ts";
+import { deliveryHint, dropLocalEnvelope, sendAgentMessage, statusText, targetStatus, type SendParams } from "./send.ts";
 import { InboxOverlay, type InboxRow } from "../../pi-ui/tool-ui/custom-tools/inbox-overlay";
-import { addressText, ageText, closeMessage, HEADLINE_MAX, ID_PATTERN, inboxDir, inboxKey, KINDS, localMachine, messages, openMessages, readEvents, recordDelivery, thread, type Endpoint, type Envelope, type MessageView } from "./envelope.ts";
-import { hcEndpoint, hcJson, hcMachines, type HcMachine } from "../../pi-herdr/core.ts";
-import { collectCephFailures, collectFailures, deliveredRequest, renderFailures, startedHelpers, trackScope, validateFailures } from "../../pi-tandem/failure-summary.ts";
-import { listHcWorkerRecords } from "../workers/hc-record.ts";
-import { hcAddress, KIND_KEY, peerName, peerText } from "../../../scripts/whois.ts";
+import { addressText, ageText, closeMessage, HEADLINE_MAX, ID_PATTERN, inboxDir, inboxKey, inboxPausePath, KINDS, localMachine, messages, openMessages, readEvents, recordDelivery, thread, type Endpoint, type Envelope, type MessageView } from "./envelope.ts";
+import { hcMachines, type HcMachine } from "../../pi-herdr/core.ts";
+import { hcAddress, peerName, peerText } from "../../../scripts/whois.ts";
 
 /**
  * Agent inbox: one folder per native HC terminal. Senders drop a small JSON file via
@@ -98,6 +95,9 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
     };
     const key = inboxKey(endpoint);
     const dir = inboxDir(key);
+    const paused = existsSync(inboxPausePath(endpoint));
+    scanCtx.ui.setStatus("pi-agency-inbox", paused ? "inbox paused" : undefined);
+    if (paused) return;
     const pending: Array<{ path: string; env: Envelope }> = [];
     for (const name of readdirSync(dir).filter((n) => n.endsWith(".json"))) {
       const path = join(dir, name);
@@ -117,6 +117,11 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       if (!current() || inboxGate.held) return; // reloaded or compacting meanwhile: the files wait
     }
     for (const { path, env } of pending) {
+      // A pause may have arrived after the folder scan; re-check before any envelope is claimed.
+      if (existsSync(inboxPausePath(endpoint))) {
+        scanCtx.ui.setStatus("pi-agency-inbox", "inbox paused");
+        return;
+      }
       // New work waits its turn: while this Pi is working, a message that is not blocked or an answer
       // to a question it asked stays in its inbox folder. The scan after the turn ends (agent_settled)
       // delivers it as a follow-up that starts the next turn.
@@ -129,6 +134,10 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       if (keep?.(env, scanCtx)) continue;
       // Validate again after keep and immediately before claiming, including steers and typed controls.
       if (!touchContext()) return;
+      if (existsSync(inboxPausePath(endpoint))) {
+        scanCtx.ui.setStatus("pi-agency-inbox", "inbox paused");
+        return;
+      }
       const session = scanCtx.sessionManager.getSessionId();
       try {
         unlinkSync(path);
@@ -141,22 +150,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
         recordDelivery(env, session);
         continue;
       }
-      let delivered = transformed ?? env;
-      let failureSection = "";
-      if (delivered.failures) {
-        try {
-          // Rebuilt from the validated fields: nothing outside the closed contract is delivered, persisted or relayed.
-          const failures = validateFailures(delivered.failures);
-          delivered = { ...delivered, failures };
-          failureSection = `\n\n${renderFailures(failures)}`;
-        }
-        catch (error) {
-          // A malformed summary is dropped with a note, so it can never poison a later merge; the message itself still arrives.
-          console.error(`[pi-agent-inbox] Dropped invalid failed-call summary on ${delivered.id}: ${error}`);
-          const { failures: _dropped, ...rest } = delivered;
-          delivered = rest;
-        }
-      }
+      const delivered = transformed ?? env;
       // A returned envelope is prepared for delivery; if this runtime ended while awaiting the
       // transform, restore that exact envelope for the next runtime. Exceptions are never replayed.
       if (!current()) { dropLocalEnvelope(delivered); return; }
@@ -166,7 +160,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       if (idle) inboxGate.turnPending = true;
       pi.sendMessage({
         customType: MESSAGE_TYPE,
-        content: `${header(delivered, routes)}\n${delivered.body}${failureSection}`,
+        content: `${header(delivered, routes)}\n${delivered.body}`,
         display: true,
         details: delivered,
       }, idle ? { deliverAs: "followUp", triggerTurn: true } : { deliverAs: "steer" });
@@ -195,6 +189,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
     inboxGate.turnPending = false;
     const dir = inboxDir(inboxKey(endpoint));
     mkdirSync(dir, { recursive: true });
+    context.ui.setStatus("pi-agency-inbox", existsSync(inboxPausePath(endpoint)) ? "inbox paused" : undefined);
     // Scan on any event: a rename is reported under the temp name only.
     watcher = watch(dir, () => scan());
     scan();
@@ -225,8 +220,25 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
   });
 
   pi.registerCommand("inbox", {
-    description: "Browse agent-inbox history: open requests, recent messages and threads (c closes with a note).",
-    handler: async (_args, context) => {
+    description: "Browse agent-inbox history, or pause/resume this terminal's inbox.",
+    handler: async (args, context) => {
+      const action = args.trim();
+      if (action === "pause" || action === "resume") {
+        if (!endpoint) throw new Error("Inbox terminal identity is not ready.");
+        const path = inboxPausePath(endpoint);
+        if (action === "pause") {
+          mkdirSync(inboxDir(inboxKey(endpoint)), { recursive: true });
+          writeFileSync(path, JSON.stringify(endpoint), { mode: 0o600 });
+        } else {
+          if (!existsSync(path)) throw new Error("This inbox is not paused.");
+          unlinkSync(path);
+        }
+        context.ui.setStatus("pi-agency-inbox", action === "pause" ? "inbox paused" : undefined);
+        scan();
+        context.ui.notify(action === "pause" ? "Inbox paused." : "Inbox resumed.", "info");
+        return;
+      }
+      if (action) throw new Error("Usage: /inbox [pause|resume]");
       const local = localMachine();
       const row = (view: MessageView): InboxRow => ({
         id: view.id, kind: view.kind, at: view.at, from: peerText(view.from, local), to: peerText(view.to, local),
@@ -249,7 +261,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
   pi.registerTool({
     name: "agent_send",
     label: "Agent Send",
-    description: "Queue a durable labelled message to another Pi. The recipient is terminal: an HC terminal id/name, or machine/terminal for another machine in hc machine ls, resolved at send time by its own core. Use hc ls for HC discovery; do not reuse a saved Herdra terminal id after relaunch. Delivery uses Pi's conversation API, never its composer; queued messages survive reload. A recipient that is working holds a request or result until that turn ends, then starts the next turn with it; only a blocked message or a reply (reply_to) is steered into the running turn. interrupt: true stops the recipient's current turn first, then queues this message for its next turn. Line 1 of body is the answer: one headline line of at most 160 characters, details below; a longer first line is split at its last word boundary within 160, and the rest becomes the first body line before any existing details (nothing is dropped). Kinds: request, result, blocked. A reply_to message id closes that request; so does a dispatch naming it (from:) or its explicitly linked Task (the sender's project-qualified task= label) completing or being cancelled. The result says what the recipient is doing now. Results, questions and blockers go up one level: a manus to its starter, a Ceph to Herdra (local terminal herdra, or its supplied machine-qualified route), which relays choices Algorant must make. History: ~/.pi/agent/scripts/inbox (open, recent, thread, close, reopen). On a manus’s final result use complete: ‘track’; omit it on plans, questions, check-ins and ordinary results. A Ceph’s result with reply_to to a request it was sent carries that request’s summary. The summary is attached automatically; never write it yourself.",
+    description: "Queue a durable labelled message to another Pi. The recipient is terminal: an HC terminal id/name, or machine/terminal for another machine in hc machine ls, resolved at send time by its own core. Use hc ls for HC discovery; do not reuse a saved Herdra terminal id after relaunch. Delivery uses Pi's conversation API, never its composer; queued messages survive reload. A recipient that is working holds a request or result until that turn ends, then starts the next turn with it; only a blocked message or a reply (reply_to) is steered into the running turn. interrupt: true stops the recipient's current turn first, then queues this message for its next turn. Line 1 of body is the answer: one headline line of at most 160 characters, details below; a longer first line is split at its last word boundary within 160, and the rest becomes the first body line before any existing details (nothing is dropped). Kinds: request, result, blocked. A reply_to message id closes that request; so does a dispatch naming it (from:) or a manual close. The result says what the recipient is doing now. Results, questions and blockers go up one level: a manus to its starter, a Ceph to Herdra (local terminal herdra, or its supplied machine-qualified route), which relays choices Algorant must make. History: ~/.pi/agent/scripts/inbox (open, recent, thread, close, reopen).",
     promptSnippet: "Message another Pi by native HC terminal/name using its durable inbox.",
     parameters: {
       type: "object",
@@ -259,68 +271,21 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
         kind: { type: "string", enum: [...KINDS], description: "request, result, or blocked." },
         body: { type: "string", minLength: 1, description: `Message text: line 1 is the answer, a one-line headline of at most ${HEADLINE_MAX} characters; details below. A longer first line is split at its last word boundary within ${HEADLINE_MAX} and the overflow becomes the first body line, before any existing details; nothing is dropped.` },
         reply_to: { type: "string", pattern: ID_PATTERN.source, description: "Id of the agent message this answers, e.g. m4f1a2c9." },
-        complete: { type: "string", enum: ["track"], description: "A manus’s final result only: marks the track complete and attaches the automatic failed-call summary. Omit it everywhere else." },
-        ask: { type: "string", minLength: 1, description: "Herdra main only, kind request to a project Ceph, no reply_to: Algorant's exact words. They are appended to the queued body after \"Algorant's words, verbatim:\" and, after the queue is confirmed, tracked as one ask row (request-start, then ask adoption: two separate writes). Nothing is trimmed or changed. Refused before anything is queued if the words are empty, contain NUL, or are over about 65000 plain bytes (the CLI carries them twice, JSON-escaped, in one 131071-byte argument), or if the headline is blank, has a control character, starts with --, or is over 160 bytes." },
-        question: { type: "string", minLength: 1, description: "Optional, only with ask: the one line Algorant's row asks (\"Use the scrolling clip as it is?\"), shown as the row's title instead of the brief's first line. One nonblank line of at most 160 UTF-8 bytes, no control characters, not starting with --; refused before anything is queued or interrupted. The body and the verbatim ask stay as sent. Not allowed with label." },
-        label: { type: "string", minLength: 1, description: "Optional, a new request (no reply_to, no complete) without ask: the plain work label of Herdra main's tracked row to a project Ceph, instead of the brief's first line. Same shape rule as question; refused before anything is queued or interrupted. Not allowed with ask or question. A request that is not tracked (not Herdra main, or the recipient is not a live project Ceph) is queued as sent and the result says the label was not used." },
         interrupt: { type: "boolean", description: "Set true to stop the recipient's current turn first, then queue this message for its next turn. The result reports whether hc confirmed a stop or observed the terminal idle; if the stop is unconfirmed, the message is still queued. Default false preserves ordinary durable delivery. Blocked messages and replies (reply_to) still steer." },
       },
       required: ["terminal", "kind", "body"],
     },
     ...createAgentSendRenderer(),
-    async execute(_id: string, params: SendParams & { complete?: "track"; ask?: string; question?: string; label?: string }, _signal: unknown, _update: unknown, context: ExtensionContext) {
-      const { complete, ask, question, label, ...send } = params;
-      let askPlan: AskPlan | undefined;
-      // Row-title fields: shape and combinations are judged here, before the interrupt, the queue or any hc call.
-      if (question !== undefined && ask === undefined) throw new Error("question applies only with ask; nothing was queued.");
-      if (question !== undefined && label !== undefined) throw new Error("question and label are mutually exclusive; nothing was queued.");
-      if (label !== undefined) {
-        if (ask !== undefined) throw new Error("label does not apply with ask (use question); nothing was queued.");
-        if (send.kind !== "request" || send.reply_to || complete !== undefined || send.control) throw new Error("label applies only to a new request (no reply_to, no complete); nothing was queued.");
-      }
-      for (const [field, value] of [["question", question], ["label", label]] as const) {
-        const bad = value === undefined ? undefined : titleRefusal(field, value);
-        if (bad) throw new Error(`${field} refused: ${bad}; nothing was queued.`);
-      }
-      if (ask !== undefined) {
-        if (send.kind !== "request" || send.reply_to || complete !== undefined || send.control) throw new Error("ask applies only to a new request (no reply_to, no complete); nothing was queued.");
-        const refusal = askRefusal(ask, send.body);
-        if (refusal) throw new Error(`ask refused: ${refusal}; nothing was queued.`);
-        send.body = `${send.body}${ASK_MARK}${ask}`;
-        send.beforeQueue = async ({ target, self, caller }) => { askPlan = await checkAskTarget(target, caller, self); };
-      }
-      let failures: Envelope["failures"];
-      if (complete !== undefined) {
-        if (complete !== "track") throw new Error('complete must be "track".');
-        if (send.kind !== "result") throw new Error('complete: "track" applies only to kind "result".');
-        if (!process.env.HC_TERMINAL_ID || (await hcJson(["get", process.env.HC_TERMINAL_ID])).labels?.[KIND_KEY] !== "manus") throw new Error('complete: "track" is only for a manus’s final result; this terminal is not a manus. Nothing was sent.');
-        // This track's own failures plus the summaries of the Workers and helpers it started, merged by origin.
-        // A child is proven by existing native evidence only: Worker records this terminal owns, and the helper
-        // terminals its own dendra_start results named; any other sender's summary is not this track's.
-        const own = await hcAddress(process.env.HC_TERMINAL_ID);
-        const workers = new Set((await listHcWorkerRecords()).filter((record) => record.owner.core === own.core && record.owner.terminal === own.terminal).map((record) => record.invocationId));
-        failures = collectFailures(pi, context, trackScope(context.sessionManager.getSessionId()), { children: { core: own.core, workers, helperTerminals: startedHelpers(context.sessionManager.getBranch() as any) } });
-      } else if (send.kind === "result" && send.reply_to && process.env.HC_TERMINAL_ID) {
-        // A Ceph's answer to a request it was delivered carries that request's own failures and nothing else's; any other
-        // reply (and any send that is not exactly kind result with reply_to) carries none.
-        const { terminal, core, record } = await hcEndpoint(process.env.HC_TERMINAL_ID);
-        if (isCephTerminal({ core, terminal, record }) && deliveredRequest(context.sessionManager.getBranch() as any, context.sessionManager.getSessionId(), send.reply_to, { core, terminal })) {
-          const children = (await listHcWorkerRecords()).filter((child) => child.owner.core === core && child.owner.terminal === terminal);
-          failures = collectCephFailures(pi, context, send.reply_to, { core, terminal }, children);
-        }
-      }
-      const { env, file, interruptOutcome, self } = await sendAgentMessage(context, { ...send, ...(failures ? { failures } : {}) });
+    async execute(_id: string, params: SendParams, _signal: unknown, _update: unknown, context: ExtensionContext) {
+      const { env, file, interruptOutcome } = await sendAgentMessage(context, params);
       const to = peerName(env.to, localMachine());
       // Delivery itself is asynchronous; the recipient's status now says when it lands (task-555).
-      const read = await readTarget(env.to, env.from.core!);
-      const target = read?.status;
-      // Herdra main's request to a Ceph opens its widget row; the same recipient read decides, and a failure never touches the queued send.
-      const hook = ask !== undefined ? await trackAsk(env, self, read, ask, askPlan!, question) : (label !== undefined ? await startLabeledRequest(env, self, read, label) : await requestStart(env, self, read));
+      const target = await targetStatus(env.to, env.from.core!);
       const now = target ? ` ${to} is ${statusText(target)} now: ${deliveryHint(target, interruptOutcome)}.` : interruptOutcome ? ` ${deliveryHint({ state: "unknown", route: params.terminal }, interruptOutcome)}.` : "";
-      return withHook({
+      return {
         content: [{ type: "text" as const, text: `Queued ${env.kind} ${env.id}${env.reply_to ? ` (reply to ${env.reply_to})` : ""} for ${to} (${addressText(env.to)}); it is delivered into that Pi conversation when it is running.${now} inbox thread ${env.id} shows queued, delivered or failed.` }],
         details: { envelope: env, file, ...(target ? { target } : {}) },
-      }, hook);
+      };
     },
   } as any);
 }

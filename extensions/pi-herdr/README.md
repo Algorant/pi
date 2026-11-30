@@ -182,18 +182,6 @@ job you never need to hear from (a server, the agent Chromium) keeps plain
 child only on an explicit request with native `hc keep`/`--keep`, then release
 with native close/remove. No label taxonomy, expiry table or parent-side cleanup watcher.
 
-## Herdra lifecycle rows (herdra task-250, task-258)
-
-Herdra's main terminal owns one `herdra-open` row per Worker or manus it starts, and one per request it sends a Ceph. `herdra-work.ts` calls Herdra's `~/Projects/herdra/bin/herdra-open` at exactly three edges and nothing else: no tool, state file, timer, watcher or notification.
-
-- **`work-start <key> <kind> <project> <address> <label> [<project>:<task>]`** after a confirmed launch: `startWorker`, `manusStart`, and `continueWorker` only where it launches a new terminal (a replacement invocation repeats it with its new address; a kept terminal keeps its address, an unconfirmed launch makes no call).
-- **`work-done <key> <outcome> [<undo>]`** after the whole native finish or discard succeeded and its lifecycle lock was released: `worker_finish`, `worker_discard` and auto-finish, including their already-finished/already-discarded returns. A real merge (a worktree and a non-empty `a..b` range) passes the receipt's `revert` as the undo; accepted-without-merge and discard pass none.
-- **`request-start <thread> <project> <owner> <brief> [--label <title>]`** after `agent_send` durably queued a `request` (`sendAgentMessage` returned: the atomic local drop, or the peer's `inbox drop` answering through `hc exec --on`; a failed drop throws first and makes no call). `thread` is the new envelope's id, even when it carries `reply_to`; `project` is the Ceph's space name raw (`.pi`, `algOS`); `owner` is the route its status read queried (`t1p`, or `machine/t1p` found through the recipient's core id in `hc machine ls`, never the display machine); `brief` is `headlineOf(body)` untouched, and `--label <title>` is added only when the caller passed `label` (below); with no `label` the call is the legacy 4-argument form and Herdra's own neutral title shows, never the brief headline (herdra-open refuses an unfit value). Only Herdra main (the proof below) to a Ceph other than itself (read from the one `hc get` the send's status line already makes, so it costs no hc call: live, `parent` null, `status.app` pi, not backgrounded, `where` exactly `<project> / main`, no `kind` other than `ceph`, no `starter` or `pi.worker.invocation`; a label alone, an off-main or backgrounded Pi never qualifies), plain `request` only: results, blockers, control envelopes and requests to Workers, manus or helpers make no call. herdra-open is idempotent per thread and prints `r-<thread>`; any other output is a failed hook. An unreadable recipient is a failed hook; a gone recipient is not a verified Ceph and does nothing. No fallback or retry.
-- **Row titles, `question` and `label` (task-865, held until Herdra's compatible `herdra-open` lands).** `agent_send` takes two optional, mutually exclusive fields that name the row without touching the brief or the verbatim ask: `question` (only with `ask`) is the row's first and adopted title, sent as `request-start ... <brief> --label <question>` then `ask <brief> --ask <words> --project P --on O --thread <id> --question <question>`; `label` (a new `request`, no `reply_to`, `complete` or `ask`) is sent as `request-start ... <brief> --label <label>`. Both must be one nonblank line of at most 160 UTF-8 bytes with no control character, no line break (CR, LF, U+2028 and U+2029 included) and no leading `--`: a shape rule only (no wording filter; herdra-open owns that), judged in `execute` before the interrupt, the queue or any hc call, refusing with the field and reason or size, never the text. Neither field changes who is tracked: a `label` on a request that is not tracked (sender not Herdra main, recipient not a live project Ceph) is queued as sent with the line `Herdra row hook request-start not run: the label was not used (...)`. The question or label is its own argument, so it takes nothing from the ask's argv room (observed with herdra-open 1d562f77: its ceiling is 65500 JSON-escaped words bytes whatever the question; Pi refuses above 65279). No hook retries or resends; a failed stage names the existing envelope id and stage, and repair retries only that id with the same question or label, never a different one.
-- **Key:** the child's `childSessionId`, raw. It is minted once at launch and copied unchanged by continuation, redelivery and adoption; `deliveryId` and `invocationId` change.
-- **Who:** only a live, parentless Pi (`hc get`: `state` live, `parent` null, `status.app` pi) whose `where` label is exactly `herdra / main`, with `herdr.space` and `herdr.tab` and no `kind`, `starter` or `pi.worker.invocation`. Its hc name is null, so no name is tested. `work-start` also requires that this terminal first launched the attempt (the owner of the root of the `recoveryOfDeliveryId` chain), so a child first launched by another owner and later adopted never gets a row. `work-done` needs only the Herdra-main proof: herdra-open writes nothing for a key it has no row for or one already closed. Every other caller, helper, Ceph and Worker does nothing.
-- **Failure:** the tool call still succeeds with the native outcome intact. The result (`agent_send` too) gains one distinct line, `Herdra row hook <edge> NOT confirmed (key ...): <exit and stderr | timed out after 5 s, row state unknown | herdra-open not found>`, and `details.herdraHook`. Nothing native is rolled back, repeated or suggested again. The call is bounded at 5 s (herdra-open reads no hc and appends under a flock). The cards render only `details` fields, so the line is read in the result text, not on the card.
-
 ## Scriptify
 
 `scriptify` resolves the caller's actual work pane before launch (native
@@ -292,17 +280,6 @@ checkout or space) and names it; nothing is removed automatically.
   this machine's inbox log; after a confirmed launch it is closed through the
   shared inbox close (`closeMessage`) with the note `dispatched to <label> (<name>)`. A failed close is reported, the
   launch stands.
-- Cold read (task-755): after a confirmed Ceph `kickoff`, the launch starts one
-  advisory read-only `scout` helper through the same `launchHelper` path a
-  `dendra_start` helper uses. Its task holds `agent/skills/audit/cold-read.md`
-  inline (not a path, so the helper never depends on which agent directory it
-  loaded), then the kickoff verbatim and the repository root. It reports only three
-  gaps — context only the conversation explains, references that do not resolve,
-  and no clear definition of done — and never rewrites. The launch is never
-  delayed, blocked or retried, a refused or failed cold read leaves the launch
-  standing, and one line in the tool details and card says it started or why it
-  did not. Task-backed, brief and helper launches skip it: a Task-free Worker or
-  manus `brief` is cold-read by its caller before launch (below), never by the tool.
 - `dendra_start {kind, task, label?}` for `scout`/`researcher`/`reviewer` runs
   `hc run --bg --rm --no-notify --json --name <slug> --cwd <cwd> --label label=<label>
   --label kind=<kind> -- child-exit pi <owner's -e set> --agency-profile <kind> -- "<task>"`
@@ -317,9 +294,9 @@ checkout or space) and names it; nothing is removed automatically.
   (`agent/extensions/pi-agency/herdra-role.ts`), and only then launches; the child
   re-resolves the committed map itself.
 - `dendra_start {kind:"worker", taskId?, brief?, label?, worktree?, needsAlgorant?, prompt?, model?, thinking?}` is the one Worker start. Exactly taskId OR brief, label required Task-free. A Task-free Worker is small self-contained work; larger work gets a Task or manus. No fabricated Task, `change` shortcut or alternate launcher. Its ordinary `worker` role is resolved after the read-only dispatch preconditions and before the checkout, record and terminal, and a quota-only block of a role default is answered by Herdra's selector first; an explicit `model`/`thinking` is never cut over.
-- Filing a Task meant for a Worker: set `effort` when filing (never guessed by the dispatcher). Medium or larger effort also needs at least one `relatedFiles` entry and a runnable `$ <command>` validation; `trivial` and `small` need only effort. `dendra_start {kind:"worker", taskId}` checks these before any checkout, record or terminal and refuses once, naming every missing field (with effort unset it lists effort plus the two conditional on medium or larger), so fix them all in one pass. A subtask is refused separately: a Worker owns the root Task.
+- A Task with only a title and body is enough to start a Worker or manus. A subtask is refused: a Worker owns the root Task. A plan comes first only when the Task is tagged `plan-first`.
 - `manus_start {taskId?, brief?, label?, worktree?, needsAlgorant?, direction?, model?, thinking?}` resolves the unique app host whose native space ID matches the caller's `herdr.space` label and whose tab contains the caller terminal; when `herdr.tab` exists it must match too. This also supports existing local callers that have no `herdr.tab` label, while still requiring unique actual terminal membership. It checks the app space's native machine alias against the caller's permanent HC core id using that app host's `hc machine ls`; it discovers only the local app and currently connected peers. Missing app binaries are skipped; no membership, multiple memberships, or unresolved identity refuses before side effects. The HC launch, worktree, starter and inbox return route remain on the caller's core. With default worktree:true it creates the checkout through Worktrunk, `wt switch --create <branch> --base @ --no-cd`, so a manus branches from its starter's HEAD exactly as a Worker does, then writes a manus record (below) before launching, so a created checkout always has an owner. It resolves the `manus` role (its own entry, or the selected named set's `manus` cell) before any worktree or record and passes that exact `--model provider/model:thinking` to the child; there is no orchestrator or worker fallback, and a missing role or cell refuses before side effects. Its record's `model` states that selection (historical records may still say `pi-default`). Native `--rm --no-parent` under `child-exit` (its `starter=` hears an unreported end), optional task=, starter=, label= and needsAlgorant= labels. The child receives the unqualified native `herdr.space` id and uses the resolved host for its one app rename; it never merges or closes itself. A failed launch keeps the checkout and names the record, so the starter can finish or discard it. No focus/wait/poll.
-- Task-free brief strings (a NEW Worker or manus launch) carry all nine headings, in this order: `Request`, `Sources`, `Rejected`, `Return`, then the existing `Outcome` / `Scope` / `Exclusions` / `Check` / `Done` (Markdown headings accepted); `requireLaunchBrief` in `agent/extensions/pi-agency/workers/contract.ts` refuses otherwise, before any side effect, printing its one copyable `BRIEF_SKELETON`. A section that is empty or only `<placeholders>` is missing. `Request` has two shapes, told apart by its first line: `> ` followed by nonblank quote text (relayed metadata may follow), or exactly `No direct quote:` with a nonblank reason, no quote lines, and then `Sources` must hold something other than `none`/`n/a`/a placeholder (inbox id, Task, path, URL, commit). Verbatim truth and Sources text are not checked. `Sources`, `Rejected` and `Return` are free text; `Rejected` is `none` only when true. Scope lists repo-relative files/directories, directories ending in `/`; Check uses runnable `$ ` lines plus manual observations. Saved, recovered and finished work, `taskId` starts and helper `task` keep the historical five-section reader (`briefContract`) and are never held to the new sections. The tool does no cold read: the caller runs one with an ordinary `dendra_start` scout on the draft before submitting (agency skill, *Cold-read a brief*) and addresses its findings. Managed context adds label, owner/return route, project/checkout and needsAlgorant. Git and originating inbox thread are the record, alongside existing Worker lifecycle/receipts.
+- A brief is a Task id or plain words: a Task-free brief is nonempty text of at most 16000 characters with a 2-5 word label. The child prompt carries who it is, the Task id or the words, its checkout, and "Report to <starter route> with agent_send at start, when blocked, and when done." A Task-free manus or Worker note seeds its Goal with the brief text. Git and the originating inbox thread are the record.
 - `ceph_start {project, folder, kickoff, label?, model?, thinking?}` requires `folder` to be its own Git
   checkout root with a Tandem workspace (projectify prepares both). It refuses
   when `hc ls` shows a live terminal named `<project>` or at `<project> / main`
@@ -620,7 +597,7 @@ the existing handoff/receipt store (`$XDG_STATE_HOME/pi/worker-handoffs`,
   by the owning Pi: Task, owner `{core, terminal}` and session, captured
   checkout/model/assignment, plan policy and approval, the exact direction, the
   owner's launch observation, owner state (pending/failed/paused/discarding/
-  discarded), handoff-read, rework and discard stamps. It names the Worker
+  discarded), handoff-read and discard stamps. It names the Worker
   invocation it directs by `invocationId` and never holds what the Worker
   produced (control writes reject report/question/handoff/session fields).
 - A **manus** writes the same record with `kind: "manus"` (no separate store or
@@ -632,8 +609,8 @@ the existing handoff/receipt store (`$XDG_STATE_HOME/pi/worker-handoffs`,
   exact `provider/model:thinking` its own `manus` role resolved. A historical
   record written before that change may still say `pi-default`; it stays a
   valid record (no migration, and finish/discard never re-resolve a model).
-  The Worker-only delivery fields it does not have (direction, plan approval,
-  rework stamps) are refused if present. Finish and discard read it like a
+  The Worker-only delivery fields it does not have (direction, plan approval)
+  are refused if present. Finish and discard read it like a
   Worker's and record the same integration receipt.
 - The writer validates before writing: an incomplete record (no
   `childSessionId`, `model` or `planRequired`) is refused at write time with a
@@ -649,16 +626,14 @@ the existing handoff/receipt store (`$XDG_STATE_HOME/pi/worker-handoffs`,
 Receipts stay version 2. No Herdr pane/workspace fields, no status mirror.
 Files left by the retired legacy Worker runtime are not read.
 
-- `dendra_start {kind: "worker"}` (the native Worker start) keeps the Task-backed eligibility gate (root Task, effort,
-  validations/relatedFiles, plan-first, 12k assignment limit) and refuses a second
+- `dendra_start {kind: "worker"}` (the native Worker start) keeps the Task-backed gate (active root Task, 12k assignment limit) and refuses a second
   active Worker for a linked Task. Task-free work has no Task gate. With default worktree:true it creates the checkout through Worktrunk's own
   creation lifecycle, `wt switch --create <branch> --base @ --no-cd` (no
   `--no-hooks`/`--yes`): Worktrunk refuses unapproved project hooks before it
   creates anything, blocks on pre-switch/pre-start, and dispatches
   post-start/post-switch in the background, so hooks run exactly once and
   pre-start finishes before Pi starts. A lifecycle failure after creation keeps
-  the checkout for inspection. It writes the pending record, claims the Task once for the
-  stable native Worker name, then runs
+  the checkout for inspection. It writes the pending record (no Tandem write), then runs
   `hc run --bg --rm --no-notify --outlive-parent --name <worker> --cwd <checkout>
   --label pi.worker.invocation=<id> --label kind=worker --label task=<project>:<taskId>
   --label label=<label> -- child-exit pi <owner's -e set> --session-id <id>
@@ -667,9 +642,8 @@ Files left by the retired legacy Worker runtime are not read.
 - The Worker captures its invocation from its own label (checked against name,
   session ID, checkout and core) once, when a run starts, and uses that capture
   until the run settles; a later label or owner change never re-binds it.
-  `worker_report` takes a short form for trivial/small-effort Tasks (status,
-  summary, files, evidence; version, taskId and empty validation/blockers/risks
-  are filled in) and requires every field for medium and larger Tasks; the
+  `worker_report` takes one short form (status, summary, files, evidence;
+  version, taskId and empty validation/blockers/risks are filled in); the
   brief carries the matching guidance. The stored report keeps one shape.
   `worker_report`/`worker_ask` publish the invocation's handoff and end it; at
   settlement a run that published nothing publishes its failure (the real
@@ -685,8 +659,8 @@ Files left by the retired legacy Worker runtime are not read.
   in-flight feedback with `hc send --if working`. An explicitly kept settled
   invocation is relabelled to the new invocation and continued in place; an
   unkept live one that is still starting/closing is refused. Plan approval
-  (a plan handoff needs `approve:true` again), question IDs, post-ready
-  rework-once receipts and Tandem block/resume are unchanged. Each delivery
+  (a plan handoff needs `approve:true` again) and question IDs are unchanged;
+  continuation writes no Tandem. Each delivery
   records its exact direction (start prompt, feedback, approval or answer) and
   the delivery whose typed handoff it answers; it reached the Worker exactly
   when that invocation acknowledged its start. A refused send/launch fails the delivery, an
@@ -700,7 +674,7 @@ Files left by the retired legacy Worker runtime are not read.
   invocation, carrying only owner data, with no relabel, so a running
   invocation's late handoff and notice reach the new owner. `worker_status`
   shows its terminal, runtime and `report · delivery` state; `worker_pause`
-  records the Tandem block, marks its control paused, interrupts and confirms
+  marks its control paused (no Tandem write), interrupts and confirms
   it stopped working (a handoff published first still wins).
 - `worker_recover` also adopts a **manus** whose starter terminal a restart
   replaced, and `worker_finish`/`worker_discard` run that same adoption in place
@@ -715,43 +689,34 @@ Files left by the retired legacy Worker runtime are not read.
   sole terminal of the one tab named `main`; this owner's checkout is the
   manus's project. Then it creates one successor control record for the same
   invocation (id `<previous>-recovered`, so a racing second owner fails on the
-  exclusive create). Nothing is claimed, launched, merged or removed, the `starter=`
+  exclusive create). Nothing is launched, merged or removed, the `starter=`
   label is not rewritten (`inbox exited` finds a manus by its recorded child
   terminal and control-record chain, so a finish by the new owner is still seen as
   handled), and an in-flight manus's brief still names the old route.
   Receipts of the former owner stay valid for this child's chain. A manus whose
   terminal is gone has no such proof and stays with its recorded starter.
-- A ready `worker_report` runs the Task's runnable validations once in the
-  Worker checkout, records their exit codes against the reported HEAD in the
-  immutable report (`checks`; a failure is recorded, not hidden) and delivers
-  the report to Tandem (`accord deliver`) only when Task-backed. Task-free runs baseline diff-check plus runnable Check/project-rule commands instead of Task validations. Its owner notice carries the report,
+- A ready `worker_report` runs the checks once in the Worker checkout
+  (`git diff --check` from the captured base plus the project's rule check
+  commands) and records their exit codes against the reported HEAD in the
+  immutable report (`checks`; a failure is recorded, not hidden). It writes no
+  Tandem. Its owner notice carries the report,
   the diffstat and a short diff (at most 120 lines / 8000 characters, with a
   `[diff cut: …]` marker naming the full `git diff` command), so the owner can
   review and call `worker_finish` without another read.
-- Auto-finish always refuses needsAlgorant:true; the owner routes that judgement to Algorant before manual finish. Task-free Workers are small by definition, using declared Scope instead of effort/relatedFiles. Auto-finish (Algorant, herdra task-68): the owner Pi's inbox reads its own
-  Worker's ready notice before delivery. A small (or trivial) Task without
-  plan-first and not tagged `review` (Algorant must see or judge it), whose report has no blockers, whose recorded checks (at least
-  one) all passed at the current HEAD, whose diff stays inside the Task's
-  `relatedFiles` (an entry ending in `/` covers a folder) and whose target
-  checkout is clean, is finished there by the same `worker_finish` path
-  without an owner call; the delivered notice names the merge range and the
-  `git revert` command. Otherwise the review notice is delivered with
-  `Auto-finish not applied: <reason>` and nothing is merged.
+- There is no auto-finish: the owner checks a ready notice and calls `worker_finish` itself.
 - `worker_finish` and `worker_discard` keep the merge-once and discard receipts:
   checks that passed at worker_report on the same HEAD are reused (any other
-  HEAD or a recorded failure reruns them), `wt merge --no-remove` once, one
-  Tandem write (`tandem complete --note` naming the merge) accepts the already
-  delivered outcome,
-  then only the captured terminal is ended and only the captured checkout is
+  HEAD or a recorded failure reruns them), `wt merge --no-remove` once, the receipt
+  records the accepted outcome, then only the captured terminal is ended and only the captured checkout is
   removed with foreground `wt remove`; Worktrunk refuses dirty source checkouts.
   Before each attempt discard revalidates the captured branch-to-checkout mapping.
   The receipt accepts completion only when Worktrunk reports
   `branch_outcome: deleted`.
   A retry resumes unfinished steps only.
-  Task completion, release and removal stamp their intent first; a retry after
-  a lost marker accepts the step only from that intent plus observed Tandem
-  (archived `completed` for this Worker / released with a higher discard count)
-  or Git state (checkout unregistered and gone), never from absence alone. One
+  Removal stamps its intent first; a retry after a lost marker accepts the step
+  only from that intent plus observed Git state (checkout unregistered and
+  gone), never from absence alone. Neither tool writes Tandem: the owner
+  delivers and completes any linked Task with the tandem CLI. One
   owner's lifecycle tools for the same Worker run one at a time.
 - The merge itself is serialized per repository across every owner Pi on the
   machine (`integrateSource`, `pi-agency/workers/shared.ts`): `flock(1)` runs one
@@ -765,10 +730,8 @@ Files left by the retired legacy Worker runtime are not read.
   error (no receipt; do not retry the merge blindly). Not covered: other Git
   writers into the target, other machines, `worktree:false` and removal.
 - Both tools also take a **manus** record. Its inbox delivery is the handoff, so
-  the Worker-only gates are skipped: no typed report, no invocation-id match, no
-  Worker scope/assignee equality, and Tandem acceptance only when the record
-  carries a Task (delivered from the integration itself, with the changed files;
-  Task-free stays git + inbox). CrashSummary applies only to a Worker. The
+  the Worker-only gates are skipped: no typed report and no invocation-id match;
+  its accepted outcome is the integration itself, with the changed files. CrashSummary applies only to a Worker. The
   worktree half is the same code: validate the captured checkout, refuse a dirty
   source, `wt merge --no-remove`, write the receipt, close the terminal with `hc
   kill` then `hc rm` (the Herdr tab follows its terminal; pi never calls an app
@@ -776,11 +739,10 @@ Files left by the retired legacy Worker runtime are not read.
   --force-delete`. A live manus whose terminal is working is refused until it
   delivers. A manus belongs to the starter's core and terminal rather than one
   Pi session, so a starter that resumes a new session still finishes it, while
-  any other Pi is refused by name. A Task-backed finish runs the Task's runnable
-  validations at the manus HEAD and a failing check blocks the merge; Task-free
-  runs the baseline diff-check plus its Check lines.
+  any other Pi is refused by name. Finish runs the baseline diff-check plus the
+  project's rule check commands at the manus HEAD; a failing check blocks the merge.
 - Explicit worktree:false refuses a second active worktree-less Worker on the same checkout. Source and target are that checkout, launch HEAD is the diff base. Finish accepts committed work there without merging and closes only its child; finish/discard retain shared checkout/branch and uncommitted work. No lock or queue. The shared accepted range covers commits since dispatch; owners coordinate other actors there.
-- Task-free report/continuation/recovery/pause/finish/discard never writes Tandem. needsAlgorant and originating thread survive recovery. worker_status/handoff/recover/resume accept an unambiguous label or hc name; recovery taskId is optional and must match when supplied. Receipts retain label, optional Task, originating thread, accepted git range and revert. Uncommitted work cannot be ready: it is preserved and reported needs-input.
+- No Worker or manus report, continuation, recovery, pause, finish or discard writes Tandem. needsAlgorant and originating thread survive recovery. worker_status/handoff/recover/resume accept an unambiguous label or hc name; recovery taskId is optional and must match when supplied. Receipts retain label, optional Task, originating thread, accepted git range and revert. Uncommitted work cannot be ready: it is preserved and reported needs-input.
 
 Every native Worker tool (owner and Worker side) draws the pi-ui Worker card,
 also through a load-time renderer resolver, so rows rebuilt by `/reload` or a

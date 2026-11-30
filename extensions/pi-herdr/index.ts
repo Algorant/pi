@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import registerInbox from "../pi-agency/inbox/index.ts";
 import { isHc } from "./core.ts";
 import { registerHcIdleCompaction } from "./compaction.ts";
@@ -29,10 +29,7 @@ export default function piHc(pi: ExtensionAPI): void {
   const workers = registerHcWorkers(pi);
   registerDispatch(pi, workers.startWorker);
   const reload = registerPiReload(pi);
-  registerInbox(pi, async (env, ctx) => {
-    if (await reload.deliver(env, ctx) === null) return null;
-    return workers.readyNotice(env, ctx);
-  }, reload.keep);
+  registerInbox(pi, reload.deliver, reload.keep);
   // Inbox settlement scanning is registered first, preserving the existing gate.
   registerHcIdleCompaction(pi);
 }

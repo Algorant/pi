@@ -6,15 +6,8 @@ import { appendEvent, inboxDir, inboxKey, localMachine, newId, splitHeadline, ty
 import { hcFind, hcJson, hcMachine, hcMachines, hcText, piBackground } from "../../pi-herdr/core.ts";
 import { hcAddress, terminalWho } from "../../../scripts/whois.ts";
 import { writeAtomic } from "../state.ts";
-import { validateFailures, type Failures } from "../../pi-tandem/failure-summary.ts";
 
-/**
- * `beforeQueue` is called once with the canonical recipient (what `resolveRecipient` returned, the very
- * value the drop uses) and the caller's own record and address, before any interrupt, envelope or queue;
- * a throw aborts the send with nothing queued. Only agent_send's tracked ask passes it (herdra-work.ts).
- */
-export type BeforeQueue = (resolved: { target: string; self: any; caller: { terminal: string; core: string } }) => Promise<void>;
-export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"]; failures?: Failures; beforeQueue?: BeforeQueue };
+export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"] };
 
 /** Shared atomic local drop; callers record the same send event after success. */
 export function dropLocalEnvelope(env: Envelope): string {
@@ -105,34 +98,24 @@ export type TargetStatus = { route: string; state: string; kind?: string; msg?: 
  * A recipient that never resolved to a core has no hc status (undefined).
  */
 export async function targetStatus(to: Envelope["to"], ownCore: string): Promise<TargetStatus | undefined> {
-  return (await readTarget(to, ownCore))?.status;
-}
-
-/** `targetStatus` plus the one recipient read behind it: the route it queried and, for a live terminal, hc's record (callers that need more than the status reuse it, never read again). */
-export type TargetRead = { route: string; record?: any; status: TargetStatus };
-
-export async function readTarget(to: Envelope["to"], ownCore: string): Promise<TargetRead | undefined> {
   if (!to.core) return undefined; // a send that never resolved its recipient
   let route = to.terminal;
   try {
     if (to.core !== ownCore) {
       const machine = (await hcMachines()).find((entry) => entry.id === to.core);
-      if (!machine) {
-        const unresolved = `${to.machine}/${to.terminal}`;
-        return { route: unresolved, status: { route: unresolved, state: "unknown", msg: `no machine in hc machine ls has core ${to.core}` } };
-      }
+      if (!machine) return { route: `${to.machine}/${to.terminal}`, state: "unknown", msg: `no machine in hc machine ls has core ${to.core}` };
       route = `${machine.name}/${to.terminal}`;
     }
     const found = await hcFind(route);
-    if (!found || found.state !== "live") return { route, status: { route, state: "gone" } };
+    if (!found || found.state !== "live") return { route, state: "gone" };
     // hc's status word is the Pi's last report; a stopped or backgrounded Pi keeps reporting idle/done (task-632).
     const foreground = piBackground(found);
-    if (foreground) return { route, record: found, status: { route, state: "background", msg: `terminal foreground: ${foreground}` } };
+    if (foreground) return { route, state: "background", msg: `terminal foreground: ${foreground}` };
     const status = found.status;
-    if (!status?.state) return { route, record: found, status: { route, state: "none" } };
-    return { route, record: found, status: { route, state: status.state, ...(status.kind ? { kind: status.kind } : {}), ...(status.msg ? { msg: status.msg } : {}) } };
+    if (!status?.state) return { route, state: "none" };
+    return { route, state: status.state, ...(status.kind ? { kind: status.kind } : {}), ...(status.msg ? { msg: status.msg } : {}) };
   } catch (error) {
-    return { route, status: { route, state: "unknown", msg: error instanceof Error ? error.message : String(error) } };
+    return { route, state: "unknown", msg: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -169,12 +152,11 @@ export function deliveryHint(status: TargetStatus, interruptOutcome?: InterruptO
 }
 
 /** The single durable send path, shared by agent_send and other extension callers. */
-export async function sendAgentMessage(context: ExtensionContext, params: SendParams): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome; self: any }> {
+export async function sendAgentMessage(context: ExtensionContext, params: SendParams): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome }> {
   if (!params.terminal) throw new Error("agent_send requires terminal: an HC terminal id/name or machine/terminal.");
   if (!process.env.HC_TERMINAL_ID) throw new Error("agent_send requires a Pi running in an HC terminal (HC_TERMINAL_ID is unset).");
   const target = await resolveRecipient(params.terminal);
   const [own, self] = await Promise.all([hcAddress(process.env.HC_TERMINAL_ID), hcJson(["get", process.env.HC_TERMINAL_ID])]);
-  await params.beforeQueue?.({ target, self, caller: { terminal: own.terminal, core: own.core } });
   const machine = localMachine();
   const percent = context.getContextUsage()?.percent;
   // A manus's hc `task=` label links its requests to its track's Task (closed when that Task ends).
@@ -185,7 +167,6 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     to: { machine, terminal: target, core: "", label: "" },
     body: splitHeadline(params.body),
     ...(params.control ? { control: params.control } : {}),
-    ...(params.failures ? { failures: validateFailures(params.failures) } : {}),
     ...(params.interrupt ? { interrupt: true } : {}),
     ...(task ? { task } : {}),
   };
@@ -234,5 +215,5 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     throw new Error(`Delivery not confirmed to terminal ${target}; inspect ${env.id} before retrying (${env.id}): ${reason}`);
   }
   appendEvent({ op: "send", env });
-  return { env, file, self, ...(interruptOutcome ? { interruptOutcome } : {}) };
+  return { env, file, ...(interruptOutcome ? { interruptOutcome } : {}) };
 }

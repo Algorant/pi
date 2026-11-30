@@ -13,7 +13,7 @@ import { stateDir, tandemShow } from "../state.ts";
 import { nstarContractBody } from "../nstar-note.ts";
 import { applyTodoEntry, type TodoItem } from "../../pi-todos/state.ts";
 import type {
-  WorkerAssignment, WorkerCompletionMetrics, WorkerReport,
+  WorkerAssignment, WorkerReport,
   WorkerRunnableValidationResult, WorkerTandemCounts, WorkerTaskDefinition,
 } from "./handoff-record.ts";
 
@@ -28,22 +28,9 @@ export const RUNNABLE_OUTPUT_TAIL_LENGTH = 4_000;
 
 export type NativeRunnableValidation = { command: string };
 
-// Efforts below medium bypass the dispatch gate and plan handoff.
-export const WORKER_LIGHT_EFFORTS = new Set(["trivial", "small"]);
-
+/** A plan comes first only when the Task is tagged plan-first. */
 export function taskPlanRequired(task: any): boolean {
-  return !WORKER_LIGHT_EFFORTS.has(task.effort) || (Array.isArray(task.tags) && task.tags.includes("plan-first"));
-}
-
-export async function tandemAssignment(taskId: string, cwd: string): Promise<NativeRunnableValidation[]> {
-  const parsed = JSON.parse(await command("tandem", ["assignment", taskId, "--json"], cwd));
-  const root = parsed?.data?.root ?? parsed?.root;
-  const planned = root?.plannedValidation;
-  if (!Array.isArray(planned)) throw new Error(`Tandem assignment for ${taskId} has no valid root.plannedValidation.`);
-  return planned.filter((entry: any) => entry?.kind === "command").map((entry: any) => {
-    if (typeof entry.text !== "string" || !entry.text.trim()) throw new Error(`Tandem assignment for ${taskId} has a command validation without text.`);
-    return { command: entry.text };
-  });
+  return Array.isArray(task.tags) && task.tags.includes("plan-first");
 }
 
 export async function tandemProjectRules(cwd: string, signal?: AbortSignal): Promise<WorkerProjectRule[]> {
@@ -109,19 +96,6 @@ export async function runRunnableValidation(validation: NativeRunnableValidation
     const numericCode = typeof failure.code === "number" ? failure.code : Number(failure.code);
     return { command: validation.command, exitCode: Number.isSafeInteger(numericCode) && numericCode >= 0 ? numericCode : 1, outputTail: outputTail(failure.stdout, failure.stderr || failure.message) };
   }
-}
-
-// Validations run one at a time in declared order, because a later one may depend on an earlier
-// one (install before test, task-439). The first failure stops the run; the rest are listed as not run.
-export async function runRunnableValidations(taskId: string, parseCwd: string, runCwd: string, checkIn: CheckIn, signal?: AbortSignal): Promise<{ results: WorkerRunnableValidationResult[]; notRun: string[] }> {
-  const validations = await tandemAssignment(taskId, parseCwd);
-  const results: WorkerRunnableValidationResult[] = [];
-  for (const [index, validation] of validations.entries()) {
-    const result = await runRunnableValidation(validation, runCwd, checkIn, signal);
-    results.push(result);
-    if (result.exitCode !== 0) return { results, notRun: validations.slice(index + 1).map((later) => later.command) };
-  }
-  return { results, notRun: [] };
 }
 
 /** A short diff fits a notice: the owner reviews it there instead of reading the checkout. */
@@ -359,15 +333,6 @@ export function validateNativeRemovalResult(output: string, integration: { sourc
   return output.trim().slice(0, 4_000);
 }
 
-export async function runTandemCommand(args: string[], cwd: string): Promise<{ ok: boolean; error?: string }> {
-  try {
-    await command("tandem", args, cwd);
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
 // Tandem 0.12.2 returns the whole record under `data`, including body, the
 // full accord, children, and `location`. `location` is derived from storage
 // (`board` or `logs`) and is the only reliable active-versus-archived signal:
@@ -381,47 +346,6 @@ export function tandemCounts(task: any, taskId: string): WorkerTandemCounts {
     throw new Error(`Tandem Task ${taskId} did not provide native reworkCount and attemptCount fields.`);
   }
   return { reworkCount, attemptCount };
-}
-
-export function tandemTaskMetrics(task: any, taskId: string, completedAt: number): WorkerCompletionMetrics {
-  const counts = tandemCounts(task, taskId);
-  const createdAt = task?.createdAt;
-  if (typeof createdAt !== "string" || !Date.parse(createdAt)) {
-    throw new Error(`Tandem Task ${taskId} did not provide a usable createdAt for completion metrics.`);
-  }
-  const elapsedMs = Math.max(0, completedAt - Date.parse(createdAt));
-  return {
-    attemptCount: counts.attemptCount,
-    reworkCount: counts.reworkCount,
-    discardedCount: Number.isSafeInteger(task?.discardedCount) && task.discardedCount >= 0 ? task.discardedCount : 0,
-    elapsedMs,
-  };
-}
-
-export const REWORK_NOTE_LENGTH = 512;
-
-export function reworkNote(message: string): string {
-  return message.trim().split(/\r?\n/, 1)[0]!.slice(0, REWORK_NOTE_LENGTH) || "Worker correction requested.";
-}
-
-export async function accordStatus(taskId: string, cwd: string): Promise<string> {
-  const task = await tandemShow(taskId, cwd);
-  return task.accordStatus ?? task?.accord?.status ?? "unknown";
-}
-
-export async function ensureDeliveredThenRework(taskId: string, cwd: string, message: string, report?: WorkerReport): Promise<void> {
-  const status = await accordStatus(taskId, cwd);
-  if (status === "claimed" && report) {
-    const deliver = await runTandemCommand([
-      "accord", "deliver", taskId,
-      "--summary", report.summary,
-      ...report.evidence.flatMap(({ criterion, observation }) => ["--evidence", `${criterion}: ${observation}`]),
-      ...report.files.flatMap((file) => ["--file-changed", file]),
-    ], cwd);
-    if (!deliver.ok) throw new Error(`Could not deliver Worker work for ${taskId} before recording rework; feedback was not sent. ${deliver.error}`);
-  }
-  const result = await runTandemCommand(["accord", "rework", taskId, "--note", reworkNote(message)], cwd);
-  if (!result.ok) throw new Error(`Could not record Worker rework for ${taskId}; feedback was not sent. ${result.error}`);
 }
 
 export function requireActiveTask(task: any, taskId: string, context: string): void {
@@ -459,45 +383,11 @@ export async function captureWorkerAssignment(task: any, cwd: string): Promise<W
   return { root: workerTaskDefinition(task), milestones };
 }
 
-export async function requireNoOpenWorkerSubtasks(task: any, cwd: string, phase: "merge" | "complete"): Promise<void> {
-  const children = Array.isArray(task.children) ? task.children : [];
-  const open: string[] = [];
-  for (const child of children) {
-    if (typeof child?.id !== "string") {
-      throw new Error(`Tandem root Task ${task.id} has a child without an ID; worker_finish cannot verify its subtasks and will not ${phase}.`);
-    }
-    const subtask = await tandemShow(child.id, cwd);
-    if (subtask.location !== "logs") {
-      const title = typeof subtask.title === "string" && subtask.title.trim() ? ` (${subtask.title})` : "";
-      open.push(`${subtask.id}${title}`);
-    }
-  }
-  if (open.length === 0) return;
-  const operation = phase === "merge" ? "merge this Worker delivery" : "complete the root Task";
-  throw new Error(`Worker finish cannot ${operation} while these subtasks are active: ${open.join(", ")}. The orchestrator must complete or cancel the listed subtasks in Tandem, then retry worker_finish.${phase === "merge" ? " No merge was attempted by this call." : ""}`);
-}
-
-export async function validateWorkerDispatch(task: any, cwd: string): Promise<void> {
+/** A Worker owns an entire root Task; a Task with only a title and body is enough to start. */
+export function validateWorkerDispatch(task: any): void {
   if (typeof task.parentId === "string" && task.parentId) {
     throw new Error(`Task ${task.id} is a subtask of ${task.parentId}; a Worker owns an entire root Task, never a subtask. Start the Worker for ${task.parentId}; its subtasks are milestones within that assignment.`);
   }
-  const effort = task.effort;
-  const effortUnset = typeof effort !== "string" || !effort.trim();
-  if (!effortUnset && WORKER_LIGHT_EFFORTS.has(effort)) return;
-
-  // One refusal lists every missing field. With effort unset the Task size is unknown,
-  // so the medium-or-larger fields are listed as conditional on the effort chosen.
-  const missing: string[] = [];
-  if (effortUnset) missing.push("effort (set it to trivial, small, medium or larger)");
-  if ((await tandemAssignment(task.id, cwd)).length === 0) {
-    missing.push(`a runnable validation written as \`$ <command>\`${effortUnset ? " (needed if effort is medium or larger)" : ""}`);
-  }
-  if (!Array.isArray(task.relatedFiles) || task.relatedFiles.length === 0) {
-    missing.push(`relatedFiles with at least one file${effortUnset ? " (needed if effort is medium or larger)" : ""}`);
-  }
-  if (missing.length === 0) return;
-  const reason = effortUnset ? "; a trivial or small effort needs only effort" : " (medium or larger effort requires them)";
-  throw new Error(`Task ${task.id} cannot start a Worker; missing: ${missing.join("; ")}${reason}. Fix all of these in Tandem, then retry; no checkout or terminal was created.`);
 }
 
 export function latestTodoList(ctx: ExtensionContext): WorkerReport["checklist"] {
@@ -631,9 +521,8 @@ export const WorkerReportEvidenceParameters = Type.Object({
   observation: Type.String({ minLength: 1, description: "Concrete observation, evidence, or gap for the orchestrator." }),
 }, { additionalProperties: false });
 
-/** Short form (task-568): a trivial/small-effort Task may send only status, summary, files and evidence;
- * worker_report fills the rest. Medium and larger Tasks must send every field. */
-const FULL_ONLY = "Required for medium and larger Tasks; a small Task's short report leaves it out.";
+/** One short form: status, summary, files and evidence; worker_report fills the rest. */
+const FULL_ONLY = "Optional; the runtime fills it when left out.";
 export const WorkerReportParameters = Type.Object({
   version: Type.Optional(Type.Literal(1, { description: FULL_ONLY })),
   taskId: Type.Optional(Type.String({ minLength: 1, description: `Current assigned Tandem Task ID. ${FULL_ONLY}` })),
@@ -647,61 +536,3 @@ export const WorkerReportParameters = Type.Object({
 }, { additionalProperties: false });
 
 export type WorkerReportInput = Static<typeof WorkerReportParameters>;
-
-export const WorkerProgressParameters = Type.Object({
-  action: Type.Union([Type.Literal("start"), Type.Literal("report"), Type.Literal("block"), Type.Literal("resume")], { description: "Scoped milestone progress action." }),
-  milestoneId: Type.String({ minLength: 1, description: "Existing active milestone in the current Worker's captured assignment." }),
-  summary: Type.Optional(Type.String({ minLength: 1, description: "Progress summary for report." })),
-  evidence: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Evidence for report." })),
-  note: Type.Optional(Type.String({ minLength: 1, description: "Blocking note for block." })),
-}, { additionalProperties: false });
-
-export type WorkerProgressInput = Static<typeof WorkerProgressParameters>;
-
-export function assignmentScope(value: WorkerAssignment): unknown {
-  const definition = (task: WorkerTaskDefinition) => ({
-    id: task.id, title: task.title, body: nstarContractBody(task.body), blockers: task.blockers,
-    relatedFiles: task.relatedFiles, references: task.references,
-    acceptance: task.acceptance, constraints: task.constraints, validations: task.validations,
-  });
-  return { root: definition(value.root), milestones: value.milestones.map(definition) };
-}
-
-/**
- * A milestone the owner completed or cancelled after the report leaves the
- * active assignment (finish even requires that); that is not a scope change.
- * Root definition changes and new or edited active milestones still are.
- */
-export function reportScopeMatchesCurrent(report: WorkerReport, current: WorkerAssignment): boolean {
-  const active = new Set(current.milestones.map(({ id }) => id));
-  if (!report.assignment) return false;
-  const reported = { ...report.assignment, milestones: report.assignment.milestones.filter(({ id }) => active.has(id)) };
-  return JSON.stringify(assignmentScope(reported)) === JSON.stringify(assignmentScope(current));
-}
-
-export async function runWorkerProgressNative(action: WorkerProgressInput["action"], milestoneId: string, params: WorkerProgressInput, agentName: string, cwd: string): Promise<any> {
-  const nativeAction = { start: "claim", report: "deliver", block: "block", resume: "resume" }[action];
-  const args = ["accord", nativeAction, milestoneId];
-  if (action === "start") args.push("--assignee", agentName);
-  if (action === "report") {
-    const summary = params.summary?.trim();
-    if (!summary) throw new Error("worker_progress report requires summary.");
-    args.push("--summary", summary);
-    for (const evidence of params.evidence ?? []) args.push("--evidence", evidence);
-  }
-  if (action === "block") {
-    const note = params.note?.trim();
-    if (!note) throw new Error("worker_progress block requires note.");
-    args.push("--note", note);
-  }
-  args.push("--json");
-  const output = await command("tandem", args, cwd);
-  let parsed: any;
-  try {
-    parsed = JSON.parse(output);
-  } catch (error) {
-    throw new Error(`Native Tandem ${nativeAction} returned invalid JSON: ${diagnosticText(error)}`);
-  }
-  if (!parsed?.ok) throw new Error(`Native Tandem ${nativeAction} rejected milestone ${milestoneId}: ${JSON.stringify(parsed?.error ?? parsed)}`);
-  return { action: nativeAction, ...parsed };
-}

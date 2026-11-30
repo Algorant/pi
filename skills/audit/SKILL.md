@@ -23,7 +23,7 @@ Each finding:
 - What is confirmed, inferred, or still unknown; don't call a static trace a runtime failure.
 
 Deliver one Sideshow post or a short Markdown report, with one section per check, including "nothing found".
-Fixes become the project's own papercuts only if its owner agrees (see `../tandem/SKILL.md`, *Filing a papercut*).
+Fixes become Tandem tasks only when Algorant asks for them (see `../tandem/SKILL.md`).
 
 ## Checks
 

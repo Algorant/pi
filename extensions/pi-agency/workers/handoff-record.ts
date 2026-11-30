@@ -73,18 +73,6 @@ export function formatChecks(checks: WorkerReportChecks | undefined): string {
 
 export type WorkerQuestion = { id: string; text: string; askedAt: number };
 
-/** Discrete completion snapshot captured once at Worker finish. */
-export type WorkerCompletionMetrics = {
-  /** Number of accord.claimed events for the Task at completion. */
-  attemptCount: number;
-  /** Number of accord.rework events for the Task at completion. */
-  reworkCount: number;
-  /** Number of discarded dispositions (accord.release disposition=discarded) at completion. */
-  discardedCount: number;
-  /** Total elapsed milliseconds from Task createdAt to completion. */
-  elapsedMs: number;
-};
-
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
 const TASK_ID = /^task-[0-9]+(?:-[0-9]+)?$/;
 

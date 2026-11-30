@@ -12,6 +12,9 @@
  *                           its recipient's current hc status
  *   inbox close <id> <note> mark a message closed
  *   inbox reopen <id> [note] undo a close (a reply, dispatch, Task end or manual close)
+ *   inbox pause <terminal>    hold delivery for one terminal (or machine/terminal)
+ *   inbox resume <terminal>   resume delivery and wake its inbox
+ *   inbox paused              list paused terminals on this machine
  *   inbox result <HC recipient> <outcome> queue a native program result (t7, a name, or machine/t7)
  *   inbox exited <since> <exit> (run by child-exit when its child ends) tell this terminal's owner
  *                           (hc parent, else its starter= label) that it ended, unless it sent any
@@ -20,13 +23,17 @@
  *                           for a terminal in this machine's hc core
  *   add --json for machine-readable output
  */
-import { hcJson, hcText, isHc } from "../extensions/pi-herdr/core.ts";
+import { hcJson, hcText, isHc, hcMachine } from "../extensions/pi-herdr/core.ts";
 import { hcAddress, peerText } from "./whois.ts";
+import { homedir } from "node:os";
+import { readdirSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { relative, isAbsolute } from "node:path";
 import { isManusRecord, listHcWorkerOutcomes, listHcWorkerRecords } from "../extensions/pi-agency/workers/hc-record.ts";
 import { dropHcEnvelope, dropLocalEnvelope, statusText, targetStatus, type TargetStatus } from "../extensions/pi-agency/inbox/send.ts";
 import {
   ageText, appendEvent, closeMessage, deliveryState, ID_PATTERN, KINDS, localActor, localMachine, messages, messageView, newId,
-  openMessages, readEvents, reopenMessage, thread,
+  openMessages, readEvents, reopenMessage, thread, inboxDir, inboxKey, inboxPausePath, INBOX_ROOT,
   type Envelope, type MessageView,
 } from "../extensions/pi-agency/inbox/envelope.ts";
 
@@ -139,8 +146,48 @@ if (command === "exited") {
     + `It ran in ${self.cwd} on ${local}; a --rm terminal is gone now. Last screen lines:\n${tail}`);
 }
 
+if (command === "pause" || command === "resume") {
+  const target = rest[0];
+  if (!target || rest.length !== 1) fail(`${command} needs one HC terminal or machine/terminal`);
+  const slash = target.indexOf("/");
+  if (slash >= 0) {
+    const machine = target.slice(0, slash), terminal = target.slice(slash + 1);
+    if (!machine || !terminal || terminal.includes("/")) fail(`${target} must be machine/terminal`);
+    const peer = await hcMachine(machine);
+    const script = relative(homedir(), fileURLToPath(import.meta.url));
+    if (script.startsWith("..") || isAbsolute(script)) fail(`inbox script at ${script} is outside the home folder`);
+    await hcText(["exec", "--on", peer.name, "--", script, command, terminal]);
+    console.log(`${command === "pause" ? "Paused" : "Resumed"} ${peer.name}/${terminal}.`);
+  } else {
+    let endpoint;
+    try { endpoint = await hcAddress(target); } catch (error) { fail(error instanceof Error ? error.message : String(error)); }
+    const path = inboxPausePath(endpoint);
+    if (command === "pause") {
+      mkdirSync(inboxDir(inboxKey(endpoint)), { recursive: true });
+      writeFileSync(path, `${JSON.stringify({ core: endpoint.core, terminal: endpoint.terminal })}\n`, { flag: "w", mode: 0o600 });
+      console.log(`Paused ${endpoint.terminal}.`);
+    } else {
+      if (!existsSync(path)) fail(`${endpoint.terminal} is not paused`);
+      unlinkSync(path);
+      console.log(`Resumed ${endpoint.terminal}.`);
+    }
+  }
+} else if (command === "paused") {
+  const paused: string[] = [];
+  for (const name of (existsSync(INBOX_ROOT) ? readdirSync(INBOX_ROOT, { withFileTypes: true }) : [])) {
+    if (!name.isDirectory()) continue;
+    let key: string;
+    try { key = decodeURIComponent(name.name); } catch { continue; }
+    const path = `${INBOX_ROOT}/${name.name}/paused`;
+    if (!existsSync(path) || !key.startsWith("hc:")) continue;
+    const [, core, ...terminal] = key.split(":");
+    if (terminal.join(":") && core) paused.push(`${terminal.join(":")} (core ${core})`);
+  }
+  if (json) console.log(JSON.stringify(paused));
+  else if (!paused.length) console.log("No paused terminals.");
+  else paused.sort().forEach((terminal) => console.log(terminal));
 // The journal is read only by the commands that need it: `open` answers from the open index.
-if (command === "open") {
+} else if (command === "open") {
   const open = openMessages();
   if (json) console.log(JSON.stringify(open, null, 2));
   else if (open.length === 0) console.log("No unanswered requests.");
@@ -193,5 +240,5 @@ if (command === "open") {
   reopenMessage(id, note.join(" ").trim() || `was closed: ${view.closed.note}`, await localActor());
   console.log(`Reopened ${id} (was closed: ${view.closed.note}).`);
 } else {
-  fail(`unknown command ${command} (open, recent, thread, close, reopen, result, exited)`);
+  fail(`unknown command ${command} (open, recent, thread, close, reopen, pause, resume, paused, result, exited)`);
 }
