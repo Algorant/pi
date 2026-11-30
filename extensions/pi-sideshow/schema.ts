@@ -31,7 +31,7 @@ export const SurfaceSchema = Type.Object({
 	html: Type.Optional(Type.String({ description: "html only: body fragment; no doctype/html/head/body." })),
 	kits: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "html only: kit names (issues, slides)." })),
 	markdown: Type.Optional(Type.String({ description: "markdown only: prose rendered by the viewer." })),
-	mermaid: Type.Optional(Type.String({ description: "mermaid only: diagram source, rendered with Pele and posted as an image only (no source surface) (accepts no other field, not even title)." })),
+	mermaid: Type.Optional(Type.String({ description: "mermaid only: diagram source, rendered hand-drawn (Pele layout, Excalidraw drawing, Verdigris) and posted as an image only (no source surface) (accepts no other field, not even title)." })),
 	patch: Type.Optional(Type.String({ description: "diff only: unified/git diff patch." })),
 	files: Type.Optional(Type.Array(DiffFileSchema, { minItems: 1, description: "diff only: before/after file pairs; prefer patch." })),
 	layout: Type.Optional(DiffLayout),

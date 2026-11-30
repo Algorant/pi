@@ -148,7 +148,7 @@ function revisionHandoff(postId: string, sessionId: string | undefined): { suffi
 	};
 }
 
-const MERMAID_NOTE = (count: number) => `\nRendered ${count} mermaid surface(s) with Pele: each is posted as an image surface only; the Mermaid source is not shown.`;
+const MERMAID_NOTE = (count: number) => `\nRendered ${count} mermaid surface(s) hand-drawn (Pele layout, Excalidraw drawing): each is posted as an image surface only; the Mermaid source is not shown.`;
 
 /**
  * The one session resolver: an existing session as-is (never renamed), or a new one created
@@ -169,7 +169,7 @@ async function ensureSession(state: SideshowState, opts: { session?: string; new
 	return session;
 }
 
-/** The one asset upload path, shared by sideshow_upload_asset and the Pele mermaid conversion. */
+/** The one asset upload path, shared by sideshow_upload_asset and the mermaid conversion. */
 async function uploadBytes(state: SideshowState, args: { bytes: Uint8Array; filename?: string; contentType?: string; kind?: string; session?: string }, signal?: AbortSignal) {
 	if (args.bytes.byteLength > MAX_ASSET_BYTES) {
 		throw new Error(`Sideshow assets must not exceed 5 MiB; received ${args.bytes.byteLength} bytes.`);

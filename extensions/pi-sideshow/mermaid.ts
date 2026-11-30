@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SurfacePayload } from "./validation";
@@ -13,9 +13,8 @@ export function hasMermaid(surfaces: SurfacePayload[]): boolean {
 	return surfaces.some((surface) => surface.kind === "mermaid");
 }
 
-function peleScript(): string {
-	return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "skills", "studio", "pele", "render.ts");
-}
+/** The one renderer: Pele lays the diagram out, the Excalidraw bridge draws it hand-drawn (~/Projects/excalidraw/bridge). */
+const BRIDGE = join(homedir(), "Projects", "excalidraw", "bridge", "pele2excalidraw.ts");
 
 function firstLine(source: string): string {
 	const line = source.split("\n").find((item) => item.trim())?.trim() ?? "";
@@ -28,13 +27,15 @@ function peleMessage(stderr: string): string {
 	return (line ?? stderr.trim().slice(-400)).slice(0, 400);
 }
 
-/** Render one Mermaid source with Pele (Verdigris PNG). Throws, naming the diagram, on any failure. */
+/** Render one Mermaid source hand-drawn: Pele layout → Excalidraw elements → Excalidraw export (Verdigris PNG, 2x). Throws, naming the diagram, on any failure. */
 async function renderOne(source: string, label: string, signal?: AbortSignal): Promise<Uint8Array> {
 	const dir = await mkdtemp(join(tmpdir(), "pi-sideshow-pele-"));
 	const name = `${label} ("${firstLine(source)}")`;
 	try {
+		const input = join(dir, "diagram.mmd");
+		await writeFile(input, source);
 		const stdout = await new Promise<string>((resolve, reject) => {
-			const child = spawn("bun", [peleScript(), "-", dir], { stdio: ["pipe", "pipe", "pipe"], signal, timeout: RENDER_TIMEOUT_MS });
+			const child = spawn("bun", [BRIDGE, input, dir], { stdio: ["ignore", "pipe", "pipe"], signal, timeout: RENDER_TIMEOUT_MS });
 			let out = "";
 			let err = "";
 			child.stdout.on("data", (chunk) => { out += chunk; });
@@ -44,14 +45,12 @@ async function renderOne(source: string, label: string, signal?: AbortSignal): P
 				if (code === 0) resolve(out);
 				else reject(new Error(peleMessage(err) || out.trim().slice(-400) || `exited with ${code ?? sig}`));
 			});
-			child.stdin.on("error", () => {});
-			child.stdin.end(source);
 		});
 		const result = JSON.parse(stdout.trim().split("\n").pop() ?? "") as { png?: string };
-		if (!result.png) throw new Error("Pele printed no png path");
+		if (!result.png) throw new Error("the Excalidraw bridge printed no png path");
 		return await readFile(result.png);
 	} catch (error) {
-		throw new Error(`Pele failed to render mermaid surface ${name}; nothing was posted: ${error instanceof Error ? error.message : String(error)}`);
+		throw new Error(`Pele + Excalidraw failed to render mermaid surface ${name}; nothing was posted: ${error instanceof Error ? error.message : String(error)}`);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}

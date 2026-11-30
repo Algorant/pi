@@ -1,6 +1,6 @@
 ---
 name: studio
-description: "House style for things made for a person to see: which tool fits which job, the shared Verdigris look and taste rules, and one section each for Pele (Mermaid text to Verdigris SVG/PNG diagrams and charts), Words (Markdown to a self-contained Verdigris HTML document or a terminal view), Excalidraw (editable drawings in Algorant's Obsidian vault) and fframes (videos in code). Use when creating or shipping a diagram, chart, drawing, document, handout, video, screenshot, README or site image, demo clip or other visual artifact, or choosing which tool to make it with; Sideshow renders its own mermaid surfaces with Pele."
+description: "House style for things made for a person to see: which tool fits which job, the shared Verdigris look and taste rules, and one section each for Pele (Mermaid text to Verdigris SVG/PNG diagrams and charts), Words (Markdown to a self-contained Verdigris HTML document or a terminal view), Excalidraw (editable drawings in Algorant's Obsidian vault) and fframes (videos in code). Use when creating or shipping a diagram, chart, drawing, document, handout, video, screenshot, README or site image, demo clip or other visual artifact, or choosing which tool to make it with; Sideshow renders its own mermaid surfaces hand-drawn with Pele + Excalidraw."
 metadata:
   short-description: Which creation tool for which job, and the shared house style
 ---
@@ -29,7 +29,7 @@ Refresh that install with `bun update` in the same directory.
 | --- | --- | --- |
 | A diagram or chart from text (flow, sequence, state, architecture, timeline, xychart, …) for notes, READMEs, plans, research artifacts, image views or presentations | [Pele](#pele) | Verdigris SVG and PNG files |
 | A diagram in Pi chat | Pi's built-in Mermaid renderer ([Mermaid in Pi chat](#mermaid-in-pi-chat)) | Unicode diagram in the transcript when supported and narrow enough; otherwise source |
-| A diagram in a Sideshow post | [Sideshow: choose a primitive](../sideshow/SKILL.md#choose-a-primitive), then `kind:"mermaid"` | Sideshow renders it with Pele; do not render or upload Pele files yourself |
+| A diagram in a Sideshow post | [Sideshow: choose a primitive](../sideshow/SKILL.md#choose-a-primitive), then `kind:"mermaid"` | Sideshow renders it hand-drawn (Pele layout, Excalidraw drawing); do not render or upload files yourself |
 | A document someone reads end to end: a report, spec, research write-up or handout, especially one with math, tables or diagrams | [Words](#words) | a self-contained Verdigris HTML page, or a terminal view |
 | A drawing Algorant opens and edits by hand: a sketch, a whiteboard, a layout he will move around | [Excalidraw](#excalidraw) | an `.excalidraw.md` drawing in his vault |
 | A video, animation, motion graphic, teaser, title card or poster | [fframes](#fframes) | a rendered video (draft first) |
