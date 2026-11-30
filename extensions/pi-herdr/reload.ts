@@ -1,7 +1,7 @@
 import { newId } from "../pi-agency/state.ts";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { livePis, pullBehind, reloadOwner, resourceRevision } from "../../scripts/live-pis.ts";
 import { terminalWho } from "../../scripts/whois.ts";
@@ -92,6 +92,17 @@ export function registerPiReload(pi: ExtensionAPI): {
   let selfDispatch: string | null = null;
   /** One visible notice per target fingerprint when its attempts are exhausted. */
   let selfExhausted = "";
+  /**
+   * A reload this runtime started is in flight. Pi does not serialize reloads: a second one started
+   * before the first has built its runner orphans the extensions the first loaded, and their pi.events
+   * listeners then answer every later event on old code (task-890). Nothing here starts another until it ends.
+   */
+  let reloading = false;
+  /** The one way this runtime reloads; a successful reload ends this runtime with it. */
+  const reload = async (ctx: ExtensionCommandContext) => {
+    reloading = true;
+    try { await ctx.reload(); } finally { reloading = false; }
+  };
   let localChanges = false;
   let own: Owner | undefined;
   let supported = false;
@@ -324,7 +335,7 @@ export function registerPiReload(pi: ExtensionAPI): {
    * Only the private apply command can reload (ctx.reload() needs a command context), so anything that can apply hands over to it.
    */
   const applyNow = async (ctx: ExtensionContext) => {
-    if (!own || !supported) return;
+    if (!own || !supported || reloading) return;
     const requests = pending(ctx);
     if (!requests.length) { dispatched = ""; return; }
     const overdue = requests.filter((request) => Date.now() - Date.parse(request.at) >= DEFER_BOUND_MS);
@@ -411,7 +422,7 @@ export function registerPiReload(pi: ExtensionAPI): {
    * it) continues after the reload instead of on stale code. Never mid-turn: a reason not to reload is
    * said once as `reload pending`, and that turn runs on what is loaded with nothing dropped.
    */
-  const applySelf = async (ctx: ExtensionContext) => {
+  const applySelf = async (ctx: ExtensionCommandContext) => {
     selfDispatch = null;
     if (!supported || ctx.mode !== "tui") return;
     const self = pendingSelf(ctx);
@@ -434,14 +445,14 @@ export function registerPiReload(pi: ExtensionAPI): {
     }
     summarize([`Reloading ${own!.label} before the turn: sources ${short(self.from)} → ${short(now.fingerprint)}.`],
       ["One fingerprint covers the agent dir and this project's .pi; the turn runs after this reload, never during it."]);
-    await ctx.reload();
+    await reload(ctx);
   };
   /**
    * The same fingerprint at the second trigger point, between turns: a Pi whose turns arrive as inbox
    * messages (which emit no input event) still notices, and no turn is ever reloaded underneath itself.
    */
   const selfCheck = async (ctx: ExtensionContext) => {
-    if (!own || !supported || ctx.mode !== "tui" || selfDispatch !== null || sweeping) return;
+    if (!own || !supported || ctx.mode !== "tui" || selfDispatch !== null || reloading || sweeping) return;
     if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
     // A typed inbox request reloads through its own path.
     if (pending(ctx).length) return;
@@ -583,7 +594,7 @@ export function registerPiReload(pi: ExtensionAPI): {
   // A turn start: the prompt was typed for code that is no longer on disk. Consume it (so the turn never starts
   // on stale code), reload, and hand it back from the new runtime as the turn that continues.
   pi.on("input", (event, ctx) => {
-    if (!own || !supported || ctx.mode !== "tui" || selfDispatch !== null) return;
+    if (!own || !supported || ctx.mode !== "tui" || selfDispatch !== null || reloading) return;
     // A person's prompt before it is expanded; never a queued steer/follow-up and never a replay.
     if (event.source !== "interactive" || event.streamingBehavior) return;
     if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
@@ -613,7 +624,7 @@ export function registerPiReload(pi: ExtensionAPI): {
   });
 
   /** Reload this Pi for its recorded typed inbox requests (the private /pi-reload mode). */
-  const applyPending = async (ctx: ExtensionContext) => {
+  const applyPending = async (ctx: ExtensionCommandContext) => {
     dispatched = "";
     if (!supported || ctx.mode !== "tui") return;
     try {
@@ -642,7 +653,7 @@ export function registerPiReload(pi: ExtensionAPI): {
       }
       if (!accepted.length) return;
       summarize([`Reloading ${own!.label} for ${accepted.map((request) => request.id).join(", ")}.`], [...(localChanges ? ["local changes present (informational; repository HEAD is not byte attestation)"] : []), "Typed inbox request consumed: no model turn for control dispatch. A success is acknowledged silently; only a failure starts a turn on the caller."]);
-      await ctx.reload();
+      await reload(ctx);
     } catch (error) {
       // Never silent: name what stopped the apply. The request stays recorded and the next idle boundary retries it, bounded by DEFER_BOUND_MS.
       const ids = pending(ctx).map((request) => request.id);
@@ -732,7 +743,7 @@ export function registerPiReload(pi: ExtensionAPI): {
       if (loaded === source.targetRevision) { await runSweep(ctx, null); return; }
       // The caller is behind HEAD: reload it first. The session entry is consumed once at the next session_start, where the sweep runs from the new code.
       pi.appendEntry<SweepRequest>(SWEEP, { id: newId("sweep-"), previous: loaded, expected: source.targetRevision });
-      await ctx.reload();
+      await reload(ctx);
       return;
     },
   });
@@ -748,8 +759,8 @@ export function registerPiReload(pi: ExtensionAPI): {
     if (!own || !supported || ctx.mode !== "tui") return false;
     // Typed controls start no model turn, and a steer belongs to the turn already running.
     if (env.control || !ctx.isIdle() || ctx.hasPendingMessages()) return false;
-    // A self-reload already in flight delivers this message from its own session_start scan.
-    if (selfDispatch !== null) return true;
+    // A reload already dispatched or in flight delivers this message from its own session_start scan.
+    if (selfDispatch !== null || reloading) return true;
     // A Pi that cannot reload — a background job of its shell, as the typed request path already says —
     // delivers on the loaded code: keeping the message there would leave no event to rescan it.
     const groups = ttyGroups();
