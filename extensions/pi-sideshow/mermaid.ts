@@ -73,11 +73,7 @@ export function imageSurface(item: RenderedMermaid, assetId: string): SurfacePay
 	return { kind: "image", assetId, alt: item.alt };
 }
 
-export function sourceSurface(item: RenderedMermaid): SurfacePayload {
-	return { kind: "code", code: item.source, language: "mermaid", title: "Mermaid source" };
-}
-
-/** Replace each rendered mermaid surface with its uploaded image followed by its source code surface. */
+/** Replace each rendered mermaid surface with its uploaded image; the source is not posted. */
 export async function expandMermaidSurfaces(surfaces: SurfacePayload[], rendered: Map<number, RenderedMermaid>, upload: MermaidUpload): Promise<SurfacePayload[]> {
 	const out: SurfacePayload[] = [];
 	for (const [index, surface] of surfaces.entries()) {
@@ -86,7 +82,7 @@ export async function expandMermaidSurfaces(surfaces: SurfacePayload[], rendered
 			out.push(surface);
 			continue;
 		}
-		out.push(imageSurface(item, await upload(item.png, `mermaid-${index}.png`)), sourceSurface(item));
+		out.push(imageSurface(item, await upload(item.png, `mermaid-${index}.png`)));
 	}
 	return out;
 }

@@ -50,7 +50,7 @@ import { forgetSession, reconstructSession, rememberSession, type SideshowState 
 import { syncPiTrace } from "./trace";
 import { lowerExplanation } from "./explanation";
 import { FEEDBACK_GUIDELINE, POST_URL_GUIDELINE } from "./guidance";
-import { expandMermaidSurfaces, hasMermaid, imageSurface, renderMermaidSurfaces, sourceSurface, type RenderedMermaid } from "./mermaid";
+import { expandMermaidSurfaces, hasMermaid, imageSurface, renderMermaidSurfaces } from "./mermaid";
 const MAX_ASSET_BYTES = 5 * 1024 * 1024;
 
 type TextResult = { content: Array<{ type: "text"; text: string }>; details: Record<string, unknown> };
@@ -148,7 +148,7 @@ function revisionHandoff(postId: string, sessionId: string | undefined): { suffi
 	};
 }
 
-const MERMAID_NOTE = (count: number) => `\nRendered ${count} mermaid surface(s) with Pele: each is posted as an image surface with its source in a code surface (language mermaid) right below it.`;
+const MERMAID_NOTE = (count: number) => `\nRendered ${count} mermaid surface(s) with Pele: each is posted as an image surface only; the Mermaid source is not shown.`;
 
 /**
  * The one session resolver: an existing session as-is (never renamed), or a new one created
@@ -218,25 +218,6 @@ async function requireKnownAssets(surfaces: Array<Record<string, unknown>>, wher
 	}
 }
 
-function partialMermaidError(postId: string, imageId: string, cause: unknown): Error {
-	return new Error(`PARTIAL STATE: Sideshow post ${postId} now has the Pele image surface ${imageId}, but its mermaid source code surface was NOT added (${redact(cause)}). Add it with sideshow_add_surface (kind code, language "mermaid", title "Mermaid source", after "${imageId}") or remove the image surface.`);
-}
-
-/** Two calls: the Pele image first, then its source code surface right after it. */
-async function postMermaidPair(postId: string, item: RenderedMermaid, signal: AbortSignal | undefined, first: () => Promise<Record<string, unknown>>, imageIdFrom: (post: Record<string, unknown>) => string | undefined): Promise<Record<string, unknown>> {
-	const afterImage = asRecord(await first());
-	const imageId = imageIdFrom(afterImage);
-	if (!imageId) throw new Error(`Sideshow post ${postId} received the Pele image surface but the response did not identify it, so the mermaid source code surface was NOT added. Inspect the post with sideshow_get_post.`);
-	try {
-		return asRecord(await requestJson(`/api/posts/${encodeURIComponent(postId)}/surfaces`, {
-			method: "POST",
-			body: JSON.stringify({ surface: sourceSurface(item), after: imageId }),
-		}, signal));
-	} catch (error) {
-		throw partialMermaidError(postId, imageId, error);
-	}
-}
-
 function registerCommands(pi: ExtensionAPI, state: SideshowState): void {
 	pi.registerCommand("sideshow", {
 		description: "Sideshow: /sideshow [status|start|reset]",
@@ -286,10 +267,10 @@ function registerTools(pi: ExtensionAPI, state: SideshowState): void {
 				const item = (await renderMermaidSurfaces([newSurface], "surface", signal)).get(0)!;
 				const ref = await readPostRef(params.postId, signal);
 				const assetId = await pngUploader(state, ref.sessionId, signal)(item.png, "mermaid-0.png");
-				post = await postMermaidPair(params.postId, item, signal, () => requestJson(`/api/posts/${encodeURIComponent(params.postId)}/surfaces`, {
+				post = asRecord(await requestJson(`/api/posts/${encodeURIComponent(params.postId)}/surfaces`, {
 					method: "POST",
 					body: JSON.stringify({ surface: imageSurface(item, assetId), before: params.before, after: params.after }),
-				}, signal), (added) => asArray(added.surfaces).map((s) => stringValue(s.id)).find((id) => id && !ref.surfaceIds.includes(id)));
+				}, signal));
 				note = MERMAID_NOTE(1);
 			} else {
 				post = asRecord(await requestJson(`/api/posts/${encodeURIComponent(params.postId)}/surfaces`, {
@@ -325,11 +306,11 @@ function registerTools(pi: ExtensionAPI, state: SideshowState): void {
 				const item = (await renderMermaidSurfaces([replacement], "surface", signal)).get(0)!;
 				const ref = await readPostRef(params.postId, signal);
 				const assetId = await pngUploader(state, ref.sessionId, signal)(item.png, "mermaid-0.png");
-				post = await postMermaidPair(params.postId, item, signal, () => requestJson(editPath, {
+				post = asRecord(await requestJson(editPath, {
 					method: "PATCH",
 					body: JSON.stringify({ surface: imageSurface(item, assetId) }),
-				}, signal), (edited) => typeof params.target === "number" ? stringValue(asArray(edited.surfaces)[params.target]?.id) : params.target);
-				note = `${MERMAID_NOTE(1)} The source surface was inserted after the edited surface; an older source surface from an earlier render is not removed.`;
+				}, signal));
+				note = MERMAID_NOTE(1);
 			} else {
 				post = asRecord(await requestJson(editPath, {
 					method: "PATCH",
