@@ -1,26 +1,50 @@
 ---
 name: agency
-description: "Who does what (Herdra, Ceph, manus, Worker, helper) and how to start each with dendra_start, manus_start or ceph_start."
+description: "Who does what (Herdra, Ceph, manus, Worker, helper): one Do/Don't section each, and how to start each with dendra_start, manus_start or ceph_start."
 metadata:
-  short-description: Who does what and how to start each
+  short-description: Who does what, one Do/Don't section each
 ---
 
 # Agency: who does what
 
 The framework is `~/Projects/herdra/FRAMEWORK.md` (layer 3); the rules are global AGENTS.md, *Roles* and *Work*.
 
-| Role | Does | Start |
-|---|---|---|
-| **Herdra** | Talks with Algorant; puts each ask on the right board and hands it to that board's Ceph; checks results; brings him results and decisions. No project work. | (the Pi named `herdra`) |
-| **Ceph** | One per project, a manager. Hands each task to the smallest primitive that fits, straight away; checks and merges the result. | `ceph_start {project, folder, kickoff, label?}`, the last step of the `projectify` skill |
-| **Manus** | A track: several related steps that need memory across them, or rounds with Algorant. | `manus_start {taskId \| brief, label?, worktree?}` (own worktree by default; `worktree:false` for research) |
-| **Worker** | One change in its own checkout. | `dendra_start {kind:"worker", taskId \| brief, label?}` |
-| **Helper** | One read-only question. | `dendra_start {kind:"scout" \| "researcher", task, label?}` |
+## Herdra
 
-- A brief is a Task id or plain words: Algorant's words plus what you want back. `label` is 2-5 plain words naming the work.
-- **Reviewer**: when a review is wanted, a helper on the opposite company's model: `dendra_start {kind:"reviewer", task}`, with the paths or diff to judge. Its verdict is advice; the owner still checks the real thing.
+- **Do:** talk with Algorant; put each ask on its board and hand it to that board's Ceph; check results; bring him results and decisions.
+- **Don't:** do project work; re-ask what he already answered.
+- *E.g. "tidy the blog alert cards" → one Tandem task on the blog board, handed to its Ceph.*
+
+## Ceph
+
+- **Do:** hand each task to the smallest primitive that fits, straight away; check the real outcome; merge.
+- **Do:** split a multi-part question into parallel helpers in one turn, then synthesize.
+- **Don't:** do the work yourself when a Worker fits; work through sources one by one.
+- *E.g. domain renewal: one helper per registrar group, one for transfer rules, one for DNS and mail, all at once; the Ceph writes the synthesis.*
+
+## Manus
+
+- **Do:** hold a track that needs memory across steps, or rounds with Algorant; start Workers and helpers; fan a multi-part question out to parallel helpers in one turn.
+- **Don't:** start another manus; work through sources one by one.
+- *E.g. rollout to two machines: one Worker per machine, in parallel, then verify both.*
+
+## Worker
+
+- **Do:** one change in its own checkout; commit; report ready with evidence.
+- **Don't:** merge, remove its checkout, or start other agents.
+- *E.g. "fix the paste marker" → one commit, one `worker_report`.*
+
+## Helper
+
+- **Do:** one read-only question, one report; siblings run in parallel in the same turn.
+- **Don't:** edit files, write to a board, or start agents.
+- *E.g. "which registrars allow an API transfer?" → researcher, cited, with the gaps it could not settle.*
+
+## Starting one
+
+- `ceph_start {project, folder, kickoff, label?}`; `manus_start {taskId | brief, label?, worktree?}` (own worktree by default, `worktree:false` for research); `dendra_start {kind:"worker"|"scout"|"researcher", taskId|brief, task, label?}`.
+- A brief is a Task id or plain words; `label` is 2-5 plain words.
+- **Reviewer:** an opposite-company helper, `dendra_start {kind:"reviewer", task}` with the diff or paths to judge; its verdict is advice, the owner still checks the real thing.
 - Models come from `agent/model-roles.json`; pass `model`/`thinking` only when Algorant asks or the work needs another.
-- Results arrive in the starter's inbox. Workers use `worker_ask`/`worker_report`; read them with `worker_handoff {agent}`, answer with `worker_answer` or `worker_feedback`.
-- **Finish or discard**: after checking the real outcome, `worker_finish {agent}` merges and closes (a Worker or a manus); `worker_discard {agent, note}` drops it. The owner then completes the Task with the tandem CLI (`tandem` skill).
-- Helpers and Workers start no further agents; a manus starts Workers and helpers, never another manus.
-- A step only Algorant can run (login, sudo, physical action) goes through the `scriptify` tool; a Worker asks its owner instead.
+- Results arrive in the starter's inbox: `worker_handoff {agent}`, then `worker_answer`/`worker_feedback`; `worker_finish {agent}` merges and closes, `worker_discard {agent, note}` drops it, and the owner completes the Task with the tandem CLI.
+- A step only Algorant can run goes through `scriptify`; a Worker asks its owner instead.
