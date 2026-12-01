@@ -158,7 +158,6 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       // Only delivered messages: consumed reload controls never enter note capture.
       pi.events.emit(NSTAR_INBOX, { env: delivered, ctx: scanCtx });
       const idle = scanCtx.isIdle();
-      if (idle) inboxGate.turnPending = true;
       pi.sendMessage({
         customType: MESSAGE_TYPE,
         content: `${header(delivered, routes)}\n${delivered.body}`,
@@ -166,6 +165,13 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
         details: delivered,
       }, idle ? { deliverAs: "followUp", triggerTurn: true } : { deliverAs: "steer" });
       recordDelivery(delivered, session);
+      if (idle) {
+        // Exactly one message starts a turn per scan (task-901). Delivering the whole backlog as
+        // turn-starting follow-ups made one Esc abort every queued message in turn, consuming
+        // instructions without action. The rest stay queued for the scan after this turn settles.
+        inboxGate.turnPending = true;
+        return;
+      }
     }
   }
 
