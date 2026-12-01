@@ -7,7 +7,7 @@ import { ModelSetUnavailableError, committedCellModels, resolveRoleEntry, type R
 import { resolveRoleForSwitch, type RoleResolution } from "./herdra-role.ts";
 import { workerContextRequested } from "./workers/context.ts";
 import { hcProfileRequested } from "./subagents/profile.ts";
-import { carriedExplicitFailure, explicitFlagPresent, explicitLaunch, EXPLICIT_MODEL_FLAG, recordExplicitStartup, verifyExplicitLaunch } from "./launch-model.ts";
+import { carriedExplicitFailure, explicitFlagPresent, explicitLaunch, EXPLICIT_MODEL_FLAG, recordExplicitPair, recordExplicitStartup, verifyExplicitLaunch } from "./launch-model.ts";
 import { registerProvider429Recovery } from "./provider-rate-limit.ts";
 
 /**
@@ -206,8 +206,19 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
       ctx.ui.notify(refusal, "error");
     }
   });
-  pi.on("model_select", () => {
+  const publishExplicitPair = async (ctx: ExtensionContext) => {
+    const current = explicitLaunch(pi, ctx);
+    if (!current || !ctx.model) return;
+    const pair = { model: modelId(ctx)!, thinking: pi.getThinkingLevel() };
+    recordExplicitPair(pi, pair, "switch");
+    if (process.env.HC_TERMINAL_ID) await hcJson(["label", process.env.HC_TERMINAL_ID, `pi.explicit=${pair.model}:${pair.thinking}`]);
+  };
+  pi.on("model_select", async (_event, ctx) => {
     refusal = undefined;
+    await publishExplicitPair(ctx);
+  });
+  pi.on("thinking_level_select", async (_event, ctx) => {
+    await publishExplicitPair(ctx);
   });
 
   /** The pre-turn role gate, before this run builds its provider request (task-745). */

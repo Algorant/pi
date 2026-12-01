@@ -109,21 +109,24 @@ export function registerExplicitModelFlag(pi: ExtensionAPI): void {
 }
 
 /**
- * The session's explicit pair: the launch flag, or else the pair this session recorded as held at
- * its explicit launch. A relaunch that resumes the session without the flag (the app restoring tabs
- * after a reboot types `pi --session <id>`) is still that explicit session and keeps the pair.
- * Undefined when the session was never launched with one. Throws on a malformed flag value.
+ * The session's latest explicit pair record, unless a later model/thinking change supersedes it.
+ * The launch flag seeds only a session with no pair or release record; a release ends explicitness
+ * until a later record. A flagless relaunch therefore keeps the pair recorded in the session.
  */
 export function explicitLaunch(_pi: ExtensionAPI, ctx: ExtensionContext): { model: string; thinking: ThinkingLevel } | undefined {
+  const recorded = recordedExplicitPair(ctx);
+  if (recorded !== undefined) return recorded;
+  if (hasExplicitRecord(ctx)) return undefined;
   const value = explicitFlagValue();
-  if (value === undefined) return recordedExplicitPair(ctx);
+  if (value === undefined) return undefined;
   if (value === "") throw new Error(`--${EXPLICIT_MODEL_FLAG} needs a provider/id:thinking value.`);
   return parsePair(value);
 }
 
-/** True when this session is explicit (flag or recorded launch pair), even with a malformed flag (which startup then refuses). */
+/** True when this session currently has an explicit pair, even with a malformed seed flag. */
 export function explicitLaunchActive(_pi: ExtensionAPI, ctx: ExtensionContext): boolean {
-  return explicitFlagValue() !== undefined || recordedExplicitPair(ctx) !== undefined;
+  try { return explicitLaunch(_pi, ctx) !== undefined; }
+  catch { return explicitFlagValue() !== undefined; }
 }
 
 /** True only when this process was started with the flag: that start verifies and records the pair. */
@@ -156,19 +159,41 @@ function parsePair(value: string): { model: string; thinking: ThinkingLevel } {
   return { model: validateModelIdentifier(value.slice(0, cut), `--${EXPLICIT_MODEL_FLAG} model`), thinking: level as ThinkingLevel };
 }
 
-/** The last explicit pair this session recorded at a launch startup, held or not. */
+/** Session entry recording explicit-pair provenance and launch verification. */
+const STARTUP_ENTRY = "pi-agency-explicit-startup";
+type ExplicitEntry = { type: string; customType?: string; data?: { pair?: string; source?: string; released?: boolean; ok?: boolean }; thinkingLevel?: string };
+
+/** The latest explicit-pair record, with later model/thinking changes reflected in the active pair. */
 function recordedExplicitPair(ctx: ExtensionContext): { model: string; thinking: ThinkingLevel } | undefined {
-  const entries = ctx.sessionManager.getEntries() as Array<{ type: string; customType?: string; data?: { pair?: string } }>;
-  const pair = entries.findLast((entry) => entry.type === "custom" && entry.customType === STARTUP_ENTRY && typeof entry.data?.pair === "string")?.data?.pair;
-  return pair ? parsePair(pair) : undefined;
+  const entries = ctx.sessionManager.getEntries() as ExplicitEntry[];
+  const at = entries.findLastIndex((entry) => entry.type === "custom" && entry.customType === STARTUP_ENTRY && (typeof entry.data?.pair === "string" || entry.data?.released === true));
+  if (at < 0 || entries[at]!.data?.released) return undefined;
+  let pair = parsePair(entries[at]!.data!.pair!);
+  for (const entry of entries.slice(at + 1)) {
+    if (entry.type === "model_change" && ctx.model) pair = { ...pair, model: `${ctx.model.provider}/${ctx.model.id}` };
+    if (entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string" && THINKING_LEVELS.has(entry.thinkingLevel as ThinkingLevel)) pair = { ...pair, thinking: entry.thinkingLevel as ThinkingLevel };
+  }
+  return pair;
 }
 
-/** Session entry recording whether an explicit pair held at its launch startup, so a reload or resume cannot silently lift a startup refusal. */
-const STARTUP_ENTRY = "pi-agency-explicit-startup";
+function hasExplicitRecord(ctx: ExtensionContext): boolean {
+  return (ctx.sessionManager.getEntries() as ExplicitEntry[]).some((entry) => entry.type === "custom" && entry.customType === STARTUP_ENTRY);
+}
+
+/** Records or releases explicitness using the existing session entry type. */
+export function recordExplicitPair(pi: ExtensionAPI, pair: { model: string; thinking: string }, source: "startup" | "switch", meta?: { request?: string; requester?: string }): void {
+  const value = `${validateModelIdentifier(pair.model, "explicit model")}:${pair.thinking}`;
+  const checked = parsePair(value);
+  pi.appendEntry(STARTUP_ENTRY, { pair: `${checked.model}:${checked.thinking}`, source, ...meta });
+}
+
+export function releaseExplicitPair(pi: ExtensionAPI, meta?: { request?: string; requester?: string }): void {
+  pi.appendEntry(STARTUP_ENTRY, { released: true, ...meta });
+}
 
 /** Records the launch-startup verification of the explicit pair in the session. */
 export function recordExplicitStartup(pi: ExtensionAPI, expected: { model: string; thinking: ThinkingLevel }, failure: string | undefined): void {
-  pi.appendEntry(STARTUP_ENTRY, { pair: `${expected.model}:${expected.thinking}`, ok: failure === undefined });
+  pi.appendEntry(STARTUP_ENTRY, { pair: `${expected.model}:${expected.thinking}`, source: "startup", ok: failure === undefined });
 }
 
 /**
