@@ -53,6 +53,10 @@ export class AcpClient {
 	#closed = false;
 	readonly exited: Promise<number>;
 
+	get pid(): number {
+		return this.#child.pid ?? 0;
+	}
+
 	private constructor(child: ChildProcessWithoutNullStreams, options: AcpStartOptions) {
 		this.#child = child;
 		this.#options = options;

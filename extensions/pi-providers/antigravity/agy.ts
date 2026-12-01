@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { AGENT_NAME, MCP_SERVER_NAME } from "./identity.ts";
 
@@ -82,10 +82,195 @@ export function resolveApiKey(credentials: OAuthCredentials): string {
 }
 
 /** Write agy's settings for Pi's sessions; agy's ACP boot reads `<gemini-dir>/antigravity-cli/settings.json`. */
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const STALE_GRACE_MS = 5 * 60 * 1000;
+
+function sessionDirectories(): { brain: string; conversations: string; annotations: string; logs: string } {
+	const root = join(agyHome(), "antigravity-cli");
+	return {
+		brain: join(root, "brain"),
+		conversations: join(root, "conversations"),
+		annotations: join(root, "annotations"),
+		logs: join(root, "log"),
+	};
+}
+
+/** agy's ACP process for this exact gemini home, keyed by any conversation DB it holds open. */
+async function liveAgySessions(): Promise<Set<string> | undefined> {
+	const directories = sessionDirectories();
+	const live = new Set<string>();
+	let pids: string[];
+	try {
+		pids = await readdir("/proc");
+	} catch {
+		return undefined;
+	}
+	for (const entry of pids) {
+		if (!/^\d+$/u.test(entry)) continue;
+		const processDirectory = join("/proc", entry);
+		let args: string[];
+		try {
+			args = (await readFile(join(processDirectory, "cmdline"), "utf8")).split("\0").filter(Boolean);
+		} catch {
+			continue;
+		}
+		const geminiDirIndex = args.indexOf("--gemini-dir");
+		if (args[1] !== "acp" || geminiDirIndex < 0 || resolve(args[geminiDirIndex + 1] ?? "") !== resolve(agyHome())) continue;
+		let descriptors: string[];
+		try {
+			descriptors = await readdir(join(processDirectory, "fd"));
+		} catch {
+			continue;
+		}
+		for (const descriptor of descriptors) {
+			let target: string;
+			try {
+				target = await readlink(join(processDirectory, "fd", descriptor));
+			} catch {
+				continue;
+			}
+			const prefix = `${resolve(directories.conversations)}/`;
+			if (!target.startsWith(prefix)) continue;
+			const file = target.slice(prefix.length);
+			const match = file.match(/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db(?:-(?:wal|shm))?$/iu);
+			if (match) live.add(match[1].toLowerCase());
+		}
+	}
+	return live;
+}
+
+async function annotationPaths(id: string): Promise<string[]> {
+	const directory = sessionDirectories().annotations;
+	try {
+		return (await readdir(directory))
+			.filter((name) => name === id || (name.startsWith(`${id}.`) && /^[0-9a-f-]{36}(?:\.[a-z0-9]+)?$/iu.test(name)))
+			.map((name) => join(directory, name));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
+async function sessionIds(): Promise<Set<string>> {
+	const directories = sessionDirectories();
+	const ids = new Set<string>();
+	for (const [directory, pattern] of [
+		[directories.brain, SESSION_ID],
+		[directories.conversations, /^[0-9a-f-]{36}\.db(?:-(?:wal|shm))?$/iu],
+	] as const) {
+		try {
+			for (const name of await readdir(directory)) {
+				if (!pattern.test(name)) continue;
+				const id = directory === directories.brain ? name : name.replace(/\.db(?:-(?:wal|shm))?$/iu, "");
+				if (SESSION_ID.test(id)) ids.add(id.toLowerCase());
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	}
+	try {
+		for (const name of await readdir(directories.annotations)) {
+			const id = name.slice(0, 36);
+			if (SESSION_ID.test(id) && (name === id || (name.startsWith(`${id}.`) && /^[0-9a-f-]{36}(?:\.[a-z0-9]+)?$/iu.test(name)))) ids.add(id.toLowerCase());
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	return ids;
+}
+
+async function newestSessionModification(id: string): Promise<number> {
+	const directories = sessionDirectories();
+	const brain = join(directories.brain, id);
+	const paths = [
+		join(directories.conversations, `${id}.db`),
+		join(directories.conversations, `${id}.db-wal`),
+		join(directories.conversations, `${id}.db-shm`),
+		...(await annotationPaths(id)),
+	];
+	let newest = 0;
+	const inspect = async (path: string, recurse: boolean): Promise<void> => {
+		try {
+			const info = await lstat(path);
+			newest = Math.max(newest, info.mtimeMs);
+			if (recurse && info.isDirectory()) {
+				for (const entry of await readdir(path)) await inspect(join(path, entry), true);
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	};
+	await inspect(brain, true);
+	for (const path of paths) await inspect(path, false);
+	return newest;
+}
+
+/** Remove only one validated ACP session's scratch files, and only its exact process log. */
+export async function removeSessionArtifacts(id: string, pid?: number): Promise<void> {
+	if (!SESSION_ID.test(id)) throw new Error(`Invalid Antigravity session id: ${id}`);
+	const directories = sessionDirectories();
+	const normalizedId = id.toLowerCase();
+	await Promise.all([
+		rm(join(directories.brain, normalizedId), { recursive: true, force: true }),
+		rm(join(directories.conversations, `${normalizedId}.db`), { force: true }),
+		rm(join(directories.conversations, `${normalizedId}.db-wal`), { force: true }),
+		rm(join(directories.conversations, `${normalizedId}.db-shm`), { force: true }),
+		...((await annotationPaths(normalizedId)).map((path) => rm(path, { force: true }))),
+	]);
+	if (pid && Number.isSafeInteger(pid) && pid > 0) {
+		let logs: string[] = [];
+		try {
+			logs = await readdir(directories.logs);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		const exactLog = new RegExp(`^acp-server-.+-${pid}\\.log$`, "u");
+		await Promise.all(logs.filter((name) => exactLog.test(name)).map((name) => rm(join(directories.logs, name), { force: true })));
+	}
+}
+
+/** Remove old UUID-scoped session files only when no matching live agy ACP holds its DB open. */
+async function sweepStaleSessions(): Promise<void> {
+	const directories = sessionDirectories();
+	const [ids, live] = await Promise.all([sessionIds(), liveAgySessions()]);
+	const stale = new Set<string>();
+	for (const id of ids) {
+		if (!live || live.has(id)) continue;
+		const newest = await newestSessionModification(id);
+		if (!newest || Date.now() - newest < STALE_GRACE_MS) continue;
+		await removeSessionArtifacts(id);
+		stale.add(id);
+	}
+	// An ACP log is stale only when its PID is gone and its contents identify a
+	// UUID-scoped session that this sweep has already classified as stale.
+	let logs: string[] = [];
+	try {
+		logs = await readdir(directories.logs);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	for (const name of logs) {
+		const match = name.match(/^acp-server-.+-(\d+)\.log$/u);
+		if (!match) continue;
+		const path = join(directories.logs, name);
+		if (Date.now() - (await stat(path)).mtimeMs < STALE_GRACE_MS || stale.size === 0) continue;
+		try {
+			process.kill(Number(match[1]), 0);
+			continue;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+		}
+		const contents = await readFile(path, "utf8");
+		if ([...stale].some((id) => contents.includes(id))) await rm(path, { force: true });
+	}
+}
+
+/** Write agy's settings and sweep stale session artifacts before an ACP process starts. */
 export async function ensureAgyHome(): Promise<void> {
 	const settingsDirectory = join(agyHome(), "antigravity-cli");
 	await mkdir(settingsDirectory, { recursive: true, mode: 0o700 });
 	await writeFile(join(settingsDirectory, "settings.json"), `${JSON.stringify(AGY_SETTINGS, null, 2)}\n`, { mode: 0o600 });
+	await sweepStaleSessions();
 }
 
 export type BridgeServer = { url: string; token: string; tokenHeader: string; tools: readonly string[] };

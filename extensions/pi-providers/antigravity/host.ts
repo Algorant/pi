@@ -1,7 +1,7 @@
 import type { Message, Tool, Usage } from "@earendil-works/pi-ai";
 import { AcpClient, type AcpPermissionRequest, type AcpUpdate } from "./acp.ts";
 import { BRIDGE_TOKEN_HEADER, ToolBridge, type McpContent, type McpToolOutput } from "./bridge.ts";
-import { ensureAgyHome, removeSessionAgent, writeSessionAgent } from "./agy.ts";
+import { ensureAgyHome, removeSessionAgent, removeSessionArtifacts, writeSessionAgent } from "./agy.ts";
 import { MCP_TOOL_PREFIX, THINKING_LEVELS, type AgyEffort } from "./identity.ts";
 
 const TURN_START_TIMEOUT_MS = 90_000;
@@ -324,6 +324,10 @@ export class AntigravityHost {
 		if (!this.#sessionId) {
 			const session = await client.newSession(input.cwd, this.#toolsDescription(input.tools));
 			this.#sessionId = session.sessionId as string;
+			const sessionId = this.#sessionId;
+			void client.exited.then(() => {
+				if (this.#client === client && this.#sessionId === sessionId) this.reset();
+			});
 			this.#configOptions = Array.isArray(session.configOptions) ? session.configOptions.filter(isRecord) : [];
 			this.#sentCount = 0;
 		}
@@ -475,7 +479,13 @@ export class AntigravityHost {
 	}
 
 	reset(): void {
-		this.#client?.close();
+		const client = this.#client;
+		const sessionId = this.#sessionId;
+		const pid = client?.pid;
+		client?.close();
+		if (sessionId && client) {
+			void client.exited.then(() => removeSessionArtifacts(sessionId, pid)).catch(() => undefined);
+		}
 		this.#client = undefined;
 		this.#bridge?.close();
 		this.#bridge = undefined;
