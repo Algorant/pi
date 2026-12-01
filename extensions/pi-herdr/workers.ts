@@ -363,6 +363,12 @@ async function launchInvocation(record: HcWorkerRecord, prompt: string, registry
 async function manusAcceptance(record: HcWorkerRecord, outcome: HcWorkerOutcome): Promise<Pick<WorkerReport, "summary" | "evidence" | "files">> {
   const route = `${record.integration.source.branch} → ${record.integration.target.branch}`;
   const tip = outcome.sourceTip ?? outcome.targetTip ?? "";
+  // On a shared checkout the commits since launch are everyone's, so none are attributed to this manus.
+  if (!hasWorktree(record)) return {
+    summary: `Manus ${workerName(record)} finished by its starter on the shared checkout ${record.integration.target.checkoutPath}; no merge, and no commit range is attributed to it.`,
+    evidence: [{ criterion: "Worktree lifecycle", observation: "worktree:false: shared checkout retained; only its captured terminal was closed." }],
+    files: [],
+  };
   const files = (await command("git", ["diff", "--name-only", `${workerBase(record)}..${tip}`], record.integration.target.checkoutPath))
     .split("\n").map((line) => line.trim()).filter(Boolean);
   return {
@@ -435,7 +441,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
   const cards = new Map(Object.entries(NATIVE_TOOL_CARDS).map(([name, kind]) => [name, createWorkerToolRenderer(kind) as ToolRenderers]));
   pi.registerToolRenderer((toolName, next) => next() ?? cards.get(toolName));
   let workerMode = false;
-  registerProvider429Recovery(pi, async () => workerMode && !explicitLaunchActive(pi) ? { role: "worker" } : undefined);
+  registerProvider429Recovery(pi, async (ctx) => workerMode && !explicitLaunchActive(pi, ctx) ? { role: "worker" } : undefined);
   let contextFailure: string | undefined;
   let questionAsked = false;
   /** Captured at the first agent_start after settlement and used until the next settlement:
@@ -1215,7 +1221,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       }
       try {
         await write({ version: 2, disposition: "integrated", deliveryId: record.deliveryId, taskId: record.taskId, ownerSessionId: record.ownerSessionId,
-          owner: record.owner, childAgent: record.childAgent, label: record.label, from: record.from, inboxThreadId: record.from ?? record.noticeId, mergeRange: `${before}..${tips.targetTip}`, revert: `git -C ${JSON.stringify(target)} revert --no-edit ${before}..${tips.targetTip}`, integration, mergedAt: Date.now(), ...tips, ...(result.trim() ? { worktrunkResult: result.trim().slice(0, 4_000) } : {}) });
+          owner: record.owner, childAgent: record.childAgent, label: record.label, from: record.from, inboxThreadId: record.from ?? record.noticeId, ...(hasWorktree(record) ? { mergeRange: `${before}..${tips.targetTip}`, revert: `git -C ${JSON.stringify(target)} revert --no-edit ${before}..${tips.targetTip}` } : {}), integration, mergedAt: Date.now(), ...tips, ...(result.trim() ? { worktrunkResult: result.trim().slice(0, 4_000) } : {}) });
       } catch (error) {
         throw new Error(`Worktrunk merged ${integration.source.branch} into ${integration.target.branch}, but finish could not save its receipt. Do not retry the merge. ${diagnosticText(error)}`);
       }

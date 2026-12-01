@@ -1,0 +1,363 @@
+import type { Message, Tool, Usage } from "@earendil-works/pi-ai";
+import { AcpClient, type AcpPermissionRequest, type AcpUpdate } from "./acp.ts";
+import { BRIDGE_TOKEN_HEADER, ToolBridge, type McpContent, type McpToolOutput } from "./bridge.ts";
+import { ensureAgyHome, removeSessionAgent, writeSessionAgent } from "./agy.ts";
+import { MCP_TOOL_PREFIX, THINKING_LEVELS, type AgyEffort } from "./identity.ts";
+
+const TURN_START_TIMEOUT_MS = 90_000;
+const CANCEL_TIMEOUT_MS = 5_000;
+
+export type TurnUsage = Usage;
+
+export type TurnResult =
+	| { kind: "toolUse"; usage: TurnUsage }
+	| { kind: "stop"; usage: TurnUsage; stopReason: "stop" | "length" }
+	| { kind: "aborted"; usage: TurnUsage }
+	| { kind: "error"; usage: TurnUsage; errorMessage: string };
+
+export type TurnEmitter = {
+	text(delta: string): void;
+	thinking(delta: string): void;
+	toolCall(call: { id: string; name: string; arguments: Record<string, unknown> }): void;
+};
+
+export type TurnInput = {
+	messages: readonly Message[];
+	systemPrompt: string;
+	tools: readonly Tool[];
+	agyModel: string;
+	effort: AgyEffort | undefined;
+	cwd: string;
+	signal?: AbortSignal;
+	emit: TurnEmitter;
+};
+
+type ParkedCall = {
+	name: string;
+	args: Record<string, unknown>;
+	toolCallId?: string;
+	resolve(output: McpToolOutput): void;
+};
+
+function emptyUsage(): TurnUsage {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function messageText(message: Message): string {
+	const content = (message as { content?: unknown }).content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : ""))
+		.join("");
+}
+
+function messageImages(message: Message): Array<{ type: "image"; mimeType: string; data: string }> {
+	const content = (message as { content?: unknown }).content;
+	if (!Array.isArray(content)) return [];
+	return content.flatMap((part) => {
+		if (isRecord(part) && part.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string") {
+			return [{ type: "image" as const, mimeType: part.mimeType, data: part.data }];
+		}
+		return [];
+	});
+}
+
+type PromptBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
+
+/** Blocks for messages Pi has not sent to agy yet, with role labels for replay. */
+function promptBlocks(messages: readonly Message[]): PromptBlock[] {
+	const blocks: PromptBlock[] = [];
+	messages.forEach((message, index) => {
+		const text = messageText(message);
+		const images = messageImages(message);
+		if (!text && images.length === 0) return;
+		let label = "";
+		if (message.role === "assistant") label = "Assistant: ";
+		else if (message.role === "toolResult") label = `Tool result (${(message as { toolName?: string }).toolName ?? "tool"}): `;
+		else if (message.role === "system") label = "System note: ";
+		else if (index > 0) label = "User: ";
+		if (text) blocks.push({ type: "text", text: label + text });
+		for (const image of images) blocks.push(image);
+	});
+	return blocks;
+}
+
+function toolResultOutput(message: Message): McpToolOutput {
+	const isError = (message as { isError?: boolean }).isError === true;
+	const content: McpContent[] = [];
+	const text = messageText(message);
+	if (text) content.push({ type: "text", text });
+	for (const image of messageImages(message)) content.push({ type: "image", mimeType: image.mimeType, data: image.data });
+	if (!content.length) content.push({ type: "text", text: isError ? "Tool failed with no output" : "Tool finished with no output" });
+	return { content, ...(isError ? { isError: true } : {}) };
+}
+
+function usageFrom(result: unknown): TurnUsage {
+	const usage = emptyUsage();
+	if (!isRecord(result) || !isRecord(result.usage)) return usage;
+	const number = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+	usage.input = number(result.usage.inputTokens);
+	usage.output = number(result.usage.outputTokens);
+	usage.cacheRead = number(result.usage.cachedReadTokens);
+	usage.cacheWrite = number(result.usage.cachedWriteTokens);
+	usage.reasoning = number(result.usage.thoughtTokens);
+	usage.totalTokens = number(result.usage.totalTokens) || usage.input + usage.output;
+	return usage;
+}
+
+/**
+ * One Antigravity conversation per Pi conversation. agy runs the model and Pi runs every
+ * tool: a bridge call parks the agy turn until Pi's next stream call supplies the result.
+ */
+export class AntigravityHost {
+	#client: AcpClient | undefined;
+	#bridge: ToolBridge | undefined;
+	#agent: string | undefined;
+	#sessionId: string | undefined;
+	#transcriptKey: number | undefined;
+	#sentCount = 0;
+	#configured: { model?: string; effort?: string } = {};
+	#parked: ParkedCall | undefined;
+	#parkedNotice: { toolCallId: string; name: string; args: Record<string, unknown> } | undefined;
+	#emit: TurnEmitter | undefined;
+	#configOptions: Record<string, unknown>[] = [];
+
+	/** True while a Pi tool result is owed to agy for an unfinished turn. */
+	get hasParkedCall(): boolean {
+		return this.#parked !== undefined;
+	}
+
+	async #ensureClient(cwd: string, tools: readonly Tool[]): Promise<AcpClient> {
+		if (this.#client) return this.#client;
+		await ensureAgyHome();
+		const bridge = new ToolBridge(
+			tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.parameters })),
+			(name, args) => this.#parkToolCall(name, args),
+		);
+		await bridge.listen();
+		this.#bridge = bridge;
+		try {
+			this.#agent = await writeSessionAgent({ url: bridge.url, token: bridge.token, tokenHeader: BRIDGE_TOKEN_HEADER, tools: bridge.toolNames });
+			this.#client = await AcpClient.start({
+				cwd,
+				agent: this.#agent,
+				mcp: { url: bridge.url, token: bridge.token, tokenHeader: BRIDGE_TOKEN_HEADER },
+				onUpdate: (update) => this.#onUpdate(update),
+				onPermission: (request) => this.#onPermission(request),
+			});
+			return this.#client;
+		} catch (error) {
+			this.reset();
+			throw error;
+		}
+	}
+
+	#parkToolCall(name: string, args: Record<string, unknown>): Promise<McpToolOutput> {
+		if (this.#parked) {
+			return Promise.resolve({ content: [{ type: "text", text: "Pi is already running a tool for this turn" }], isError: true });
+		}
+		return new Promise<McpToolOutput>((resolve) => {
+			this.#parked = { name, args, resolve };
+			this.#finishParkedTurn();
+		});
+	}
+
+	/** End the Pi stream as a tool use once both the bridge call and agy's notice are in. */
+	#finishParkedTurn(): void {
+		const parked = this.#parked;
+		const notice = this.#parkedNotice;
+		const emit = this.#emit;
+		if (!parked || !notice || !emit) return;
+		if (notice.name !== parked.name) return;
+		parked.toolCallId = notice.toolCallId;
+		this.#parkedNotice = undefined;
+		this.#emit = undefined;
+		emit.toolCall({ id: notice.toolCallId, name: notice.name, arguments: parked.args });
+		this.#settle?.("toolUse");
+	}
+
+	#settle: ((kind: "toolUse" | "stop" | "length" | "abort" | "error", error?: string, usage?: TurnUsage) => void) | undefined;
+
+	#onUpdate(update: AcpUpdate): void {
+		if (update.sessionId !== this.#sessionId) return;
+		const body = update.update;
+		switch (body.sessionUpdate) {
+			case "agent_message_chunk": {
+				const content = body.content;
+				if (isRecord(content) && content.type === "text" && typeof content.text === "string") this.#emit?.text(content.text);
+				return;
+			}
+			case "agent_thought_chunk": {
+				const content = body.content;
+				if (isRecord(content) && content.type === "text" && typeof content.text === "string") this.#emit?.thinking(content.text);
+				return;
+			}
+			case "tool_call": {
+				const name = typeof body.name === "string" ? body.name : "";
+				if (!name.startsWith(MCP_TOOL_PREFIX)) return;
+				const toolCallId = typeof body.toolCallId === "string" ? body.toolCallId : "";
+				if (!toolCallId) return;
+				const args = isRecord(body.args) ? body.args : {};
+				this.#parkedNotice = { toolCallId, name: name.slice(MCP_TOOL_PREFIX.length), args };
+				this.#finishParkedTurn();
+				return;
+			}
+			default:
+				return;
+		}
+	}
+
+	async #onPermission(request: AcpPermissionRequest): Promise<{ optionId: string } | "cancelled"> {
+		const options = request.options ?? [];
+		const allow = options.find((option) => option.kind === "allow_once")
+			?? options.find((option) => option.kind === "allow_always")
+			?? options.find((option) => option.optionId === "allow");
+		if (!allow?.optionId) return "cancelled";
+		return { optionId: allow.optionId };
+	}
+
+	async #configure(client: AcpClient, sessionId: string, model: string, effort: AgyEffort | undefined): Promise<void> {
+		if (this.#configured.model !== model) {
+			const result = await client.request("session/set_config_option", { sessionId, configId: "model", value: model }, TURN_START_TIMEOUT_MS);
+			if (isRecord(result) && Array.isArray(result.configOptions)) this.#configOptions = result.configOptions.filter(isRecord);
+			this.#configured.model = model;
+			this.#configured.effort = undefined;
+		}
+		const advertised = this.#configOptions.find((option) => option.id === "thought_level");
+		const values = isRecord(advertised) && Array.isArray(advertised.options)
+			? advertised.options.flatMap((option) => (isRecord(option) && typeof option.value === "string" ? [option.value] : []))
+			: [];
+		if (effort && (values.length === 0 || values.includes(effort)) && this.#configured.effort !== effort) {
+			await client.request("session/set_config_option", { sessionId, configId: "thought_level", value: effort }, TURN_START_TIMEOUT_MS);
+			this.#configured.effort = effort;
+		}
+	}
+
+	/** Run one Pi stream call against this conversation. */
+	async turn(input: TurnInput): Promise<TurnResult> {
+		const first = input.messages[0];
+		const transcriptKey = first ? (first as { timestamp?: number }).timestamp ?? 0 : 0;
+		if (this.#transcriptKey !== undefined && this.#transcriptKey !== transcriptKey) this.reset();
+		this.#transcriptKey = transcriptKey;
+		this.#emit = input.emit;
+
+		const client = await this.#ensureClient(input.cwd, input.tools);
+		if (!this.#sessionId) {
+			const session = await client.newSession(input.cwd, this.#toolsDescription(input.tools));
+			this.#sessionId = session.sessionId as string;
+			this.#configOptions = Array.isArray(session.configOptions) ? session.configOptions.filter(isRecord) : [];
+			this.#sentCount = 0;
+		}
+		await this.#configure(client, this.#sessionId, input.agyModel, input.effort);
+
+		const sessionId = this.#sessionId;
+		const settled = new Promise<TurnResult>((resolve) => {
+			let done = false;
+			this.#settle = (kind, error, measured) => {
+				if (done) return;
+				done = true;
+				this.#settle = undefined;
+				this.#emit = undefined;
+				input.signal?.removeEventListener("abort", onAbort);
+				const usage = measured ?? emptyUsage();
+				if (kind === "toolUse") resolve({ kind: "toolUse", usage });
+				else if (kind === "stop") resolve({ kind: "stop", usage, stopReason: "stop" });
+				else if (kind === "length") resolve({ kind: "stop", usage, stopReason: "length" });
+				else if (kind === "abort") resolve({ kind: "aborted", usage });
+				else resolve({ kind: "error", usage, errorMessage: error ?? "Antigravity failed" });
+			};
+			// Esc cancels agy's turn and ends this conversation; the next turn starts a
+			// fresh agy session that replays the transcript.
+			const onAbort = () => {
+				client.notify("session/cancel", { sessionId });
+				this.#settle?.("abort");
+				setTimeout(() => this.reset(), CANCEL_TIMEOUT_MS).unref?.();
+			};
+			if (input.signal?.aborted) onAbort();
+			else input.signal?.addEventListener("abort", onAbort, { once: true });
+		});
+
+		const parked = this.#parked;
+		if (parked) {
+			const last = input.messages[input.messages.length - 1];
+			const result = last?.role === "toolResult" ? last : undefined;
+			this.#parked = undefined;
+			if (!result) {
+				parked.resolve({ content: [{ type: "text", text: "Pi did not return a tool result; the turn was stopped" }], isError: true });
+				this.#settle?.("error", "Pi did not return the tool result Antigravity is waiting for");
+				return this.#waitForSettle(settled, input.signal);
+			}
+			this.#sentCount = input.messages.length;
+			parked.resolve(toolResultOutput(result));
+			return this.#waitForSettle(settled, input.signal);
+		}
+
+		const pending = input.messages.slice(this.#sentCount);
+		const blocks = promptBlocks(pending);
+		if (blocks.length === 0) {
+			this.#settle?.("error", "Antigravity has nothing new to send");
+			return this.#waitForSettle(settled, input.signal);
+		}
+		this.#sentCount = input.messages.length;
+		void client
+			.request("session/prompt", { sessionId, prompt: blocks })
+			.then((result) => ({ result }), (error: Error) => ({ error }))
+			.then((outcome) => {
+				// The prompt answers once, at the end of the whole agy turn: its usage
+				// belongs to the Pi message that finishes the turn.
+				const measured = usageFrom(outcome.result);
+				if (outcome.error) {
+					this.#settle?.("error", outcome.error.message, measured);
+				} else if (isRecord(outcome.result)) {
+					const reason = typeof outcome.result.stopReason === "string" ? outcome.result.stopReason : "end_turn";
+					if (!this.#parked) {
+						if (reason === "max_tokens") this.#settle?.("length", undefined, measured);
+						else if (reason === "cancelled") this.#settle?.("abort", undefined, measured);
+						else if (reason === "refusal" || reason === "error") this.#settle?.("error", "Antigravity stopped without an answer", measured);
+						else this.#settle?.("stop", undefined, measured);
+					}
+				}
+			});
+		return this.#waitForSettle(settled, input.signal);
+	}
+
+	async #waitForSettle(settled: Promise<TurnResult>, signal?: AbortSignal): Promise<TurnResult> {
+		const result = await settled;
+		if (signal?.aborted && result.kind !== "aborted") return { kind: "aborted", usage: result.usage };
+		return result;
+	}
+
+	#toolsDescription(tools: readonly Tool[]): string {
+		if (!tools.length) return "No tools are available for this turn.";
+		return `Available tools, all executed by Pi: ${tools.map((tool) => tool.name).join(", ")}.`;
+	}
+
+	reset(): void {
+		this.#client?.close();
+		this.#client = undefined;
+		this.#bridge?.close();
+		this.#bridge = undefined;
+		if (this.#agent) void removeSessionAgent(this.#agent).catch(() => undefined);
+		this.#agent = undefined;
+		this.#sessionId = undefined;
+		this.#sentCount = 0;
+		this.#configured = {};
+		this.#configOptions = [];
+		this.#parked?.resolve({ content: [{ type: "text", text: "Pi restarted this Antigravity conversation" }], isError: true });
+		this.#parked = undefined;
+		this.#parkedNotice = undefined;
+	}
+
+}
+
+/** Effort value for a Pi thinking level. */
+export function effortFor(level: string | undefined): AgyEffort | undefined {
+	if (!level) return undefined;
+	if (level === "minimal") return "low";
+	return (THINKING_LEVELS as readonly string[]).includes(level) ? (level as AgyEffort) : undefined;
+}

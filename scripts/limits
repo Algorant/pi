@@ -27,7 +27,7 @@
  * Exit 1 when any configured provider is in error.
  */
 import { ModelRegistry, ModelRuntime, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { LABELS, LIMITS_LOGIN_HINT, LIMITS_PROVIDERS, LimitsController, buildFetchers, hasCodexLimitsLogin, isCodexLoginCancelled, loginCodexLimits, providerConfigured, readCachedLimits, reserveLimitsAttempt, type LimitsProvider } from "../extensions/pi-providers/quota/index.ts";
+import { LABELS, LIMITS_LOGIN_HINT, LIMITS_PROVIDERS, LimitsController, buildFetchers, hasCodexLimitsLogin, isCodexLoginCancelled, loginCodexLimits, providerConfigured, readCachedLimits, readPublishedLimits, reserveLimitsAttempt, type LimitsProvider } from "../extensions/pi-providers/quota/index.ts";
 
 const USAGE = "Usage: limits --json [--max-age <seconds>] | limits login";
 
@@ -126,7 +126,7 @@ const iso = (at: number | undefined) => (at === undefined ? null : new Date(at).
 const ageOf = (at: number | undefined) => (at === undefined ? null : Math.max(0, Math.round((now - at) / 1000)));
 
 type LimitsProviderReading = {
-  provider: LimitsProvider;
+  provider: string;
   status: "cached" | "ready" | "error";
   windows: Array<{ label: string; usedPercent: number; resetAt: string | null }>;
   planType?: string;
@@ -160,6 +160,24 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
     ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : {}),
   };
 });
+
+for (const observation of readPublishedLimits(now)) {
+  providers.push({
+    provider: observation.namespace,
+    label: observation.label,
+    status: "cached",
+    fresh: false,
+    fetchedAt: iso(observation.fetchedAt),
+    ageSeconds: ageOf(observation.fetchedAt),
+    windows: observation.data.windows.map((window) => ({
+      label: window.label,
+      usedPercent: window.usedPercent,
+      resetAt: window.resetAt ?? null,
+    })),
+    ...(observation.data.money?.length ? { money: observation.data.money } : {}),
+    ...(observation.data.balance ? { balance: observation.data.balance } : {}),
+  });
+}
 
 const loginNeeded = providers.find((provider) => provider.error === LIMITS_LOGIN_HINT);
 if (loginNeeded) console.error(LIMITS_LOGIN_HINT);

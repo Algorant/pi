@@ -306,7 +306,7 @@ export const PROVIDER_COMPANY: Readonly<Record<string, string>> = Object.freeze(
   xai: "xai",
 });
 const AGGREGATOR_PROVIDERS: ReadonlySet<string> = new Set(["github-copilot", "opencode-go"]);
-const MODEL_FAMILY_COMPANY: Readonly<Record<string, string>> = Object.freeze({ claude: "anthropic", gpt: "openai", grok: "xai", deepseek: "deepseek" });
+const MODEL_FAMILY_COMPANY: Readonly<Record<string, string>> = Object.freeze({ claude: "anthropic", gpt: "openai", grok: "xai", deepseek: "deepseek", gemini: "google" });
 /** Companies whose models never go through opencode-go (AGENTS.md; Algorant 2026-11-13). */
 const MAJOR_COMPANIES: ReadonlySet<string> = new Set(["anthropic", "openai", "xai"]);
 

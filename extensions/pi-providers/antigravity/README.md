@@ -1,0 +1,69 @@
+# Antigravity (`google-antigravity`)
+
+Pi registers the provider `google-antigravity` ("Google Antigravity") with API id `antigravity-acp` and the placeholder base URL `antigravity://agy-acp`, which nothing fetches: a custom stream function owns the whole transport (`index.ts`, `identity.ts`). The model picker lists the Gemini families Neon, Hydrogen and Carbon plus the Orchestrator variants, and every Pi stream call runs one turn through the official `agy acp` server (`index.ts`, `acp.ts`).
+
+## Sign-in belongs to agy
+
+Pi holds no Google credential. agy performs the Google sign-in in its own store, and Pi never reads that store, reads no keyring and calls no Google endpoint. The only value Pi stores for this provider in `agent/auth.json` is `agy-owns-auth` (`AGY_OWNS_AUTH` in `agy.ts`), a non-secret local marker that is never sent anywhere; `stream.ts` rejects any other value and tells the user to run `/login google-antigravity`.
+
+`/login google-antigravity` only confirms that agy itself is signed in: `login()` runs `agy models` (60s bound) and succeeds when it exits 0 and prints a `gemini-` model (`agy.ts`). It adds no second account and grants nothing. `refreshToken()` re-confirms the same marker rather than renewing a token, and the marker's expiry (8.6e15) is effectively never.
+
+## Tools: one loopback bridge, Pi executes everything
+
+agy's own file, shell and web tools are off, and every tool call is Pi's:
+
+- `ToolBridge` (`bridge.ts`) is a loopback MCP server (streamable HTTP with JSON answers) on `127.0.0.1:<ephemeral>/mcp`. Every request must carry the random `x-pi-bridge-token`; it serves `server/discover`, `initialize`, `ping`, `tools/list` and `tools/call`, and a `tools/call` stays open until Pi has run the tool.
+- Each agy process gets its own agent definition, `<agy home>/config/agents/pi-tools-<pid>-<id>/agent.md` (`writeSessionAgent` in `agy.ts`): `tools: []` switches agy's built-in tools off, and its `mcpServers` entry names the bridge with every Pi tool marked `eager`, which is what makes agy offer them as direct tool declarations. `session/new` connects the same server by URL and token header (`acp.ts`). The definition is removed when the host resets.
+- agy names the bridged tools `mcp_pi_<tool>` (`MCP_TOOL_PREFIX` in `identity.ts`); `host.ts` ignores any other `tool_call` update and strips the prefix. agy still offers its MCP resource helpers (`list_resources`, `read_resource`) and its planning tool `manage_task`; none of them touches files or runs commands.
+- agy asks permission for each bridged call with a string or numeric JSON-RPC id; `acp.ts` answers both, choosing `allow_once` (`#onPermission` in `host.ts`).
+
+## AI Credits stay off
+
+agy runs Pi's sessions with its own home, `--gemini-dir ~/.pi/agent/antigravity/gemini` (`agyHome` in `agy.ts`, `acp.ts`). Before every agy start `ensureAgyHome()` writes `antigravity-cli/settings.json` there with `{"useG1Credits": false}` (`AGY_SETTINGS`). agy's ACP boot reads exactly that file: its log says `Failed to load CLI settings, using defaults: …settings.json: no such file` when it is missing and reports a JSON error when it is malformed. `useG1Credits` is the field agy's own settings use (`json:"useG1Credits"`). The sign-in is unaffected: agy still reads its keyring.
+
+## Models and thinking levels
+
+`discoverModels()` reads `agy models`, one `id<TAB>name` per line (`models.ts`). Only the Gemini families in `GEMINI_FAMILIES` (`identity.ts`) are kept; each per-effort id such as `gemini-4-neon-high` is collapsed into its family model and becomes a Pi thinking level through `thinkingLevelMap` (`models.ts`, `effortFor` in `host.ts`). agy's effort values are `low`, `medium`, `high` and `xhigh` (`THINKING_LEVELS`), Pi's `minimal` maps to `low`, and anything else is no effort. The level is applied with `session/set_config_option` `thought_level` only when agy advertises that value for the selected model (`host.ts`, `#configure`). Families without advertised efforts get no reasoning and a null thinking map, and Orchestrator entries (`gemini-pro-orchestrator*`) are separate models, not effort variants.
+
+The Claude/GPT pool is left out of the picker entirely: only `GEMINI_FAMILIES` and the Orchestrator ids are recognised (`identity.ts`, `models.ts`). Every model reports a 1,048,576-token context window, 65,536 max output tokens, text and image input, and zero cost; real usage is taken from agy's own `session/prompt` result (`host.ts`, `usageFrom`). Pi's startup waits for `agy models` (about a second; skipped with `--offline`). If it fails, the provider registers no models (or keeps the last list from the same Pi process) and shows one warning naming agy's error; there is no bundled list (`models.ts`, `index.ts`).
+
+## Quota
+
+Quota is agy's own status line, the same one its CLI shows; Pi never reads a Google credential or calls Google for it (`quota/index.ts`).
+
+- `quota/refresh.ts` starts one idle interactive `agy` under `script` (a controlling PTY) and `timeout` (6s, 1s kill grace) in a temporary directory with a generated `settings.json` whose `statusLine.command` runs `quota/statusline.mjs --refresh`.
+- `statusline.mjs` reads that command's stdin, publishes through the generic quota service as namespace `google-antigravity` and label `Google Antigravity`, and asks for the shared model footer with the prefix `gemini-`. It prints only window summaries; parser errors and the private payload are never printed, logged or cached.
+- `quota/parse.ts` accepts only `product: "antigravity"`, a known non-authenticating, non-error `agent_state`, and the documented `gemini-5h` (`5h`) and `gemini-weekly` (`Week`) buckets with a `remaining_fraction` in `0..1`. `usedPercent` is `100 - fraction*100` rounded to two decimals; reset time comes from `reset_time` or `reset_in_seconds`; disabled or expired buckets are skipped and a sample with no usable window is rejected. The undocumented `remaining_amount` is not converted.
+- The on-demand reader is registered with `registerPublishedLimitsRefresher` so `/limits` can ask for it, and `publishQuotaAfterTurn` refreshes in the background after a completed turn at most once a minute (`quota/index.ts`, `stream.ts`). A failed refresh keeps the previous observation.
+
+## One ACP session per Pi conversation
+
+`stream.ts` keeps one `AntigravityHost` per Pi session id (default `"default"`), and each host holds one `agy acp` process, one bridge and one ACP session. `host.ts` resets that host when the first transcript message's timestamp changes, which is what a new conversation, fork or branch looks like. `session_shutdown` closes every host and kills its agy process (`closeAntigravityHosts` in `stream.ts`).
+
+### A tool call parks the agy turn
+
+`session/prompt` is sent with only the messages Pi has not sent yet (`#sentCount`), so agy holds the conversation while Pi holds the session state.
+
+1. agy calls a bridged tool; `bridge.ts` forwards `tools/call` to `#parkToolCall`, which parks the call and remembers the name and arguments.
+2. agy's `mcp_pi_<name>` `tool_call` update arrives; `#finishParkedTurn` matches it, records agy's `toolCallId`, pushes Pi's `toolcall_*` events with the parked arguments and settles the Pi stream as `toolUse` (`host.ts`, `stream.ts`).
+3. Pi runs the tool and makes its next stream call whose last message is that `toolResult`; `host.ts` resolves the parked MCP call with its text and images and waits for the same ACP turn to continue.
+
+Only one call can be parked: a second concurrent call is answered with the error text "Pi is already running a tool for this turn", and a stream call without a trailing `toolResult` answers the waiting agy turn with an error and fails the Pi turn. A `session/prompt` result without a parked call settles as `stop`, `length` (`max_tokens`) or an error, and pending text and images are forwarded as ACP prompt blocks in transcript order with role labels (`host.ts`, `promptBlocks`).
+
+## Cancellation
+
+Esc (the stream's abort signal) sends `session/cancel` for the ACP session, settles the Pi turn as `aborted` at once, and resets the host after 5s (`CANCEL_TIMEOUT_MS` in `host.ts`): the agy process, bridge and ACP session are closed and any parked call is answered with an error. The next turn starts a fresh agy session and replays the Pi transcript into it. A `cancelled` `stopReason` from agy settles the turn the same way.
+
+agy's permission requests and other server-to-client requests can carry string JSON-RPC ids; `acp.ts` answers both string and numeric ids, otherwise agy waits for a permission answer forever and the tool call never reaches the bridge.
+
+## Known limits
+
+- agy holds the conversation while its session lives: Pi sends only new messages. After a reset (Esc, a new conversation, a Pi restart) the first turn replays Pi's transcript as labelled text, so agy loses its own thinking and tool-step detail from earlier turns.
+- The model list is read at startup and on `/model refresh`; new agy families do not appear until then.
+- There is no Google-credential path at all. Pi cannot sign in, refresh or prove the Google account; if agy is signed out, `/login google-antigravity` fails with the instruction to run `agy` first (`agy.ts`).
+- The picker exposes only the Gemini pool and the Orchestrator variants; the Claude/GPT pool is deliberately absent.
+- `PI_AGY_PATH` overrides the `agy` binary (`agy.ts`).
+
+## Prior art
+
+The tool-turn handoff (end the Pi message as `toolUse` when agy's MCP call arrives, resolve the parked call from the next stream's `toolResult`) follows the design of [teededung/pi-agy-provider](https://github.com/teededung/pi-agy-provider) (MIT) and oh-my-pi's `antigravity-cli` provider; the agent definition that switches agy's own tools off follows oh-my-pi's. No code was copied; this provider was written for Pi's own provider shape.

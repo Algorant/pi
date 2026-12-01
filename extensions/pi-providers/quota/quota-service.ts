@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MissingCodexLoginError, isCodexLoginNeeded, resolveCodexUsageToken } from "./codex-auth.ts";
 
 export type RateWindow = {
@@ -53,6 +53,19 @@ const CACHE_PATHS: Record<string, string> = {
 	baseten: join(homedir(), ".pi", "cache", "limits-baseten-usage.json"),
 };
 export const CACHE_TTL_MS = 60_000;
+const PUBLISHED_NAMESPACE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const PUBLISHED_RESERVED = new Set(Object.keys(CACHE_PATHS));
+
+export const PUBLISHED_LIMITS_EVENT = "pi-providers:published-limits";
+
+export type PublishedLimits = {
+	namespace: string;
+	label: string;
+	data: ProviderLimits;
+	fetchedAt: number;
+	/** Optional footer scope: exact provider namespace plus this model ID prefix. */
+	modelIdPrefix?: string;
+};
 const FAILURE_BACKOFF_MS = 5 * 60_000;
 const RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
 const API_TIMEOUT_MS = 10_000;
@@ -77,8 +90,9 @@ export function isTruthyEnvFlag(value: string | undefined): boolean {
 	return !!value && ["1", "true", "yes"].includes(value.toLowerCase());
 }
 
-function formatReset(date: Date): string {
-	const diffMs = date.getTime() - Date.now();
+function formatReset(date: Date, now = Date.now(), showSeconds = false): string {
+	const diffMs = date.getTime() - now;
+	if (showSeconds && diffMs < 60_000) return `${Math.max(0, Math.floor(diffMs / 1000))}s`;
 	if (diffMs < 0) return "now";
 	const diffMins = Math.floor(diffMs / 60_000);
 	if (diffMins < 60) return `${diffMins}m`;
@@ -88,6 +102,11 @@ function formatReset(date: Date): string {
 	const days = Math.floor(hours / 24);
 	const remHours = hours % 24;
 	return remHours > 0 ? `${days}d${remHours}h` : `${days}d`;
+}
+
+/** Outside observations can carry absolute prose; use the timestamp at paint time. */
+export function windowResetText(window: RateWindow, now: number, showSeconds = false): string | undefined {
+	return window.resetAt ? formatReset(new Date(window.resetAt), now, showSeconds) : window.resetDescription;
 }
 
 function getWindowLabel(windowSeconds?: number, fallbackWindowSeconds?: number): string {
@@ -259,12 +278,133 @@ export function readCachedLimits(provider: string): (LimitState & Pick<ProviderL
 }
 
 /** Replace a cache file in one rename so a concurrent reader never sees a partial write. */
-function writeCacheFile(provider: string, content: object): void {
-	const path = CACHE_PATHS[provider];
+function writeCachePath(path: string, content: object): void {
 	mkdirSync(join(homedir(), ".pi", "cache"), { recursive: true });
 	const temporary = `${path}.${process.pid}.tmp`;
 	writeFileSync(temporary, JSON.stringify(content, null, 2) + "\n");
 	renameSync(temporary, path);
+}
+
+function writeCacheFile(provider: string, content: object): void {
+	const path = CACHE_PATHS[provider];
+	if (!path) throw new Error(`unknown limits cache provider: ${provider}`);
+	writeCachePath(path, content);
+}
+
+function publishedCachePath(namespace: string): string {
+	if (!PUBLISHED_NAMESPACE.test(namespace) || PUBLISHED_RESERVED.has(namespace)) {
+		throw new Error("invalid published limits namespace");
+	}
+	return join(homedir(), ".pi", "cache", `limits-published-${namespace}.json`);
+}
+
+type PublishedRefresher = (observation: PublishedLimits, signal: AbortSignal) => Promise<void>;
+const COLLECT_REFRESHERS = "pi-providers:collect-limits-refreshers";
+const pendingRefreshes = new Map<string, Promise<void>>();
+
+/** Install a source's on-demand reader for the lifetime of this Pi session. */
+export function registerPublishedLimitsRefresher(events: ExtensionAPI["events"], namespace: string, refresh: PublishedRefresher): void {
+	publishedCachePath(namespace); // same namespace contract as publication
+	// Separately loaded Pi extensions do not share module instances. The event bus
+	// collects this runtime's registered sources, and Pi owns listener disposal.
+	events.on(COLLECT_REFRESHERS, registry => {
+		if (registry instanceof Map) registry.set(namespace, refresh);
+	});
+}
+
+/** Missing (not opted in) and fresh observations do no work. Concurrent opens share one attempt. */
+export async function refreshStalePublishedLimits(events: ExtensionAPI["events"]): Promise<void> {
+	const publishedRefreshers = new Map<string, PublishedRefresher>();
+	try { events.emit(COLLECT_REFRESHERS, publishedRefreshers); }
+	catch { return; } // A disposed runtime must not break the cached view.
+	await Promise.allSettled(readPublishedLimits().filter(entry => entry.stale).map(observation => {
+		const { namespace } = observation;
+		const refresh = publishedRefreshers.get(namespace);
+		if (!refresh) return;
+		const pending = pendingRefreshes.get(namespace);
+		if (pending) return pending;
+		const controller = new AbortController();
+		let timer: NodeJS.Timeout;
+		const deadline = new Promise<void>(resolve => {
+			timer = setTimeout(() => { controller.abort(); resolve(); }, 5_000);
+		});
+		const attempt = Promise.resolve().then(() => refresh(observation, controller.signal))
+			.finally(() => { clearTimeout(timer); pendingRefreshes.delete(namespace); });
+		const bounded = Promise.race([attempt, deadline]);
+		pendingRefreshes.set(namespace, bounded);
+		return bounded;
+	}));
+}
+
+function validTerminalText(value: unknown): value is string {
+	return typeof value === "string" && value.length > 0 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value);
+}
+
+function validatePublished(data: ProviderLimits, label: string, fetchedAt: number, now = Date.now()): void {
+	if (!validTerminalText(label) || label.length > 120 || !Number.isFinite(fetchedAt) || fetchedAt <= 0
+		|| !Number.isFinite(new Date(fetchedAt).getTime()) || fetchedAt > now || !Array.isArray(data?.windows)) {
+		throw new Error("invalid published limits observation");
+	}
+	if ((data.money !== undefined && (!Array.isArray(data.money) || data.money.some((line) => !validTerminalText(line.label) || line.label.length > 120 || !validTerminalText(line.text) || line.text.length > 120)))
+		|| (data.balance !== undefined && (!Number.isFinite(data.balance.usedPercent) || data.balance.usedPercent < 0 || data.balance.usedPercent > 100 || !validTerminalText(data.balance.detail) || data.balance.detail.length > 120))) {
+		throw new Error("invalid published limits detail");
+	}
+	for (const window of data.windows) {
+		if (!window || typeof window !== "object" || !validTerminalText(window.label) || window.label.length > 120 || !Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100
+			|| (window.resetDescription !== undefined && (!validTerminalText(window.resetDescription) || window.resetDescription.length > 120))
+			|| (window.resetAt !== undefined && (!validTerminalText(window.resetAt) || !Number.isFinite(Date.parse(window.resetAt))))) {
+			throw new Error("invalid published limits window");
+		}
+	}
+}
+
+/** Publish an outside observation to the shared limits cache without refreshing its as-of time. */
+export function publishLimits(namespace: string, label: string, data: ProviderLimits, fetchedAt: number, modelIdPrefix?: string): void {
+	const path = publishedCachePath(namespace);
+	validatePublished(data, label, fetchedAt);
+	if (modelIdPrefix !== undefined && !validModelIdPrefix(modelIdPrefix)) throw new Error("invalid published meter model prefix");
+	writeCachePath(path, { namespace, label, windows: data.windows, money: data.money, balance: data.balance, fetchedAt, modelIdPrefix });
+}
+
+function validModelIdPrefix(value: unknown): value is string {
+	return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value);
+}
+
+/** Remove one publisher's shared observation. */
+export function clearPublishedLimits(namespace: string): void {
+	rmSync(publishedCachePath(namespace), { force: true });
+}
+
+/** Read validated outside observations, preserving each publisher's original as-of time. */
+export function readPublishedLimits(now = Date.now()): Array<PublishedLimits & { stale: boolean }> {
+	const cacheDir = join(homedir(), ".pi", "cache");
+	if (!existsSync(cacheDir)) return [];
+	const observations: Array<PublishedLimits & { stale: boolean }> = [];
+	let names: string[];
+	try {
+		names = readdirSync(cacheDir);
+	} catch {
+		return [];
+	}
+	for (const name of names) {
+		const match = /^limits-published-([a-z0-9][a-z0-9_-]{0,63})\.json$/.exec(name);
+		if (!match) continue;
+		try {
+			const path = join(cacheDir, name);
+			if (!lstatSync(path).isFile()) continue;
+			const parsed = JSON.parse(readFileSync(path, "utf8"));
+			const namespace = match[1]!;
+			if (parsed.namespace !== namespace || PUBLISHED_RESERVED.has(namespace) || !validTerminalText(parsed.label)
+				|| !Number.isFinite(parsed.fetchedAt) || parsed.fetchedAt <= 0 || parsed.fetchedAt > now || !Array.isArray(parsed.windows)) continue;
+			const data: ProviderLimits = { windows: parsed.windows, money: Array.isArray(parsed.money) ? parsed.money : undefined, balance: parsed.balance };
+			validatePublished(data, parsed.label, parsed.fetchedAt, now);
+			observations.push({ namespace, label: parsed.label, data, fetchedAt: parsed.fetchedAt, stale: now - parsed.fetchedAt > CACHE_TTL_MS,
+				...(validModelIdPrefix(parsed.modelIdPrefix) ? { modelIdPrefix: parsed.modelIdPrefix } : {}) });
+		} catch {
+			// Invalid or partially written observations are unavailable, never meters.
+		}
+	}
+	return observations.sort((a, b) => a.namespace.localeCompare(b.namespace));
 }
 
 export function writeCachedLimits(provider: string, data: ProviderLimits): void {
@@ -460,18 +600,6 @@ export function mapAnthropicUsage(data: AnthropicUsageResponse): RateWindow[] {
 	return windows;
 }
 
-function formatDuration(totalSeconds: number): string {
-	if (totalSeconds < 60) return `${Math.floor(totalSeconds)}s`;
-	const mins = Math.floor(totalSeconds / 60);
-	if (mins < 60) return `${mins}m`;
-	const hours = Math.floor(mins / 60);
-	const remMin = mins % 60;
-	if (hours < 24) return remMin ? `${hours}h ${remMin}m` : `${hours}h`;
-	const days = Math.floor(hours / 24);
-	const remHours = hours % 24;
-	return remHours ? `${days}d ${remHours}h` : `${days}d`;
-}
-
 function nonNegative(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -517,11 +645,10 @@ export function mapOpenCodeGoUsage(data: any, now = Date.now()): ProviderLimits 
 		const percent = nonNegative(item?.percent);
 		if (percent === undefined) continue;
 		const resetAt = typeof item.resetsAt === "string" ? Date.parse(item.resetsAt) : NaN;
-		const remainingSec = Number.isFinite(resetAt) ? Math.max(0, Math.floor((resetAt - now) / 1000)) : undefined;
 		windows.push({
 			label,
 			usedPercent: Math.min(100, percent),
-			resetDescription: remainingSec !== undefined ? formatDuration(remainingSec) : undefined,
+			resetDescription: Number.isFinite(resetAt) ? formatReset(new Date(resetAt), now, true) : undefined,
 			resetAt: Number.isFinite(resetAt) ? new Date(resetAt).toISOString() : undefined,
 		});
 	}

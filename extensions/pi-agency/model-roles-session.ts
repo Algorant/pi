@@ -7,7 +7,7 @@ import { ModelSetUnavailableError, committedCellModels, resolveRoleEntry, type R
 import { resolveRoleForSwitch, type RoleResolution } from "./herdra-role.ts";
 import { workerContextRequested } from "./workers/context.ts";
 import { hcProfileRequested } from "./subagents/profile.ts";
-import { carriedExplicitFailure, explicitLaunch, EXPLICIT_MODEL_FLAG, recordExplicitStartup, verifyExplicitLaunch } from "./launch-model.ts";
+import { carriedExplicitFailure, explicitFlagPresent, explicitLaunch, EXPLICIT_MODEL_FLAG, recordExplicitStartup, verifyExplicitLaunch } from "./launch-model.ts";
 import { registerProvider429Recovery } from "./provider-rate-limit.ts";
 
 /**
@@ -138,10 +138,11 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
     // startup replacement, pre-turn quota move or 429 switch can change it. A start that did not
     // retain it refuses every run instead of continuing on another model.
     try {
-      const exact = explicitLaunch(pi);
+      const exact = explicitLaunch(pi, ctx);
       if (exact) {
-        // The launch startup verifies; reload, resume and fork carry a recorded startup refusal forward.
-        const launching = event.reason === "startup" || event.reason === "new";
+        // The flagged launch startup verifies; reload, resume, fork and a flagless relaunch of the
+        // session carry its recorded pair and any recorded startup refusal forward.
+        const launching = explicitFlagPresent(pi) && (event.reason === "startup" || event.reason === "new");
         const failure = launching ? verifyExplicitLaunch(pi, ctx, exact) : carriedExplicitFailure(ctx, exact);
         if (launching) recordExplicitStartup(pi, exact, failure);
         if (failure) {

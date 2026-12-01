@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
-import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetchers, providerConfigured, type BalanceInfo, type LimitsProvider, type MoneyLine, type ProviderLimits, type ProviderView, type RateWindow } from "../pi-providers/quota/index.ts";
+import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, PUBLISHED_LIMITS_EVENT, LimitsController, buildFetchers, providerConfigured, refreshStalePublishedLimits, windowResetText, type LimitsProvider, type ProviderView } from "../pi-providers/quota/index.ts";
 
 export { LimitsController } from "../pi-providers/quota/index.ts";
 
@@ -50,7 +50,8 @@ function meterRow(label: string, usedPercent: number, detail: string | undefined
   const suffix = detail ? theme.fg("dim", ` · ${detail}`) : "";
   const bar = theme.fg(tone(percent), meter(percent));
   const padded = theme.fg("text", label.padEnd(labelWidth));
-  return truncateToWidth(`  ${padded}  ${bar} ${String(Math.round(percent)).padStart(3)}%${suffix}`, width);
+  const value = Math.round(percent);
+  return truncateToWidth(`  ${padded}  ${bar} ${String(value).padStart(3)}%${suffix}`, width);
 }
 
 function moneyRow(label: string, text: string, labelWidth: number, theme: Theme, width: number): string {
@@ -59,7 +60,7 @@ function moneyRow(label: string, text: string, labelWidth: number, theme: Theme,
 }
 
 export function renderProviderSection(view: ProviderView, width: number, theme: Theme, now: number, labelWidth = labelColumnWidth([view])): string[] {
-  const lines = [theme.bold(theme.fg("accent", LABELS[view.provider]))];
+  const lines = [theme.bold(theme.fg("accent", view.label ?? LABELS[view.provider as LimitsProvider] ?? view.provider))];
   const hasData = view.windows.length > 0 || (view.money?.length ?? 0) > 0 || view.balance !== undefined;
   if (view.status === "loading" && !hasData) {
     lines.push(theme.fg("dim", "  loading…"));
@@ -71,8 +72,10 @@ export function renderProviderSection(view: ProviderView, width: number, theme: 
   }
 
   for (const window of view.windows) {
-    const detail = window.resetDescription ? `resets ${window.resetDescription}` : undefined;
-    lines.push(meterRow(window.label, window.usedPercent, detail, labelWidth, theme, width));
+    const reset = view.status === "cached" || view.provider === "opencode-go"
+      ? windowResetText(window, now, view.provider === "opencode-go")
+      : window.resetDescription;
+    lines.push(meterRow(window.label, window.usedPercent, reset ? `resets ${reset}` : undefined, labelWidth, theme, width));
   }
   if (view.balance) {
     lines.push(meterRow("Balance", view.balance.usedPercent, view.balance.detail, labelWidth, theme, width));
@@ -88,7 +91,10 @@ export function renderProviderSection(view: ProviderView, width: number, theme: 
   } else if (view.fetchedAt !== undefined) {
     const stale = view.status === "error" || now - view.fetchedAt > CACHE_TTL_MS;
     const age = formatAge(view.fetchedAt, now);
-    lines.push(theme.fg(stale ? "warning" : "dim", `  ${stale ? `stale · ${age}` : `updated ${age}`}`));
+    const stamp = view.status === "cached"
+      ? `observed ${now - view.fetchedAt < 60_000 ? "just now" : age}`
+      : stale ? `stale · ${age}` : `updated ${age}`;
+    lines.push(theme.fg(stale ? "warning" : "dim", `  ${stamp}`));
   }
   return lines;
 }
@@ -121,12 +127,20 @@ export function renderLimitsView(views: ProviderView[], width: number, theme: Th
 class LimitsOverlay implements Component {
   private readonly controller: LimitsController;
 
-  constructor(private readonly tui: TUI, private readonly theme: Theme, private readonly done: () => void, ctx: ExtensionCommandContext) {
+  constructor(private readonly tui: TUI, private readonly theme: Theme, private readonly done: () => void, ctx: ExtensionCommandContext, private readonly events: ExtensionAPI["events"]) {
     this.controller = new LimitsController(() => this.tui.requestRender(), {
       hasCredentials: (provider) => providerConfigured(provider, ctx),
       fetchers: buildFetchers(ctx),
     });
+    this.refresh();
+  }
+
+  private refresh(): void {
     void this.controller.refresh();
+    void refreshStalePublishedLimits(this.events).then(() => {
+      this.controller.rereadPublished();
+      this.events.emit(PUBLISHED_LIMITS_EVENT, undefined); // The publishing subprocess cannot notify the footer itself.
+    });
   }
 
   handleInput(data: string): void {
@@ -135,7 +149,7 @@ class LimitsOverlay implements Component {
       this.done();
       return;
     }
-    if (data === "r") void this.controller.refresh();
+    if (data === "r") this.refresh();
   }
 
   render(width: number): string[] {
@@ -154,7 +168,7 @@ export function registerLimits(pi: ExtensionAPI): void {
         return;
       }
       await ctx.ui.custom<void>(
-        (tui: TUI, theme: Theme, _keybindings: unknown, done: () => void) => new LimitsOverlay(tui, theme, done, ctx),
+        (tui: TUI, theme: Theme, _keybindings: unknown, done: () => void) => new LimitsOverlay(tui, theme, done, ctx, pi.events),
         OVERLAY_OPTIONS,
       );
     },

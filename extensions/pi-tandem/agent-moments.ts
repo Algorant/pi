@@ -46,7 +46,12 @@ export async function moveTask(m: AgentMoment): Promise<string | undefined> {
 	catch (error) { return `task not moved: ${line(error instanceof Error ? error.message : String(error))}`; }
 	if (!command) return undefined;
 	try {
-		if ((m.moment === "finished" || m.moment === "discarded") && (await tandemJson(["show", m.taskId, "--json"], m.board)).location === "logs") return undefined;
+		if (m.moment === "finished" || m.moment === "discarded") {
+			const task = (await tandemJson(["show", m.taskId, "--json"], m.board)) as { location?: string; state?: string };
+			if (task.location === "logs") return undefined;
+			// A task in Review waits on Algorant's answer: an agent's finish or discard never answers it for him.
+			if (task.state === "validation") return `${m.taskId} stays in Review: it waits on Algorant, so the ${m.moment === "finished" ? "finish" : "discard"} did not move it.`;
+		}
 		await tandemJson([...command.args, "--json"], m.board);
 		return `${m.taskId} → ${command.shows}.`;
 	} catch (error) {

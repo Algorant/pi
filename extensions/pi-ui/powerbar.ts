@@ -6,7 +6,7 @@ import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/o
 import {
 	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, filterPowerbarWindows, getUsageFailureRetryAt,
 	getUsageProvider, isCodexLoginNeeded, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
-	readCachedLimits, writeCachedLimits, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH,
+	readCachedLimits, readPublishedLimits, writeCachedLimits, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, PUBLISHED_LIMITS_EVENT, windowResetText,
 	type LimitState, type ProviderLimits, type RateWindow, type UsageProvider,
 } from "../pi-providers/quota/index.ts";
 
@@ -41,8 +41,10 @@ function createUsageAccumulator() {
 			}
 			for (let index = cursor; index < entries.length; index += 1) {
 				const entry = entries[index];
-				if (entry?.type !== "message" || entry.message.role !== "assistant") continue;
-				const usage = entry.message.usage;
+				if (entry?.type !== "message") continue;
+				const message = entry.message;
+				if (message.role !== "assistant" && message.role !== "toolResult") continue;
+				const usage = message.usage;
 				if (!usage) continue;
 				totals.input += usage.input ?? 0;
 				totals.output += usage.output ?? 0;
@@ -124,8 +126,7 @@ const FOOTER_TIERS: readonly FooterTier[] = [
 ];
 const MAX_POWERBAR_WINDOWS = 2;
 
-function formatLimits(provider: UsageProvider | undefined, ctx: ExtensionContext, theme: Theme, state: LimitState, tier: FooterTier, separator: string): string | undefined {
-	if (!provider) return undefined;
+function formatLimits(ctx: ExtensionContext, theme: Theme, state: LimitState, tier: FooterTier, separator: string, published: boolean): string | undefined {
 	if (state.status === "loading" && state.windows.length === 0) return theme.fg("dim", "limits …");
 	if (state.status === "error" && state.windows.length === 0) return theme.fg("warning", state.error === LIMITS_LOGIN_HINT ? LIMITS_LOGIN_HINT : "limits ?");
 	const windows = prioritizeWindowsForModel(filterPowerbarWindows(state.windows), ctx.model?.id).slice(0, MAX_POWERBAR_WINDOWS);
@@ -133,7 +134,8 @@ function formatLimits(provider: UsageProvider | undefined, ctx: ExtensionContext
 
 	return windows.map((window) => {
 		const pct = Math.round(window.usedPercent);
-		const reset = tier.resets && window.resetDescription ? theme.fg("dim", window.resetDescription) : "";
+		const resetText = published ? windowResetText(window, Date.now()) : window.resetDescription;
+		const reset = tier.resets && resetText ? theme.fg("dim", resetText) : "";
 		return [
 			theme.fg("dim", shortLimitLabel(window.label)),
 			renderMiniBar(pct, theme, tier.barWidth),
@@ -141,6 +143,14 @@ function formatLimits(provider: UsageProvider | undefined, ctx: ExtensionContext
 			reset,
 		].filter(Boolean).join(" ");
 	}).join(separator);
+}
+
+function publishedForModel(model: ExtensionContext["model"], observations: ReturnType<typeof readPublishedLimits>, now: number): LimitState | undefined {
+	if (!model) return undefined;
+	const observation = observations.find(({ namespace, modelIdPrefix }) => namespace === model.provider && modelIdPrefix !== undefined && model.id.startsWith(modelIdPrefix));
+	if (!observation || now - observation.fetchedAt > CACHE_TTL_MS) return undefined;
+	const windows = observation.data.windows.filter(({ resetAt }) => resetAt === undefined || Date.parse(resetAt) > now);
+	return { status: "ready", windows, fetchedAt: observation.fetchedAt };
 }
 
 function codexWeekLimits(snapshot: LimitState | undefined): LimitState {
@@ -156,12 +166,12 @@ function buildLine(
 	ctx: ExtensionContext,
 	theme: Theme,
 	width: number,
-	provider: UsageProvider | undefined,
 	limits: LimitState,
 	codexWeekSnapshot: LimitState | undefined,
 	fast: OpenAIFastState,
 	totals: UsageTotals,
 	contextStats: { tokens?: number; percent?: number } | undefined,
+	publishedLimits: ReturnType<typeof readPublishedLimits>,
 ): string {
 	if (width <= 1) return " ".slice(0, width);
 	// Herdr repaints a VS16 emoji at the right edge as a monochrome text glyph
@@ -178,6 +188,8 @@ function buildLine(
 	const cwdBudget = width >= 110 ? 34 : width >= 90 ? 24 : 16;
 	const contentWidth = Math.max(0, width - rightGutter);
 	const codexWeek = model?.provider === "openai-codex" ? codexWeekLimits(codexWeekSnapshot) : undefined;
+	const published = publishedForModel(model, publishedLimits, Date.now());
+	const activeLimits = codexWeek ?? published ?? limits;
 
 	const compose = (tier: FooterTier) => {
 		const cwdText = tier.cwd === "full" ? formatCwd(ctx.cwd) : basename(ctx.cwd) || ctx.cwd;
@@ -190,9 +202,7 @@ function buildLine(
 		if (tier.cost && totals.cost > 0) tokenParts.push(`$${totals.cost.toFixed(2)}`);
 		const tokens = tokenParts.length > 0 ? theme.fg("dim", tokenParts.join(" ")) : "";
 		const left = [identity, tokens, formatContextBar(contextStats, theme, tier)].filter(Boolean).join(separator);
-		const limitsText = codexWeek
-			? formatLimits("openai", ctx, theme, codexWeek, tier, separator) ?? ""
-			: formatLimits(provider, ctx, theme, limits, tier, separator) ?? "";
+		const limitsText = formatLimits(ctx, theme, activeLimits, tier, separator, Boolean(published));
 		const right = limitsText ? `${limitsText}${separator}${modelText}` : modelText;
 		return { left, right };
 	};
@@ -224,6 +234,7 @@ export function registerPowerbar(pi: ExtensionAPI) {
 	// ctx.getContextUsage() walks the conversation, so it is measured once per event:
 	// calling it from the footer made every keystroke pay for a 33k-entry session.
 	let contextStats: { tokens?: number; percent?: number } | undefined;
+	let publishedLimits: ReturnType<typeof readPublishedLimits> = [];
 	// Cleared on session_shutdown, so a render from a replaced instance paints nothing.
 	let live = true;
 
@@ -257,6 +268,7 @@ export function registerPowerbar(pi: ExtensionAPI) {
 		// ctx.getContextUsage() walks the conversation, so it is measured here and
 		// reused by every paint until the next event.
 		contextStats = getContextStats(ctx);
+		publishedLimits = readPublishedLimits();
 		ctx.ui.setFooter((_tui, theme) => ({
 			// A footer installed before a reload outlives it, and the ctx captured at
 			// install time throws once the session is replaced: this render must never
@@ -268,7 +280,7 @@ export function registerPowerbar(pi: ExtensionAPI) {
 				try {
 					const provider = getUsageProvider(current);
 					const totals = usage.consume(current);
-					return [buildLine(pi, current, theme, width, provider, getLimitState(provider), codexWeekSnapshot, fast, totals, contextStats)];
+					return [buildLine(pi, current, theme, width, getLimitState(provider), codexWeekSnapshot, fast, totals, contextStats, publishedLimits)];
 				} catch {
 					return [""];
 				}
@@ -326,6 +338,8 @@ export function registerPowerbar(pi: ExtensionAPI) {
 			});
 		refreshInFlight.set(provider, refreshPromise);
 	}
+
+	pi.events.on(PUBLISHED_LIMITS_EVENT, () => refresh());
 
 	pi.events.on(OPENAI_FAST_STATE_EVENT, (value: unknown) => {
 		if (!value || typeof value !== "object") return;

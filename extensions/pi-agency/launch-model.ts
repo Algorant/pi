@@ -108,21 +108,59 @@ export function registerExplicitModelFlag(pi: ExtensionAPI): void {
   pi.registerFlag(EXPLICIT_MODEL_FLAG, { type: "string", description: "Native launch: the exact preflighted provider/id:thinking this session must keep (no role replacement, quota move or 429 switch)." });
 }
 
-/** The session's explicit pair; undefined when it was not launched with one. Throws on a malformed value. */
-export function explicitLaunch(pi: ExtensionAPI): { model: string; thinking: ThinkingLevel } | undefined {
-  const value = pi.getFlag(EXPLICIT_MODEL_FLAG);
-  if (value === undefined || value === false || value === "") return undefined;
-  if (typeof value !== "string") throw new Error(`--${EXPLICIT_MODEL_FLAG} needs a provider/id:thinking value.`);
+/**
+ * The session's explicit pair: the launch flag, or else the pair this session recorded as held at
+ * its explicit launch. A relaunch that resumes the session without the flag (the app restoring tabs
+ * after a reboot types `pi --session <id>`) is still that explicit session and keeps the pair.
+ * Undefined when the session was never launched with one. Throws on a malformed flag value.
+ */
+export function explicitLaunch(_pi: ExtensionAPI, ctx: ExtensionContext): { model: string; thinking: ThinkingLevel } | undefined {
+  const value = explicitFlagValue();
+  if (value === undefined) return recordedExplicitPair(ctx);
+  if (value === "") throw new Error(`--${EXPLICIT_MODEL_FLAG} needs a provider/id:thinking value.`);
+  return parsePair(value);
+}
+
+/** True when this session is explicit (flag or recorded launch pair), even with a malformed flag (which startup then refuses). */
+export function explicitLaunchActive(_pi: ExtensionAPI, ctx: ExtensionContext): boolean {
+  return explicitFlagValue() !== undefined || recordedExplicitPair(ctx) !== undefined;
+}
+
+/** True only when this process was started with the flag: that start verifies and records the pair. */
+export function explicitFlagPresent(_pi: ExtensionAPI): boolean {
+  return explicitFlagValue() !== undefined;
+}
+
+/**
+ * The flag as this process was started with it. Read from argv, not pi.getFlag: Pi answers getFlag
+ * only to the extension that registered the flag (pi-agency), and a second registration is a load
+ * conflict, so pi-herdr's readers (helper profile, reload receiver, 429 recovery) always saw nothing.
+ * Undefined when absent; "" when present without a value.
+ */
+function explicitFlagValue(): string | undefined {
+  const name = `--${EXPLICIT_MODEL_FLAG}`;
+  const argv = process.argv;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!;
+    if (arg === "--") return undefined;
+    if (arg === name) { const next = argv[index + 1]; return next === undefined || next.startsWith("--") ? "" : next; }
+    if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1);
+  }
+  return undefined;
+}
+
+function parsePair(value: string): { model: string; thinking: ThinkingLevel } {
   const cut = value.lastIndexOf(":");
   const level = value.slice(cut + 1);
   if (cut < 0 || !THINKING_LEVELS.has(level as ThinkingLevel)) throw new Error(`--${EXPLICIT_MODEL_FLAG} ${value} is not provider/id:thinking.`);
   return { model: validateModelIdentifier(value.slice(0, cut), `--${EXPLICIT_MODEL_FLAG} model`), thinking: level as ThinkingLevel };
 }
 
-/** True when this session was launched with an explicit pair, even a malformed one (which startup then refuses). */
-export function explicitLaunchActive(pi: ExtensionAPI): boolean {
-  const value = pi.getFlag(EXPLICIT_MODEL_FLAG);
-  return typeof value === "string" && value !== "";
+/** The last explicit pair this session recorded at a launch startup, held or not. */
+function recordedExplicitPair(ctx: ExtensionContext): { model: string; thinking: ThinkingLevel } | undefined {
+  const entries = ctx.sessionManager.getEntries() as Array<{ type: string; customType?: string; data?: { pair?: string } }>;
+  const pair = entries.findLast((entry) => entry.type === "custom" && entry.customType === STARTUP_ENTRY && typeof entry.data?.pair === "string")?.data?.pair;
+  return pair ? parsePair(pair) : undefined;
 }
 
 /** Session entry recording whether an explicit pair held at its launch startup, so a reload or resume cannot silently lift a startup refusal. */

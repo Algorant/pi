@@ -291,9 +291,9 @@ export function registerPiReload(pi: ExtensionAPI): {
     if (invalid) { void finishModel(ctx, request, invalid, false).catch((error) => ctx.ui.notify(`Model request outcome could not be sent: ${reason(error)}`, "warning")); return; }
     // A session launched with an explicit model pair (task-851) is exact: a role-set cutover cannot
     // replace it. Only a request for that same pair applies; any other fails visibly in the ack.
-    if (explicitLaunchActive(pi)) {
+    if (explicitLaunchActive(pi, ctx)) {
       let pair: { model: string; thinking: string } | undefined;
-      try { pair = explicitLaunch(pi); } catch { pair = undefined; }
+      try { pair = explicitLaunch(pi, ctx); } catch { pair = undefined; }
       if (pair?.model !== request.control.model || pair.thinking !== request.control.thinking) {
         void finishModel(ctx, request, `this session was launched with an explicit model pair${pair ? ` (${pair.model}:${pair.thinking})` : ""}; a set cutover cannot replace it (use /model or relaunch)`).catch((error) => ctx.ui.notify(`Model request outcome could not be sent: ${reason(error)}`, "warning"));
         return;
@@ -544,8 +544,11 @@ export function registerPiReload(pi: ExtensionAPI): {
     // One fingerprint of every source this Pi loads; both self-reload trigger points compare against it.
     sources = supported ? fingerprintOf(ctx).fingerprint : "";
     selfDispatch = null;
+    // An explicit launch is never cut over (task-851, task-910): it advertises its pair, not cutover.
+    let explicit = "";
+    try { const pair = explicitLaunch(pi, ctx); explicit = pair ? `${pair.model}:${pair.thinking}` : ""; } catch { explicit = "invalid"; }
     // pi.pgid lets a sweep or sender see from hc's foreground whether this Pi still owns its terminal; pi.session is its restart hint.
-    await hcJson(["label", own.terminal, `pi.resources=${loaded ?? "unknown"}`, `pi.fingerprint=${sources}`, `pi.reload=${supported ? "1" : ""}`, `pi.model-control=${supported ? "1" : ""}`, `pi.cutover=${supported ? "1" : ""}`,
+    await hcJson(["label", own.terminal, `pi.resources=${loaded ?? "unknown"}`, `pi.fingerprint=${sources}`, `pi.reload=${supported ? "1" : ""}`, `pi.model-control=${supported ? "1" : ""}`, `pi.cutover=${supported && !explicit ? "1" : ""}`, `pi.explicit=${explicit}`,
       `pi.pgid=${ttyGroups().pgid}`, `pi.session=${ctx.sessionManager.getSessionFile() ?? ""}`]);
     if (event.reason === "reload") {
       for (const request of pending(ctx)) {
@@ -580,7 +583,7 @@ export function registerPiReload(pi: ExtensionAPI): {
     }
   });
   pi.on("session_shutdown", async () => {
-    await hcJson(["label", process.env.HC_TERMINAL_ID!, "pi.resources=", "pi.fingerprint=", "pi.reloaded=", "pi.reload=", "pi.model-control=", "pi.cutover=", "pi.pgid=", "pi.session="]);
+    await hcJson(["label", process.env.HC_TERMINAL_ID!, "pi.resources=", "pi.fingerprint=", "pi.reloaded=", "pi.reload=", "pi.model-control=", "pi.cutover=", "pi.explicit=", "pi.pgid=", "pi.session="]);
     own = undefined;
   });
   pi.on("agent_settled", (_event, ctx) => {

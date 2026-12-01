@@ -10,7 +10,7 @@ let activeReviewerCallerModel: string | undefined;
 
 /** Register before report so provider recovery runs before report settlement. */
 export function registerAgencyProfileRecovery(pi: ExtensionAPI): void {
-  registerProvider429Recovery(pi, async () => activeProfile && !explicitLaunchActive(pi) ? {
+  registerProvider429Recovery(pi, async (ctx) => activeProfile && !explicitLaunchActive(pi, ctx) ? {
     role: activeProfile.name === "reviewer" ? "review" : "subagent",
     ...(activeReviewerCallerModel ? { callerModel: activeReviewerCallerModel } : {}),
   } : undefined);
@@ -39,7 +39,7 @@ export function registerAgencyProfile(pi: ExtensionAPI, startupFailed: (ctx: Ext
       if (!["scout", "researcher", "reviewer"].includes(String(name))) throw new Error(`Unknown HC agency profile ${name}.`);
       const self = await hcJson(["get", process.env.HC_TERMINAL_ID!]);
       if (!self.parent) throw new Error("HC profiles must be launched as native children with hc run.");
-      const exact = explicitLaunch(pi);
+      const exact = explicitLaunch(pi, ctx);
       const selected = resolveSubagentProfile(name as SubagentProfileName, loadSubagentProfiles(BUNDLED_SUBAGENT_PROFILES_DIRECTORY));
       profile = selected;
       activeProfile = selected;
