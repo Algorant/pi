@@ -43,8 +43,10 @@ export type Envelope = {
   to: Address;
   /** The whole message; its first line is the headline readers derive (`headlineOf`), never stored twice. */
   body: string;
-  /** `<project>:<task-N>`: the sender's hc `task=` label (a manus's track), its request's linked Task. */
+  /** `<board>:<task-N>`: the task linked to this message. */
   task?: string;
+  /** Task state conveyed by this message. */
+  state?: "working" | "delivered" | "blocked" | "done";
   /** The sender stopped the recipient's current turn before queueing this message; retained for history. */
   interrupt?: boolean;
   /** Typed Pi control request; ordinary message text never dispatches commands. */

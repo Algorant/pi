@@ -44,7 +44,8 @@ function header(env: Envelope, routes?: Routes): string {
   } else if (env.kind !== "result") {
     answer = `; answer with agent_send terminal=${env.from.terminal} reply_to=${env.id}`;
   }
-  return `[Agent message ${env.id}${reply} · ${env.kind} from ${sender} (${addressText(env.from)}${machine}${context}); not from Algorant${answer}]`;
+  const taskState = env.task || env.state ? ` [${[env.task, env.state].filter(Boolean).join(" · ")}]` : "";
+  return `[Agent message ${env.id}${reply} · ${env.kind} from ${sender} (${addressText(env.from)}${machine}${context}); not from Algorant${answer}]${taskState}`;
 }
 
 /** Replace an envelope (Worker notices), leave it unchanged (undefined), or explicitly consume it (null, no model turn). */
@@ -261,7 +262,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
   pi.registerTool({
     name: "agent_send",
     label: "Agent Send",
-    description: "Queue a durable labelled message to another Pi. The recipient is terminal: an HC terminal id/name, or machine/terminal for another machine in hc machine ls, resolved at send time by its own core. Use hc ls for HC discovery; do not reuse a saved Herdra terminal id after relaunch. Delivery uses Pi's conversation API, never its composer; queued messages survive reload. A recipient that is working holds a request or result until that turn ends, then starts the next turn with it; only a blocked message or a reply (reply_to) is steered into the running turn. interrupt: true stops the recipient's current turn first, then queues this message for its next turn. Line 1 of body is the answer: one headline line of at most 160 characters, details below; a longer first line is split at its last word boundary within 160, and the rest becomes the first body line before any existing details (nothing is dropped). Kinds: request, result, blocked. A reply_to message id closes that request; so does a dispatch naming it (from:) or a manual close. The result says what the recipient is doing now. Results, questions and blockers go up one level: a manus to its starter, a Ceph to Herdra (local terminal herdra, or its supplied machine-qualified route), which relays choices Algorant must make. History: ~/.pi/agent/scripts/inbox (open, recent, thread, close, reopen).",
+    description: "Queue a durable labelled message to another Pi. The recipient is terminal: an HC terminal id/name, or machine/terminal for another machine in hc machine ls, resolved at send time by its own core. Use hc ls for HC discovery; do not reuse a saved Herdra terminal id after relaunch. Delivery uses Pi's conversation API, never its composer; queued messages survive reload. A recipient that is working holds a request or result until that turn ends, then starts the next turn with it; only a blocked message or a reply (reply_to) is steered into the running turn. interrupt: true stops the recipient's current turn first, then queues this message for its next turn. Line 1 of body is the answer: one headline line of at most 160 characters, details below; a longer first line is split at its last word boundary within 160, and the rest becomes the first body line before any existing details (nothing is dropped). Optional task is <board>:<task-N>; state is working, delivered, blocked or done. blocked requires a non-empty first-line note naming the action and who owes it. Kinds: request, result, blocked. A reply_to message id closes that request; so does a dispatch naming it (from:) or a manual close. The result says what the recipient is doing now. Results, questions and blockers go up one level: a manus to its starter, a Ceph to Herdra (local terminal herdra, or its supplied machine-qualified route), which relays choices Algorant must make. History: ~/.pi/agent/scripts/inbox (open, recent, thread, close, reopen).",
     promptSnippet: "Message another Pi by native HC terminal/name using its durable inbox.",
     parameters: {
       type: "object",
@@ -271,6 +272,8 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
         kind: { type: "string", enum: [...KINDS], description: "request, result, or blocked." },
         body: { type: "string", minLength: 1, description: `Message text: line 1 is the answer, a one-line headline of at most ${HEADLINE_MAX} characters; details below. A longer first line is split at its last word boundary within ${HEADLINE_MAX} and the overflow becomes the first body line, before any existing details; nothing is dropped.` },
         reply_to: { type: "string", pattern: ID_PATTERN.source, description: "Id of the agent message this answers, e.g. m4f1a2c9." },
+        task: { type: "string", pattern: "^[^:\\s]+:task-[0-9]+$", description: "Task key <board>:<task-N>, e.g. home:task-16." },
+        state: { type: "string", enum: ["working", "delivered", "blocked", "done"], description: "Task state carried with this message. blocked requires a non-empty first-line note naming the action and who owes it." },
         interrupt: { type: "boolean", description: "Set true to stop the recipient's current turn first, then queue this message for its next turn. The result reports whether hc confirmed a stop or observed the terminal idle; if the stop is unconfirmed, the message is still queued. Default false preserves ordinary durable delivery. Blocked messages and replies (reply_to) still steer." },
       },
       required: ["terminal", "kind", "body"],

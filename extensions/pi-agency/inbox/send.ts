@@ -7,7 +7,7 @@ import { hcFind, hcJson, hcMachine, hcMachines, hcText, piBackground } from "../
 import { hcAddress, terminalWho } from "../../../scripts/whois.ts";
 import { writeAtomic } from "../state.ts";
 
-export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"] };
+export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"]; task?: string; state?: Envelope["state"] };
 
 /** Shared atomic local drop; callers record the same send event after success. */
 export function dropLocalEnvelope(env: Envelope): string {
@@ -154,13 +154,16 @@ export function deliveryHint(status: TargetStatus, interruptOutcome?: InterruptO
 /** The single durable send path, shared by agent_send and other extension callers. */
 export async function sendAgentMessage(context: ExtensionContext, params: SendParams): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome }> {
   if (!params.terminal) throw new Error("agent_send requires terminal: an HC terminal id/name or machine/terminal.");
+  if (params.task !== undefined && !/^[^:\s]+:task-[0-9]+$/.test(params.task)) throw new Error('task must match <board>:<task-N>, e.g. "home:task-16".');
+  if (params.state !== undefined && !["working", "delivered", "blocked", "done"].includes(params.state)) throw new Error('state must be "working", "delivered", "blocked", or "done".');
+  if (params.state === "blocked" && !params.body.split(/\r?\n/, 1)[0]?.trim()) throw new Error("state blocked requires a non-empty first-line note naming the action and who owes it.");
   if (!process.env.HC_TERMINAL_ID) throw new Error("agent_send requires a Pi running in an HC terminal (HC_TERMINAL_ID is unset).");
   const target = await resolveRecipient(params.terminal);
   const [own, self] = await Promise.all([hcAddress(process.env.HC_TERMINAL_ID), hcJson(["get", process.env.HC_TERMINAL_ID])]);
   const machine = localMachine();
   const percent = context.getContextUsage()?.percent;
   // A manus's hc `task=` label links its requests to its track's Task (closed when that Task ends).
-  const task = typeof self.labels?.task === "string" && self.labels.task ? self.labels.task : undefined;
+  const task = typeof self.labels?.task === "string" && /^[^:\\s]+:task-[0-9]+$/.test(self.labels.task) ? self.labels.task : undefined;
   const env: Envelope = {
     v: 1, id: newId(), at: new Date().toISOString(), kind: params.kind, reply_to: params.reply_to ?? null,
     from: { machine, ...own, session: context.sessionManager.getSessionId(), ...(typeof percent === "number" ? { context: Math.round(percent) } : {}) },
@@ -168,7 +171,8 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     body: splitHeadline(params.body),
     ...(params.control ? { control: params.control } : {}),
     ...(params.interrupt ? { interrupt: true } : {}),
-    ...(task ? { task } : {}),
+    ...(params.task ?? task ? { task: params.task ?? task } : {}),
+    ...(params.state ? { state: params.state } : {}),
   };
   let interruptOutcome: InterruptOutcome | undefined;
   if (params.interrupt) {
