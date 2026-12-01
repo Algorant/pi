@@ -280,13 +280,13 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
     },
     ...createAgentSendRenderer(),
     async execute(_id: string, params: SendParams, _signal: unknown, _update: unknown, context: ExtensionContext) {
-      const { env, file, interruptOutcome } = await sendAgentMessage(context, params);
+      const { env, file, interruptOutcome, rebound } = await sendAgentMessage(context, params);
       const to = peerName(env.to, localMachine());
       // Delivery itself is asynchronous; the recipient's status now says when it lands (task-555).
       const target = await targetStatus(env.to, env.from.core!);
       const now = target ? ` ${to} is ${statusText(target)} now: ${deliveryHint(target, interruptOutcome)}.` : interruptOutcome ? ` ${deliveryHint({ state: "unknown", route: params.terminal }, interruptOutcome)}.` : "";
       return {
-        content: [{ type: "text" as const, text: `Queued ${env.kind} ${env.id}${env.reply_to ? ` (reply to ${env.reply_to})` : ""} for ${to} (${addressText(env.to)}); it is delivered into that Pi conversation when it is running.${now} inbox thread ${env.id} shows queued, delivered or failed.` }],
+        content: [{ type: "text" as const, text: `Queued ${env.kind} ${env.id}${env.reply_to ? ` (reply to ${env.reply_to})` : ""} for ${to} (${addressText(env.to)}); it is delivered into that Pi conversation when it is running.${now}${rebound ?? ""} inbox thread ${env.id} shows queued, delivered or failed.` }],
         details: { envelope: env, file, ...(target ? { target } : {}) },
       };
     },

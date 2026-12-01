@@ -154,7 +154,7 @@ export function deliveryHint(status: TargetStatus, interruptOutcome?: InterruptO
 }
 
 /** The single durable send path, shared by agent_send and other extension callers. */
-export async function sendAgentMessage(context: ExtensionContext, params: SendParams, verifiedState?: VerifiedState): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome }> {
+export async function sendAgentMessage(context: ExtensionContext, params: SendParams, verifiedState?: VerifiedState): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome; rebound?: string }> {
   if (!params.terminal) throw new Error("agent_send requires terminal: an HC terminal id/name or machine/terminal.");
   if (params.task !== undefined && !/^[^:\s]+:task-[0-9]+$/.test(params.task)) throw new Error('task must match <board>:<task-N>, e.g. "home:task-16".');
   if (params.state !== undefined && !["working", "delivered", "blocked", "done"].includes(params.state)) throw new Error('state must be "working", "delivered", "blocked", or "done".');
@@ -214,6 +214,22 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     ...(params.state ? { state: params.state, stateVerified: true, stateAuthority: stateAuthority! } : {}),
   };
   let interruptOutcome: InterruptOutcome | undefined;
+  let rebound: string | undefined;
+  if (params.kind === "request" && params.task && !target.includes("/")) {
+    try {
+      const recipient = await hcJson(["get", target]);
+      const starter = recipient.labels?.starter;
+      const senderRoute = `${machine}/${own.terminal}`;
+      const isStarter = typeof starter === "string" && (starter === own.terminal || starter === self.name || starter === senderRoute ||
+        (starter.includes("/") ? starter === senderRoute || starter === `${machine}/${self.name}` : (await hcFind(starter))?.address === own.terminal));
+      if (isStarter && recipient.labels?.task !== params.task) {
+        await hcText(["label", target, `task=${params.task}`]);
+        rebound = ` Rebound ${target} to ${params.task}.`;
+      }
+    } catch {
+      // A recipient that cannot be addressed and labelled locally still receives the message normally.
+    }
+  }
   if (params.interrupt) {
     let before: string | undefined;
     let beforeError: string | undefined;
@@ -258,5 +274,5 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     throw new Error(`Delivery not confirmed to terminal ${target}; inspect ${env.id} before retrying (${env.id}): ${reason}`);
   }
   appendEvent({ op: "send", env });
-  return { env, file, ...(interruptOutcome ? { interruptOutcome } : {}) };
+  return { env, file, ...(interruptOutcome ? { interruptOutcome } : {}), ...(rebound ? { rebound } : {}) };
 }
