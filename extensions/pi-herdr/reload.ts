@@ -8,10 +8,10 @@ import { terminalWho } from "../../scripts/whois.ts";
 import { ackError, messages, modelControlError, operationError, readEvents, type CutoverOperation, type Envelope, type ModelAck, type ModelControl, type ReloadAck } from "../pi-agency/inbox/envelope.ts";
 import { inboxGate } from "../pi-agency/inbox/gate.ts";
 import { sendAgentMessage } from "../pi-agency/inbox/send.ts";
-import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
+import { OPENAI_FAST_SET_EVENT, OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
 import { hcEndpoint, hcJson, hcMachines } from "./core.ts";
 import { sourceFingerprint } from "./fingerprint.ts";
-import { explicitLaunch, explicitLaunchActive } from "../pi-agency/launch-model.ts";
+import { EXPLICIT_PAIR_CONTROL_EVENT, explicitLaunch, explicitLaunchActive, recordExplicitPair, releaseExplicitPair } from "../pi-agency/launch-model.ts";
 import { cutoverStatus, isSuccess, settleCutover, settleOf, summaryCutover, summarySweep, type Ack, type Row, type Sweep } from "./reload-summary.ts";
 import { SELF_RELOAD_EVENT, type SelfReloadState } from "./turn-label.ts";
 
@@ -106,6 +106,7 @@ export function registerPiReload(pi: ExtensionAPI): {
   let localChanges = false;
   let own: Owner | undefined;
   let supported = false;
+  let modelSupported = false;
   // Request ids the private apply command was already sent for at this idle boundary; the next agent_settled clears it so a lost dispatch is retried, never stranded.
   let dispatched = "";
   // Deferral reasons already recorded per request id, so a waiting request shows once, not on every idle event.
@@ -218,7 +219,6 @@ export function registerPiReload(pi: ExtensionAPI): {
   let applying: Applying | undefined;
   pi.events.on(OPENAI_FAST_STATE_EVENT, (state) => {
     fast = state as OpenAIFastState;
-    // Only armed after model and thinking are set, so model_select/session_start broadcasts never finish a request.
     if (applying?.fast) void finishModel(applying.ctx, applying.request, true);
   });
   const pending = <T = Recorded>(ctx: ExtensionContext, request = REQUEST, outcome = OUTCOME): T[] => {
@@ -269,6 +269,7 @@ export function registerPiReload(pi: ExtensionAPI): {
     };
     const actualText = `${actual.model ?? "no model"} · thinking ${actual.thinking ?? "unknown"} · fast ${actual.fast === null ? "unknown" : actual.fast ? "on" : "off"}`;
     const result = `${problems.length ? `model request FAILED: ${problems.join("; ")}. Actual` : "model applied. Actual"}: ${actualText}`;
+
     pi.appendEntry(MODEL_OUTCOME, { id: request.id, result });
     const target = operation?.targets.find((planned) => planned.core === own!.core && planned.terminal === own!.terminal);
     const ack: ModelAck | undefined = typed && operation && target ? {
@@ -281,24 +282,23 @@ export function registerPiReload(pi: ExtensionAPI): {
       await sendAgentMessage(ctx, { terminal: await route(request.owner), kind: "result", ...(ack ? { control: ack } : {}), ...(/^m[0-9a-f]{8}$/.test(request.id) ? { reply_to: request.id } : {}), body });
     } finally { applyModel(ctx); }
   };
-  /** Runs from the inbox transform (idle) or agent_settled: model/thinking through Pi's API, Fast through its existing owner. */
-  const applyModel = (ctx: ExtensionContext) => {
-    if (!own || !supported || applying || !ctx.isIdle() || ctx.hasPendingMessages()) return;
-    const request = pending<ModelRequest>(ctx, MODEL_REQUEST, MODEL_OUTCOME)[0];
-    if (!request) return;
-    // A local record with no operation is a rejection; an accepted remote ungrouped request is applied.
-    const invalid = request.control.operation ? operationError(request.control.operation, own) : request.owner.core === own.core ? "a model request that resolves to this core needs a cutover operation" : undefined;
+  /** Applies as soon as the typed inbox delivers, including mid-turn; Pi's API affects the next provider request. */
+  const applyModel = (ctx: ExtensionContext, request = pending<ModelRequest>(ctx, MODEL_REQUEST, MODEL_OUTCOME)[0]) => {
+    if (!own || !modelSupported || applying || !request) return;
+    const invalid = operationError(request.control.operation, own);
     if (invalid) { void finishModel(ctx, request, invalid, false).catch((error) => ctx.ui.notify(`Model request outcome could not be sent: ${reason(error)}`, "warning")); return; }
-    // A session launched with an explicit model pair (task-851) is exact: a role-set cutover cannot
-    // replace it. Only a request for that same pair applies; any other fails visibly in the ack.
-    if (explicitLaunchActive(pi, ctx)) {
-      let pair: { model: string; thinking: string } | undefined;
-      try { pair = explicitLaunch(pi, ctx); } catch { pair = undefined; }
-      if (pair?.model !== request.control.model || pair.thinking !== request.control.thinking) {
-        void finishModel(ctx, request, `this session was launched with an explicit model pair${pair ? ` (${pair.model}:${pair.thinking})` : ""}; a set cutover cannot replace it (use /model or relaunch)`).catch((error) => ctx.ui.notify(`Model request outcome could not be sent: ${reason(error)}`, "warning"));
-        return;
-      }
+    if (request.control.authority === "set" && !request.control.release && explicitLaunchActive(pi, ctx)) {
+      void finishModel(ctx, request, "this session is pinned to its explicitly launched model pair; set requests cannot replace it").catch((error) => ctx.ui.notify(`Model request outcome could not be sent: ${reason(error)}`, "warning"));
+      return;
     }
+    if (request.control.authority === "direct") {
+      applyAuthorizedModel(ctx, request);
+      return;
+    }
+    applyAuthorizedModel(ctx, request);
+  };
+  const applyAuthorizedModel = (ctx: ExtensionContext, request: ModelRequest) => {
+    const previous = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "no model";
     const state: Applying = applying = { request, ctx, fast: false };
     void (async () => {
       try {
@@ -306,10 +306,23 @@ export function registerPiReload(pi: ExtensionAPI): {
         const target = ctx.modelRegistry.find(provider, id);
         if (!target) throw new Error(`unknown model ${request.control.model}`);
         if (!pi.getCommands().some((c) => c.name === "fast")) throw new Error("no /fast owner loaded (pi-providers)");
-        if (!await pi.setModel(target)) throw new Error(`no authentication for ${request.control.model}`);
-        pi.setThinkingLevel(request.control.thinking as ReturnType<typeof pi.getThinkingLevel>);
-        state.fast = true; // the next Fast state is that of the /fast command below
-        pi.sendUserMessage(`/fast ${request.control.fast ? "on" : "off"}`, { expandPromptTemplates: true });
+        const direct = request.control.authority === "direct";
+        if (direct) pi.events.emit(EXPLICIT_PAIR_CONTROL_EVENT, { active: true });
+        try {
+          pi.setThinkingLevel(request.control.thinking as ReturnType<typeof pi.getThinkingLevel>);
+          if (!await pi.setModel(target)) throw new Error(`no authentication for ${request.control.model}`);
+        } finally { if (direct) pi.events.emit(EXPLICIT_PAIR_CONTROL_EVENT, { active: false }); }
+        state.fast = true;
+        pi.events.emit(OPENAI_FAST_SET_EVENT, { enabled: request.control.fast });
+        if (request.control.release) {
+          releaseExplicitPair(pi, { request: request.id, requester: request.owner.label });
+          await hcJson(["label", own!.terminal, "pi.explicit=", "pi.cutover=1"]);
+        } else if (request.control.authority === "direct") {
+          const pair = { model: request.control.model, thinking: request.control.thinking };
+          recordExplicitPair(pi, pair, "switch", { request: request.id, requester: request.owner.label });
+          await hcJson(["label", own!.terminal, `pi.explicit=${pair.model}:${pair.thinking}`, "pi.cutover="]);
+        }
+        summarize([`switched by ${request.owner.label}: ${previous} → ${request.control.model} (mid-turn: applies from the next request)`]);
       } catch (error) { await finishModel(ctx, request, reason(error)); }
     })();
   };
@@ -533,6 +546,7 @@ export function registerPiReload(pi: ExtensionAPI): {
     const endpoint = await hcEndpoint(process.env.HC_TERMINAL_ID!);
     own = { core: endpoint.core, terminal: endpoint.terminal, label: terminalWho(endpoint.record).label };
     supported = ctx.mode === "tui" && reloadOwner(endpoint.record);
+    modelSupported = ctx.mode === "tui";
     loaded = null;
     readAcks(ctx);
     try {
@@ -548,7 +562,7 @@ export function registerPiReload(pi: ExtensionAPI): {
     let explicit = "";
     try { const pair = explicitLaunch(pi, ctx); explicit = pair ? `${pair.model}:${pair.thinking}` : ""; } catch { explicit = "invalid"; }
     // pi.pgid lets a sweep or sender see from hc's foreground whether this Pi still owns its terminal; pi.session is its restart hint.
-    await hcJson(["label", own.terminal, `pi.resources=${loaded ?? "unknown"}`, `pi.fingerprint=${sources}`, `pi.reload=${supported ? "1" : ""}`, `pi.model-control=${supported ? "1" : ""}`, `pi.cutover=${supported && !explicit ? "1" : ""}`, `pi.explicit=${explicit}`,
+    await hcJson(["label", own.terminal, `pi.resources=${loaded ?? "unknown"}`, `pi.fingerprint=${sources}`, `pi.reload=${supported ? "1" : ""}`, `pi.model-control=${modelSupported ? "1" : ""}`, `pi.cutover=${modelSupported && !explicit ? "1" : ""}`, `pi.explicit=${explicit}`,
       `pi.pgid=${ttyGroups().pgid}`, `pi.session=${ctx.sessionManager.getSessionFile() ?? ""}`]);
     if (event.reason === "reload") {
       for (const request of pending(ctx)) {
@@ -569,8 +583,9 @@ export function registerPiReload(pi: ExtensionAPI): {
       pi.appendEntry(SELF_DONE, { id: self.id });
       summarize(["Self-reload did not complete: the prompt recorded for it was NOT replayed."], [self.text.slice(0, 400)]);
     }
-    // A request recorded in an earlier session stays recorded, but is not applied from inside session_start
-    // (ctx.reload() there would re-enter the session being started): it applies at this Pi's next idle boundary.
+    // A model request carried in the session is applied by this runtime at startup; reload requests still wait for their idle-boundary command.
+    const carriedModels = pending<ModelRequest>(ctx, MODEL_REQUEST, MODEL_OUTCOME);
+    for (const request of carriedModels) applyModel(ctx, request);
     const carried = pending(ctx);
     if (carried.length) defer(carried, "deferred: recorded in an earlier session; applies at this Pi's next idle boundary");
     // The caller reloaded itself first: this NEW runtime, not the one that was asked, starts the sweep, once.
@@ -817,11 +832,11 @@ export function registerPiReload(pi: ExtensionAPI): {
       const request: ModelRequest = { id: env.id, control, owner: { core: env.from.core, terminal: env.from.terminal, label: env.from.label } };
       if (ctx.sessionManager.getBranch().some((e: any) => e.type === "custom" && e.customType === MODEL_REQUEST && e.data?.id === env.id)) return null;
       pi.appendEntry(MODEL_REQUEST, request);
-      // Refused before any model change: unsupported endpoint, invalid operation, or a no-operation request from this core.
-      const protocol = !supported ? "unsupported endpoint: only a long-lived Pi owner in tui mode applies model requests"
-        : control.operation ? operationError(control.operation, own) : env.from.core === own!.core ? "a model request that resolves to this core needs a cutover operation" : undefined;
+      // Refused before any model change: unsupported endpoint or invalid/missing operation.
+      const protocol = !modelSupported ? "unsupported endpoint: model requests require a Pi in tui mode"
+        : operationError(control.operation, own);
       if (protocol) { await finishModel(ctx, request, protocol, false); return null; }
-      // Field validation applies to every shape, including the ungrouped remote form.
+      // Field validation applies to every model-control request.
       const fields = modelControlError(control);
       if (fields) { await finishModel(ctx, request, fields, Boolean(control.operation)); return null; }
       if (control.operation) {
@@ -829,7 +844,7 @@ export function registerPiReload(pi: ExtensionAPI): {
         const mismatch = control.model !== planned.requested.model || control.thinking !== planned.requested.thinking || control.fast !== planned.requested.fast ? `request differs from the planned request for ${planned.label}` : undefined;
         if (mismatch) { await finishModel(ctx, request, mismatch); return null; }
       }
-      summarize([`Model request for ${own.label} recorded${ctx.isIdle() ? " (idle dispatch)" : "; deferred until agent_settled"}: ${control.model} · thinking ${control.thinking} · fast ${control.fast ? "on" : "off"}${control.operation ? ` · cutover ${control.operation.id}` : " · ungrouped remote request"}.`], ["Control consumed by the existing inbox: no model turn and no composer input; a grouped request closes with one typed acknowledgement, an ungrouped one with one ordinary result."]);
+      summarize([`Model request for ${own.label} recorded: ${control.model} · thinking ${control.thinking} · fast ${control.fast ? "on" : "off"} · ${control.authority} · cutover ${control.operation.id}.`], ["Control consumed by the existing inbox: pi.setModel and setThinkingLevel take effect from the next provider request without interrupting a streaming request."]);
       applyModel(ctx);
       return null;
     }

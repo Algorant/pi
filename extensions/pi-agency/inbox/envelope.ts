@@ -69,7 +69,7 @@ export type CutoverTarget = { core: string; terminal: string; label: string; req
 /** One cutover operation: explicit identity and the full planned target list, never guessed from timing. `requested` adds one ordinary settled message; `silent` keeps every routine outcome passive. */
 export type CutoverOperation = { id: string; targets: CutoverTarget[]; completion: "silent" | "requested" };
 /** Typed model cutover request: the exact choice plus the operation it belongs to. */
-export type ModelControl = { type: "pi-model"; model: string; thinking: string; fast: boolean; operation?: CutoverOperation };
+export type ModelControl = { type: "pi-model"; model: string; thinking: string; fast: boolean; authority: "set" | "direct"; release?: true; operation: CutoverOperation };
 /** One target's typed outcome: the request it answers (null when never queued) and the state it really runs afterwards (null only when unobserved), never the requested choice copied over. */
 export type ModelAck = {
   type: "pi-model-ack";
@@ -83,11 +83,20 @@ export type ModelAck = {
 /** The producer's notice of one operation: it opens the caller's card before any acknowledgement. */
 export type CutoverNotice = { type: "pi-model-operation"; operation: CutoverOperation };
 /** The reason a model control is invalid, or undefined. Shared by sender and receiver. */
+function modelChoiceError(choice: { model: string; thinking: string; fast: boolean }): string | undefined {
+  try { validateModelIdentifier(choice.model, "model"); } catch (error) { return error instanceof Error ? error.message : String(error); }
+  if (choice.model !== choice.model.trim()) return "model must be an exact provider/model identifier";
+  if (!(THINKING_LEVELS as Set<string>).has(choice.thinking)) return `thinking must be one of ${[...THINKING_LEVELS].join(", ")}`;
+  if (typeof choice.fast !== "boolean") return "fast must be a boolean";
+  return undefined;
+}
 export function modelControlError(control: ModelControl): string | undefined {
-  try { validateModelIdentifier(control.model, "model"); } catch (error) { return error instanceof Error ? error.message : String(error); }
-  if (control.model !== control.model.trim()) return "model must be an exact provider/model identifier";
-  if (!(THINKING_LEVELS as Set<string>).has(control.thinking)) return `thinking must be one of ${[...THINKING_LEVELS].join(", ")}`;
-  if (typeof control.fast !== "boolean") return "fast must be a boolean";
+  const choice = modelChoiceError(control);
+  if (choice) return choice;
+  if (control.authority !== "set" && control.authority !== "direct") return 'authority must be "set" or "direct"';
+  if (control.release !== undefined && control.release !== true) return "release must be true when present";
+  if (control.release && control.authority !== "direct") return 'release requires direct authority';
+  if (!control.operation) return "a model request needs its operation";
   return undefined;
 }
 
@@ -108,7 +117,7 @@ export function operationError(operation: CutoverOperation | undefined, self?: E
     const key = `${target.core}\u0000${target.terminal}`;
     if (seen.has(key)) return `target ${target.terminal} is planned twice`;
     seen.add(key);
-    const invalid = modelControlError({ type: "pi-model", ...target.requested });
+    const invalid = modelChoiceError(target.requested);
     if (invalid) return `planned target ${target.label}: ${invalid}`;
   }
   if (self && !operation.targets.some((target) => target.core === self.core && target.terminal === self.terminal)) return `operation ${operation.id} does not plan this terminal (${self.terminal})`;

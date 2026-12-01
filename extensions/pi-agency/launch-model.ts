@@ -103,6 +103,8 @@ export function explicitLaunchArgs(chosen: Pick<LaunchSelection, "argument" | "s
  * it keeps this pair or fails at startup (`verifyExplicitLaunch`).
  */
 export const EXPLICIT_MODEL_FLAG = "agency-explicit-model";
+/** A typed in-process switch suppresses model_select's automatic pair record until its caller records metadata. */
+export const EXPLICIT_PAIR_CONTROL_EVENT = "pi-agency:explicit-pair-control";
 
 export function registerExplicitModelFlag(pi: ExtensionAPI): void {
   pi.registerFlag(EXPLICIT_MODEL_FLAG, { type: "string", description: "Native launch: the exact preflighted provider/id:thinking this session must keep (no role replacement, quota move or 429 switch)." });

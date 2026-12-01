@@ -7,7 +7,7 @@ import { ModelSetUnavailableError, committedCellModels, resolveRoleEntry, type R
 import { resolveRoleForSwitch, type RoleResolution } from "./herdra-role.ts";
 import { workerContextRequested } from "./workers/context.ts";
 import { hcProfileRequested } from "./subagents/profile.ts";
-import { carriedExplicitFailure, explicitFlagPresent, explicitLaunch, EXPLICIT_MODEL_FLAG, recordExplicitPair, recordExplicitStartup, verifyExplicitLaunch } from "./launch-model.ts";
+import { carriedExplicitFailure, explicitFlagPresent, explicitLaunch, EXPLICIT_MODEL_FLAG, EXPLICIT_PAIR_CONTROL_EVENT, recordExplicitPair, recordExplicitStartup, verifyExplicitLaunch } from "./launch-model.ts";
 import { registerProvider429Recovery } from "./provider-rate-limit.ts";
 
 /**
@@ -118,6 +118,8 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
   /** One notice per distinct reason per session; a repeated block says nothing new. */
   const notices = new Set<string>();
   let fast: OpenAIFastState | undefined;
+  let explicitPairControl = false;
+  pi.events.on(EXPLICIT_PAIR_CONTROL_EVENT, (value) => { explicitPairControl = Boolean((value as { active?: boolean } | undefined)?.active); });
   pi.events.on(OPENAI_FAST_STATE_EVENT, (state) => { fast = state as OpenAIFastState; });
 
   const tell = (ctx: ExtensionContext, text: string, key = text) => {
@@ -207,6 +209,7 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
     }
   });
   const publishExplicitPair = async (ctx: ExtensionContext) => {
+    if (explicitPairControl) return;
     const current = explicitLaunch(pi, ctx);
     if (!current || !ctx.model) return;
     const pair = { model: modelId(ctx)!, thinking: pi.getThinkingLevel() };

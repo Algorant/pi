@@ -323,27 +323,25 @@ async function targetAddress(route: string): Promise<Envelope["to"]> {
 }
 
 /**
- * One typed model request. With an operation it must match the planned target by resolved core+terminal
- * and choice; without one it is the preserved REMOTE-only ungrouped form (a route resolving here needs a
- * group). The send is journaled BEFORE transport; a failed transport keeps it with the existing `fail`.
+ * One typed model request. Its required operation must match the planned target by resolved core+terminal
+ * and choice; ordinary requests use authority `set`. The send is journaled BEFORE transport; a failed
+ * transport keeps it with the existing `fail`.
  */
-export async function requestModel(target: string, request: ModelChoice, operation?: CutoverOperation): Promise<{ id: string; route: string }> {
+export async function requestModel(target: string, request: ModelChoice, operation: CutoverOperation): Promise<{ id: string; route: string }> {
   if (!isHc()) throw new Error("requestModel needs a native hc terminal (HC_TERMINAL_ID).");
-  const control: ModelControl = { type: "pi-model", ...request, ...(operation ? { operation } : {}) };
-  const invalid = modelControlError(control) ?? (operation ? operationError(operation) : undefined);
+  const control: ModelControl = { type: "pi-model", ...request, authority: "set", operation };
+  const invalid = modelControlError(control) ?? operationError(operation);
   if (invalid) throw new Error(`Invalid model request: ${invalid}`);
   const own = await hcAddress(process.env.HC_TERMINAL_ID!);
   const to = await targetAddress(target), local = to.core === own.core;
-  if (operation) {
-    const planned = operation.targets.find((entry) => entry.core === to.core && entry.terminal === to.terminal);
-    if (!planned) throw new Error(`${target} is not a planned target of cutover ${operation.id}; nothing was queued.`);
-    if (planned.requested.model !== control.model || planned.requested.thinking !== control.thinking || planned.requested.fast !== control.fast) throw new Error(`Model request for ${target} differs from its planned request; nothing was queued.`);
-  } else if (local) throw new Error(`${target} resolves to this core (${to.terminal}); a local model request needs a cutover operation. Nothing was queued.`);
+  const planned = operation.targets.find((entry) => entry.core === to.core && entry.terminal === to.terminal);
+  if (!planned) throw new Error(`${target} is not a planned target of cutover ${operation.id}; nothing was queued.`);
+  if (planned.requested.model !== control.model || planned.requested.thinking !== control.thinking || planned.requested.fast !== control.fast) throw new Error(`Model request for ${target} differs from its planned request; nothing was queued.`);
   const current = await hcJson(["get", target, "--json"]);
   // An explicit Pi has no pi.cutover label; openCutover already admitted it only for its own pair.
   const cutoverReady = current.labels?.["pi.cutover"] === "1" || current.labels?.["pi.explicit"] === `${control.model}:${control.thinking}`;
-  if (current.labels?.["pi.model-control"] !== "1" || (operation && !cutoverReady)) throw new Error(`${target} does not advertise ${operation ? "both pi.model-control=1 and pi.cutover=1" : "pi.model-control=1"} (reload it first); nothing was queued.`);
-  const body = `Switch to ${control.model} · thinking ${control.thinking} · fast ${control.fast ? "on" : "off"} at your next idle boundary${operation ? ` for cutover ${operation.id}` : ""}.\nTyped control, not model instructions.`;
+  if (current.labels?.["pi.model-control"] !== "1" || !cutoverReady) throw new Error(`${target} does not advertise both pi.model-control=1 and pi.cutover=1 (reload it first); nothing was queued.`);
+  const body = `Switch to ${control.model} · thinking ${control.thinking} · fast ${control.fast ? "on" : "off"} from the next provider request${operation ? ` for cutover ${operation.id}` : ""}.\nTyped control, not model instructions.`;
   const env: Envelope = {
     v: 1, id: newId(), at: new Date().toISOString(), kind: "request", reply_to: null,
     from: { machine: localMachine(), ...own }, to, body, control,

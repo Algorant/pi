@@ -519,17 +519,18 @@ loads, not the code a project's own runtime reads itself.
 
 ### Typed model request and grouped cutover receipts
 
-Same endpoints, same inbox interception and same idle/`agent_settled` dispatch as reload (long-lived
-tui owners only). Control `{type:"pi-model", model:"provider/id", thinking, fast, operation}`
+Same inbox interception, consumed before note capture: no target model turn and no composer input,
+so drafts survive. Every TUI Pi advertises the model receiver, including children. Control
+`{type:"pi-model", model:"provider/id", thinking, fast, authority:"set"|"direct", release?, operation}`
 (canonical refs as in `model-roles.json`; `modelControlError`/`operationError` in
-`inbox/envelope.ts` validate on both sides) is consumed before note capture: no target model turn and
-no composer input, so drafts survive. `operation` is the caller's explicit identity plus its complete
-planned target list, each target carrying the exact choice requested of it
+`inbox/envelope.ts` validate on both sides) requires an operation: the caller's explicit identity and
+complete planned target list, each target carrying the exact choice requested of it
 (`{id:"cut-<8hex>", targets:[{core,terminal,label,requested:{model,thinking,fast}}], completion}`); a
-group is never inferred from timing or held only in memory. At idle (from the inbox transform) or
-`agent_settled` the receiver itself calls `pi.setModel()` and `pi.setThinkingLevel()` and dispatches
-the existing `/fast on|off` command (no new command; the Fast owner is required, else the request
-fails); when that owner publishes `pi-openai:fast-state` it sends ONE typed `result` — control
+group is never inferred from timing or held only in memory. On delivery, idle or mid-turn, the receiver
+calls `pi.setModel()` and `pi.setThinkingLevel()` so the change takes effect from the next provider
+request without interrupting a streaming request, and sets Fast through
+`pi.events.emit(OPENAI_FAST_SET_EVENT)`. A direct apply pins the pair; release clears the pin. A pinned
+Pi refuses a set request. The receiver sends ONE typed `result` — control
 `{type:"pi-model-ack", request, operation, target, outcome, actual, problems}` (reply_to the request)
 — with the model, thinking and Fast it actually runs afterwards, or its failure. `actual` is the
 observed end state even for a failed or clamped attempt (null only where Pi reported no state);
@@ -537,16 +538,11 @@ requested and actual are never folded together. The first line stays inside the 
 headline limit. The caller confirms a target only when the observed model, thinking AND Fast all equal
 the planned request; Fast eligibility alone is not equality.
 
-Protocol gates, all before any model change: an unsupported endpoint, an invalid operation, invalid
-model/thinking/Fast fields (checked for every shape, the ungrouped remote form included), a terminal
-that is not a planned target, or a choice that differs from that target's planned request is refused
-with an ORDINARY failed `result` (reply_to, no typed control) — never invented group metadata, and
-never a downgrade from a grouped request. A request with NO operation is the preserved ungrouped
-form and is accepted only when its envelope originates on another core (a genuine remote caller); a
-no-operation request that resolves to the receiving core is refused with the same ordinary failure.
-Malformed choices on a valid operation are answered with a typed failed ack. A grouped request also
-requires the target to advertise both `pi.model-control=1` and `pi.cutover=1`; the ungrouped form
-requires only `pi.model-control=1`, matching the old remote API.
+Protocol gates, all before any model change: an unsupported mode, invalid operation, invalid
+model/thinking/Fast/authority/release fields, a terminal that is not a planned target, or a choice
+that differs from that target's planned request is refused. Malformed choices on a valid operation
+are answered with a typed failed ack. Authority `set` is refused by the receiver when its session is
+pinned; `direct` applies and pins. Ungrouped requests are not supported.
 
 Caller side, standalone Bun (no Pi runtime), no fake context:
 `import { openCutover, requestModel, recordCutoverSendFailure } from "agent/scripts/live-pis.ts"`.
@@ -557,10 +553,7 @@ aborts before its settings write. An empty plan is a map-only change and returns
 Otherwise it drops one typed `pi-model-operation` notice into the caller Pi's own existing inbox, whose
 transform records the card in its own session: no session file is appended externally and there is no
 second store. A notice is the producer's own self-notice, so the caller records it only when the
-envelope's `from` is its own core and terminal; any other origin is rejected passively for inspection. `requestModel(target, {model,thinking,fast}, operation?)` queues each planned request; the
-third argument is optional so the old two-argument ungrouped form still serves a REMOTE address (a
-route that resolves to this core is local and needs a group), and it never turns a failed group into an
-ungrouped request. Targets are matched by resolved core+terminal, not by route-string equality, so a
+envelope's `from` is its own core and terminal; any other origin is rejected passively for inspection. `requestModel(target, {model,thinking,fast}, operation)` queues each planned request with authority `set`; the operation is required, and the ungrouped form is dropped. Targets are matched by resolved core+terminal, not by route-string equality, so a
 machine-qualified local route is still local. `recordCutoverSendFailure(operation, target, reason)`
 records a target that could not be queued as its durable failed outcome (request null). Every send event is journaled BEFORE transport, so an
 acknowledgement that arrives immediately can bind and close it; a transport failure keeps that record
