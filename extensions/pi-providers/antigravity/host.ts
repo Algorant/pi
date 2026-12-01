@@ -47,10 +47,14 @@ type ParkedCall = {
 	resolve(output: McpToolOutput): void;
 };
 
+type ParkedNotice = { toolCallId: string; name: string; args: Record<string, unknown> };
+
 type LivePrompt = { generation: number; answer: Promise<unknown> };
 
 /** What agy is told about a result Pi delivers in the prompt that follows the cancellation. */
 const RESULT_FOLLOWS = "Pi delivers this tool result in its next message";
+/** What agy is told about a call Pi never ran, because the turn that owed it ended first. */
+const NO_RESULT = "Pi has no result for this call; the Pi turn that opened it already ended";
 
 function emptyUsage(): TurnUsage {
 	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -178,17 +182,18 @@ export class AntigravityHost {
 	#transcriptKey: number | undefined;
 	#sentCount = 0;
 	#configured: { model?: string; effort?: string } = {};
-	#parked: ParkedCall | undefined;
-	#parkedNotice: { toolCallId: string; name: string; args: Record<string, unknown> } | undefined;
+	/** agy's bridge calls not yet handed to Pi, oldest first. */
+	#parked: ParkedCall[] = [];
+	/** agy's tool_call updates not yet paired with a bridge call, oldest first. */
+	#notices: ParkedNotice[] = [];
+	/** The calls already handed to Pi as this Pi stream's tool use. */
+	#awaiting: ParkedCall[] = [];
 	#livePrompt: LivePrompt | undefined;
 	#promptGeneration = 0;
+	/** Bumped by every Pi stream call, so a timer cannot reset a newer turn's client. */
+	#epoch = 0;
 	#emit: TurnEmitter | undefined;
 	#configOptions: Record<string, unknown>[] = [];
-
-	/** True while a Pi tool result is owed to agy for an unfinished turn. */
-	get hasParkedCall(): boolean {
-		return this.#parked !== undefined;
-	}
 
 	async #ensureClient(cwd: string, tools: readonly Tool[]): Promise<AcpClient> {
 		if (this.#client) return this.#client;
@@ -216,26 +221,35 @@ export class AntigravityHost {
 	}
 
 	#parkToolCall(name: string, args: Record<string, unknown>): Promise<McpToolOutput> {
-		if (this.#parked) {
-			return Promise.resolve({ content: [{ type: "text", text: "Pi is already running a tool for this turn" }], isError: true });
-		}
 		return new Promise<McpToolOutput>((resolve) => {
-			this.#parked = { name, args, resolve };
-			this.#finishParkedTurn();
+			this.#parked.push({ name, args, resolve });
+			this.#handOverCalls();
 		});
 	}
 
-	/** End the Pi stream as a tool use once both the bridge call and agy's notice are in. */
-	#finishParkedTurn(): void {
-		const parked = this.#parked;
-		const notice = this.#parkedNotice;
+	/**
+	 * End the Pi stream as a tool use once bridge calls and agy's notices are in, as many as
+	 * are ready: Pi runs a batch of tool calls from one stream call. The bridge and the
+	 * notices are both in agy's order, so the oldest call takes the oldest notice of its name.
+	 */
+	#handOverCalls(): void {
 		const emit = this.#emit;
-		if (!parked || !notice || !emit) return;
-		if (notice.name !== parked.name) return;
-		parked.toolCallId = notice.toolCallId;
-		this.#parkedNotice = undefined;
+		if (!emit) return;
+		let handed = false;
+		while (this.#parked.length > 0) {
+			const call = this.#parked[0];
+			const at = this.#notices.findIndex((notice) => notice.name === call.name);
+			if (at < 0) break;
+			const notice = this.#notices[at];
+			this.#notices.splice(at, 1);
+			this.#parked.shift();
+			call.toolCallId = notice.toolCallId;
+			this.#awaiting.push(call);
+			emit.toolCall({ id: notice.toolCallId, name: call.name, arguments: call.args });
+			handed = true;
+		}
+		if (!handed) return;
 		this.#emit = undefined;
-		emit.toolCall({ id: notice.toolCallId, name: notice.name, arguments: parked.args });
 		this.#settle?.("toolUse");
 	}
 
@@ -261,8 +275,8 @@ export class AntigravityHost {
 				const toolCallId = typeof body.toolCallId === "string" ? body.toolCallId : "";
 				if (!toolCallId) return;
 				const args = isRecord(body.args) ? body.args : {};
-				this.#parkedNotice = { toolCallId, name: name.slice(MCP_TOOL_PREFIX.length), args };
-				this.#finishParkedTurn();
+				this.#notices.push({ toolCallId, name: name.slice(MCP_TOOL_PREFIX.length), args });
+				this.#handOverCalls();
 				return;
 			}
 			default:
@@ -302,6 +316,8 @@ export class AntigravityHost {
 		const transcriptKey = first ? (first as { timestamp?: number }).timestamp ?? 0 : 0;
 		if (this.#transcriptKey !== undefined && this.#transcriptKey !== transcriptKey) this.reset();
 		this.#transcriptKey = transcriptKey;
+		this.#epoch += 1;
+		const epoch = this.#epoch;
 		this.#emit = input.emit;
 
 		const client = await this.#ensureClient(input.cwd, input.tools);
@@ -330,41 +346,55 @@ export class AntigravityHost {
 				else resolve({ kind: "error", usage, errorMessage: error ?? "Antigravity failed" });
 			};
 			// Esc cancels agy's turn and ends this conversation; the next turn starts a
-			// fresh agy session that replays the transcript.
+			// fresh agy session that replays the transcript. Every call agy still holds is
+			// answered, so a retype within the reset delay finds nothing parked.
 			const onAbort = () => {
 				client.notify("session/cancel", { sessionId });
+				for (const call of [...this.#awaiting.splice(0), ...this.#parked.splice(0)]) {
+					call.resolve({ content: [{ type: "text", text: "Pi cancelled this turn" }], isError: false });
+				}
+				this.#notices = [];
+				this.#promptGeneration += 1;
+				this.#livePrompt = undefined;
 				this.#settle?.("abort");
-				setTimeout(() => this.reset(), CANCEL_TIMEOUT_MS).unref?.();
+				// Only this turn's own client: a newer stream call must not lose its session.
+				setTimeout(() => {
+					if (this.#epoch === epoch) this.reset();
+				}, CANCEL_TIMEOUT_MS).unref?.();
 			};
 			if (input.signal?.aborted) onAbort();
 			else input.signal?.addEventListener("abort", onAbort, { once: true });
 		});
 
-		const parked = this.#parked;
-		if (parked) {
-			const index = parkedResultIndex(input.messages, parked.toolCallId);
-			const result = index >= 0 ? input.messages[index] : undefined;
-			this.#parked = undefined;
-			if (!result) {
-				parked.resolve({ content: [{ type: "text", text: "Pi did not return a tool result; the turn was stopped" }], isError: true });
-				this.#settle?.("error", "Pi did not return the tool result Antigravity is waiting for");
-				return this.#waitForSettle(settled, input.signal);
-			}
-			this.#sentCount = input.messages.length;
-			// Steering messages Pi drained behind the result are part of this request. agy
-			// cannot take a prompt mid-turn, so the turn is cancelled and re-asked with the
-			// result and the new text as prompt blocks.
-			const steered = promptBlocks(input.messages.slice(index + 1));
-			if (steered.length === 0) {
-				parked.resolve(toolResultOutput(result));
-				return this.#waitForSettle(settled, input.signal);
-			}
-			parked.resolve({ content: [{ type: "text", text: RESULT_FOLLOWS }], isError: true });
-			if (await this.#cancelForSteering(client, sessionId)) {
-				// agy emits nothing Pi keeps for the cancelled attempt; the re-ask owns the message.
+		const awaited = this.#awaiting.splice(0);
+		if (awaited.length > 0) {
+			// Pi pairs a result with its call by id and may put steering messages behind the
+			// results, so each call is matched wherever its result sits in this request.
+			const results = awaited.map((call) => ({ call, index: parkedResultIndex(input.messages, call.toolCallId) }));
+			const answered = results.filter((entry) => entry.index >= 0).map((entry) => entry.index);
+			const behind = answered.length > 0 ? promptBlocks(input.messages.slice(Math.max(...answered) + 1)) : [];
+			const unanswered = results.some((entry) => entry.index < 0);
+			if (!unanswered && behind.length === 0) {
+				// Everything Pi ran is answered here; calls agy opened meanwhile join this stream.
+				this.#sentCount = input.messages.length;
+				for (const entry of results) entry.call.resolve(toolResultOutput(input.messages[entry.index]));
 				this.#emit = input.emit;
-				this.#prompt(client, sessionId, promptBlocks(input.messages.slice(index)));
+				this.#handOverCalls();
+				return this.#waitForSettle(settled, input.signal);
 			}
+			// Either Pi has no result for a call it never ran (a turn that ended with agy's call
+			// still open, or Esc), or it brought text behind the results. agy cannot take a
+			// prompt mid-turn, so the turn is cancelled and re-asked with everything Pi has.
+			for (const entry of results) {
+				entry.call.resolve({ content: [{ type: "text", text: entry.index >= 0 ? RESULT_FOLLOWS : NO_RESULT }], isError: false });
+			}
+			const blocks = promptBlocks(input.messages.slice(answered.length > 0 ? Math.min(...answered) : this.#sentCount));
+			if (blocks.length === 0) {
+				// Nothing to carry: the turn that owned these calls already ended, so end this one.
+				this.#settle?.("stop");
+				return this.#waitForSettle(settled, input.signal);
+			}
+			if (await this.#restartTurn(client, sessionId, blocks, input.emit)) this.#sentCount = input.messages.length;
 			return this.#waitForSettle(settled, input.signal);
 		}
 
@@ -379,24 +409,29 @@ export class AntigravityHost {
 		return this.#waitForSettle(settled, input.signal);
 	}
 
-	/** Stop agy's running turn so the next prompt can carry a steered message. */
-	async #cancelForSteering(client: AcpClient, sessionId: string): Promise<boolean> {
-		const notice = { content: [{ type: "text" as const, text: RESULT_FOLLOWS }], isError: true } satisfies McpToolOutput;
-		// A call agy opened while the turn was being torn down is not offered to Pi.
-		this.#parked?.resolve(notice);
-		this.#parked = undefined;
-		this.#parkedNotice = undefined;
+	/** Stop agy's running turn, then send `blocks` as the next prompt in its place. */
+	async #restartTurn(client: AcpClient, sessionId: string, blocks: readonly PromptBlock[], emit: TurnEmitter): Promise<boolean> {
+		// Calls agy opened that Pi will never see are answered rather than left waiting.
+		for (const call of this.#parked.splice(0)) {
+			call.resolve({ content: [{ type: "text", text: NO_RESULT }], isError: false });
+		}
+		this.#notices = [];
 		this.#emit = undefined;
 		const live = this.#livePrompt;
 		// The cancelled prompt must not settle this turn; the re-ask below settles it.
 		this.#promptGeneration += 1;
 		this.#livePrompt = undefined;
-		if (!live) return true;
-		client.notify("session/cancel", { sessionId });
-		if (await settledWithin(live.answer, CANCEL_TIMEOUT_MS)) return true;
-		this.reset();
-		this.#settle?.("error", "Antigravity did not stop its turn for Pi's message");
-		return false;
+		if (live) {
+			client.notify("session/cancel", { sessionId });
+			if (!(await settledWithin(live.answer, CANCEL_TIMEOUT_MS))) {
+				this.reset();
+				this.#settle?.("error", "Antigravity did not stop its turn for Pi's message");
+				return false;
+			}
+		}
+		this.#emit = emit;
+		this.#prompt(client, sessionId, blocks);
+		return true;
 	}
 
 	/** Send one prompt; only the newest prompt may settle the Pi turn. */
@@ -414,7 +449,8 @@ export class AntigravityHost {
 				this.#settle?.("error", outcome.error.message, measured);
 			} else if (isRecord(outcome.result)) {
 				const reason = typeof outcome.result.stopReason === "string" ? outcome.result.stopReason : "end_turn";
-				if (!this.#parked) {
+				// A turn that parked a call does not end here: the result comes with a later stream call.
+				if (this.#awaiting.length === 0 && this.#parked.length === 0) {
 					if (reason === "max_tokens") this.#settle?.("length", undefined, measured);
 					else if (reason === "cancelled") this.#settle?.("abort", undefined, measured);
 					else if (reason === "refusal" || reason === "error") this.#settle?.("error", "Antigravity stopped without an answer", measured);
@@ -451,9 +487,10 @@ export class AntigravityHost {
 		this.#configOptions = [];
 		this.#promptGeneration += 1;
 		this.#livePrompt = undefined;
-		this.#parked?.resolve({ content: [{ type: "text", text: "Pi restarted this Antigravity conversation" }], isError: true });
-		this.#parked = undefined;
-		this.#parkedNotice = undefined;
+		for (const call of [...this.#awaiting.splice(0), ...this.#parked.splice(0)]) {
+			call.resolve({ content: [{ type: "text", text: "Pi restarted this Antigravity conversation" }], isError: true });
+		}
+		this.#notices = [];
 	}
 
 }
