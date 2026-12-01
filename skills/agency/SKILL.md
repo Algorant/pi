@@ -44,6 +44,7 @@ The framework is `~/Projects/herdra/FRAMEWORK.md` (layer 3); the rules are globa
 
 - `ceph_start {project, folder, kickoff, label?}`; `manus_start {taskId | brief, label?, worktree?}` (own worktree by default, `worktree:false` for research); `dendra_start {kind:"worker"|"scout"|"researcher", taskId|brief, task, label?}`.
 - A brief is a Task id or plain words; `label` is 2-5 plain words. When you report on a task, set `task` and `state`.
+- **A build brief carries what, how and why.** When the build follows an approved design, the Task (or brief) states what is being built (the chosen option, linked), how (the prior art to port from, by name), and why (the reason that option won, in Algorant's words). Port what prior art already solves; reverse-engineer only a gap none of it covers, and say so in the report. Algorant (2026-12-01): "we don't need to reverse engineer anything ourselves. we have plenty of prior art to draw from. the agent needs full context for what we are building, how, and why."
 - **One ask, one row.** When an ask breaks into several pieces, file them as subtasks of that ask (`--parent <id>`), not as new root asks; only a genuinely separate ask gets its own root Task.
 - **Reviewer:** an opposite-company helper, `dendra_start {kind:"reviewer", task}` with the diff or paths to judge; its verdict is advice, the owner still checks the real thing.
 - Models come from `agent/model-roles.json`; pass `model`/`thinking` only when Algorant asks or the work needs another.
