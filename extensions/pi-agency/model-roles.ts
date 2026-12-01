@@ -92,9 +92,20 @@ function opencodeGoMajorCompany(model: string): string | undefined {
   return company && MAJOR_COMPANIES.has(company) ? company : undefined;
 }
 
+/**
+ * Herdra-only provider (Algorant, 2026-12-01: "herdra (neon high thinking) and its the only thing
+ * allowed to use neon"). Neon is reached through google-antigravity, so no other role's set cell,
+ * fallback list or explicit launch may name that provider.
+ */
+export const HERDRA_ONLY_PROVIDER = "google-antigravity";
+function herdraOnly(model: string, where: string, path: string): void {
+  if (model.startsWith(`${HERDRA_ONLY_PROVIDER}/`)) throw new TypeError(`${path}: ${where} names ${model}; ${HERDRA_ONLY_PROVIDER} (Neon) is for Herdra only`);
+}
+
 function entries(value: unknown, where: string, path: string): readonly RoleEntry[] {
   if (!Array.isArray(value) || value.length === 0) throw new TypeError(`${path}: ${where} must be a non-empty array`);
-  return value.map((item, index) => roleEntry(item, `${where}[${index}]`, path));
+  // Every list is a non-Herdra role's (role fallbacks, review), so none may name the Herdra-only provider.
+  return value.map((item, index) => { const entry = roleEntry(item, `${where}[${index}]`, path); herdraOnly(entry.model, `${where}[${index}]`, path); return entry; });
 }
 
 function modelSets(value: unknown, path: string): Record<string, ModelSet> {
@@ -110,6 +121,7 @@ function modelSets(value: unknown, path: string): Record<string, ModelSet> {
       if (role === "review") parsed.review = entries(set.review, `${where}.review`, path);
       else if (Array.isArray(set[role])) throw new TypeError(`${path}: ${where}.${role} must be one {model, thinking, fast?} object`);
       else parsed[role] = roleEntry(set[role], `${where}.${role}`, path);
+      if (role !== "herdra" && role !== "review") herdraOnly(parsed[role]!.model, `${where}.${role}`, path);
     }
     sets[name] = parsed;
   }
@@ -387,6 +399,7 @@ function ordinaryQuota(entry: RoleEntry, registry: RoleRegistry, path: string): 
  */
 export function resolveExplicitModel(role: RoleName | "review", model: string, thinking: ThinkingLevel | undefined, registry: RoleRegistry, path = modelRolesPath()): { model: string; thinking: ThinkingLevel; quota?: string; quotaCheckedAt?: number } {
   const exact = validateModelIdentifier(model, "model");
+  if (exact.startsWith(`${HERDRA_ONLY_PROVIDER}/`)) throw new Error(`Model ${exact} is for Herdra only (Algorant: Herdra is "the only thing allowed to use neon"); a ${role} cannot be launched on it.`);
   const routed = opencodeGoMajorCompany(exact);
   if (routed) throw new Error(`Model ${exact} routes ${routed} through opencode-go; Anthropic, OpenAI and xAI models go direct, so it cannot be selected.`);
   const level = thinking ?? roleDefaultThinking(role, path);
