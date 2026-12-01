@@ -151,8 +151,9 @@ function toolResultOutput(message: Message): McpToolOutput {
 	const isError = (message as { isError?: boolean }).isError === true;
 	const content: McpContent[] = [];
 	const text = messageText(message);
+	const images = messageImages(message);
 	if (text) content.push({ type: "text", text });
-	for (const image of messageImages(message)) content.push({ type: "image", mimeType: image.mimeType, data: image.data });
+	if (images.length > 0) content.push({ type: "text", text: "Pi delivers the tool result's images in its next message" });
 	if (!content.length) content.push({ type: "text", text: isError ? "Tool failed with no output" : "Tool finished with no output" });
 	return { content, ...(isError ? { isError: true } : {}) };
 }
@@ -381,7 +382,8 @@ export class AntigravityHost {
 			const answered = results.filter((entry) => entry.index >= 0).map((entry) => entry.index);
 			const behind = answered.length > 0 ? promptBlocks(input.messages.slice(Math.max(...answered) + 1)) : [];
 			const unanswered = results.some((entry) => entry.index < 0);
-			if (!unanswered && behind.length === 0) {
+			const hasResultImages = results.some((entry) => entry.index >= 0 && messageImages(input.messages[entry.index]).length > 0);
+			if (!unanswered && behind.length === 0 && !hasResultImages) {
 				// Everything Pi ran is answered here; calls agy opened meanwhile join this stream.
 				this.#sentCount = input.messages.length;
 				for (const entry of results) entry.call.resolve(toolResultOutput(input.messages[entry.index]));
@@ -389,11 +391,13 @@ export class AntigravityHost {
 				this.#handOverCalls();
 				return this.#waitForSettle(settled, input.signal);
 			}
-			// Either Pi has no result for a call it never ran (a turn that ended with agy's call
-			// still open, or Esc), or it brought text behind the results. agy cannot take a
-			// prompt mid-turn, so the turn is cancelled and re-asked with everything Pi has.
+			// A result image also needs the re-ask: MCP tool results do not reliably carry
+			// their pixels to agy, so answer with a pointer and replay the result as prompt
+			// blocks below. agy cannot take a prompt mid-turn, so cancel and re-ask here.
 			for (const entry of results) {
-				entry.call.resolve({ content: [{ type: "text", text: entry.index >= 0 ? RESULT_FOLLOWS : NO_RESULT }], isError: false });
+				const hasImages = entry.index >= 0 && messageImages(input.messages[entry.index]).length > 0;
+				const text = entry.index < 0 ? NO_RESULT : hasImages ? "Pi delivers the tool result's images in its next message" : RESULT_FOLLOWS;
+				entry.call.resolve({ content: [{ type: "text", text }], isError: false });
 			}
 			const blocks = promptBlocks(input.messages.slice(answered.length > 0 ? Math.min(...answered) : this.#sentCount));
 			if (blocks.length === 0) {
