@@ -8,6 +8,12 @@ Pi holds no Google credential. agy performs the Google sign-in in its own store,
 
 `/login google-antigravity` only confirms that agy itself is signed in: `login()` runs `agy models` (60s bound) and succeeds when it exits 0 and prints a `gemini-` model (`agy.ts`). It adds no second account and grants nothing. `refreshToken()` re-confirms the same marker rather than renewing a token, and the marker's expiry (8.6e15) is effectively never.
 
+## Pi's system prompt goes in the one append slot
+
+agy builds its own harness prompt in-process and ACP 1.5.21 can only extend it: `initialize` advertises `_meta.antigravity.systemPrompt.append` alone, the binary rejects anything else (`missing 'append' key`), and there is no replace field. Its custom agent definition does expose `excludeDefaultComponents: true`, which opts out of agy's default prompt sections and built-in tools while preserving post-invocation hooks. This is the mechanism used by oh-my-pi's Antigravity provider (`packages/ai/src/providers/antigravity-cli/agent.md` line 7), and this provider sets the same flag in `writeSessionAgent` (`agy.ts`). The exact sections omitted were not isolated one by one; the flag's documented effect is default sections and built-in tools. The Pi bridge remains separately configured through `mcpServers` and `tools: { eager: true }`.
+
+`host.ts` sends Pi's whole system prompt to the append slot at `session/new` (`#sessionAppendix`), followed by the session's tool list and any full descriptions agy will not take in the declarations. Pi's system prompt is part of the host's session identity: if it changes, `turn()` resets that agy session and re-creates it with the updated prompt rather than leaving old instructions in a live conversation. The append marker was confirmed by an ACP run: the model ended with `SYSTEM-APPEND-TEST` as requested by the appended instruction. With `excludeDefaultComponents` set, a second ACP run ended with `EXCLUDE-TEST` from its appended instruction. agy's own remaining generic instructions cannot be replaced via ACP; the exclude flag removes default sections, not the whole harness.
+
 ## Tools: one loopback bridge, Pi executes everything
 
 agy's own file, shell and web tools are off, and every tool call is Pi's:

@@ -180,6 +180,7 @@ export class AntigravityHost {
 	#agent: string | undefined;
 	#sessionId: string | undefined;
 	#transcriptKey: number | undefined;
+	#systemPromptKey: string | undefined;
 	#sentCount = 0;
 	#configured: { model?: string; effort?: string } = {};
 	/** agy's bridge calls not yet handed to Pi, oldest first. */
@@ -314,15 +315,17 @@ export class AntigravityHost {
 	async turn(input: TurnInput): Promise<TurnResult> {
 		const first = input.messages[0];
 		const transcriptKey = first ? (first as { timestamp?: number }).timestamp ?? 0 : 0;
-		if (this.#transcriptKey !== undefined && this.#transcriptKey !== transcriptKey) this.reset();
+		if ((this.#transcriptKey !== undefined && this.#transcriptKey !== transcriptKey)
+			|| (this.#systemPromptKey !== undefined && this.#systemPromptKey !== input.systemPrompt)) this.reset();
 		this.#transcriptKey = transcriptKey;
+		this.#systemPromptKey = input.systemPrompt;
 		this.#epoch += 1;
 		const epoch = this.#epoch;
 		this.#emit = input.emit;
 
 		const client = await this.#ensureClient(input.cwd, input.tools);
 		if (!this.#sessionId) {
-			const session = await client.newSession(input.cwd, this.#toolsDescription(input.tools));
+			const session = await client.newSession(input.cwd, this.#sessionAppendix(input.systemPrompt, input.tools));
 			this.#sessionId = session.sessionId as string;
 			const sessionId = this.#sessionId;
 			void client.exited.then(() => {
@@ -470,6 +473,17 @@ export class AntigravityHost {
 		return result;
 	}
 
+	/**
+	 * Everything Pi appends after agy's own prompt, which agy only ever extends: Pi's system
+	 * prompt decides how the session behaves, so it comes first, and the tool list and the
+	 * catalog agy will not take in the declarations follow it.
+	 */
+	#sessionAppendix(systemPrompt: string, tools: readonly Tool[]): string {
+		const description = this.#toolsDescription(tools);
+		const prompt = systemPrompt.trim();
+		return prompt ? `${prompt}\n\n# Pi's tools in this session\n\n${description}` : description;
+	}
+
 	#toolsDescription(tools: readonly Tool[]): string {
 		if (!tools.length) return "No tools are available for this turn.";
 		const list = `Available tools, all executed by Pi: ${tools.map((tool) => tool.name).join(", ")}.`;
@@ -492,6 +506,8 @@ export class AntigravityHost {
 		if (this.#agent) void removeSessionAgent(this.#agent).catch(() => undefined);
 		this.#agent = undefined;
 		this.#sessionId = undefined;
+		this.#transcriptKey = undefined;
+		this.#systemPromptKey = undefined;
 		this.#sentCount = 0;
 		this.#configured = {};
 		this.#configOptions = [];

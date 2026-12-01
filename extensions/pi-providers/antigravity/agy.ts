@@ -289,6 +289,7 @@ export async function writeSessionAgent(bridge: BridgeServer): Promise<string> {
 		mainAgent: true,
 		subagent: false,
 		inheritCustomizations: false,
+		excludeDefaultComponents: true,
 		tools: [],
 		mcpServers: [{
 			name: MCP_SERVER_NAME,
