@@ -218,7 +218,9 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
   if (params.kind === "request" && params.task && !target.includes("/")) {
     try {
       const recipient = await hcJson(["get", target]);
-      const starter = recipient.labels?.starter;
+      // Only a task-bound child (a Worker or manus carrying its own task= label) is rebound; a Ceph works
+      // many tasks on its board and binding it to one would refuse its state on the others (task-900).
+      const starter = recipient.labels?.kind === "ceph" || typeof recipient.labels?.task !== "string" ? undefined : recipient.labels.starter;
       const senderRoute = `${machine}/${own.terminal}`;
       const isStarter = typeof starter === "string" && (starter === own.terminal || starter === self.name || starter === senderRoute ||
         (starter.includes("/") ? starter === senderRoute || starter === `${machine}/${self.name}` : (await hcFind(starter))?.address === own.terminal));
