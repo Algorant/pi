@@ -157,7 +157,12 @@ export function deliveryHint(status: TargetStatus, interruptOutcome?: InterruptO
 export async function sendAgentMessage(context: ExtensionContext, params: SendParams, verifiedState?: VerifiedState): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome; rebound?: string }> {
   if (!params.terminal) throw new Error("agent_send requires terminal: an HC terminal id/name or machine/terminal.");
   if (params.task !== undefined && !/^[^:\s]+:task-[0-9]+$/.test(params.task)) throw new Error('task must match <board>:<task-N>, e.g. "home:task-16".');
-  if (params.state !== undefined && !["working", "delivered", "blocked", "done"].includes(params.state)) throw new Error('state must be "working", "delivered", "blocked", or "done".');
+  if (params.state !== undefined && !["working", "delivered", "blocked", "done", "pending"].includes(params.state)) throw new Error('state must be "working", "delivered", "blocked", "done", or "pending".');
+  if (params.state === "pending") {
+    const first = params.body.split(/\r?\n/, 1)[0] ?? "";
+    const cut = first.lastIndexOf(" · ");
+    if (cut < 0 || !first.slice(0, cut).trim() || !first.slice(cut + 3).trim()) throw new Error('state pending requires a first-line note "<what it waits for> · <who owes it>".');
+  }
   if (params.state === "blocked" && !params.body.split(/\r?\n/, 1)[0]?.trim()) throw new Error("state blocked requires a non-empty first-line note naming the action and who owes it.");
   if (!process.env.HC_TERMINAL_ID) throw new Error("agent_send requires a Pi running in an HC terminal (HC_TERMINAL_ID is unset).");
   const [own, self] = await Promise.all([hcAddress(process.env.HC_TERMINAL_ID), hcJson(["get", process.env.HC_TERMINAL_ID])]);

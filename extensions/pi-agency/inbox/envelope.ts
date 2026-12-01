@@ -46,7 +46,7 @@ export type Envelope = {
   /** `<board>:<task-N>`: the task linked to this message. */
   task?: string;
   /** Task state conveyed by this message. */
-  state?: "working" | "delivered" | "blocked" | "done";
+  state?: "working" | "delivered" | "blocked" | "done" | "pending";
   /** The sender's executor authority was checked before this state was queued. */
   stateVerified?: boolean;
   /** Authority used to verify the sender's task-state update. */
