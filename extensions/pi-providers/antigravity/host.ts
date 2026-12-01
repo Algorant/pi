@@ -39,6 +39,11 @@ type ParkedCall = {
 	resolve(output: McpToolOutput): void;
 };
 
+type LivePrompt = { generation: number; answer: Promise<unknown> };
+
+/** What agy is told about a result Pi delivers in the prompt that follows the cancellation. */
+const RESULT_FOLLOWS = "Pi delivers this tool result in its next message";
+
 function emptyUsage(): TurnUsage {
 	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
@@ -87,6 +92,33 @@ function promptBlocks(messages: readonly Message[]): PromptBlock[] {
 	return blocks;
 }
 
+/**
+ * The tool result Pi ran for the parked call. Pi pairs a result with its call by id and
+ * may append steering messages behind it in the same request, so the result is never
+ * assumed to be the last message.
+ */
+function parkedResultIndex(messages: readonly Message[], toolCallId: string | undefined): number {
+	if (!toolCallId) return -1;
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		const message = messages[index];
+		if (message.role === "toolResult" && (message as { toolCallId?: string }).toolCallId === toolCallId) return index;
+	}
+	return -1;
+}
+
+async function settledWithin(answer: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<boolean>((resolve) => {
+		timer = setTimeout(() => resolve(false), timeoutMs);
+		timer.unref?.();
+	});
+	try {
+		return await Promise.race([answer.then(() => true, () => true), timeout]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
 function toolResultOutput(message: Message): McpToolOutput {
 	const isError = (message as { isError?: boolean }).isError === true;
 	const content: McpContent[] = [];
@@ -124,6 +156,8 @@ export class AntigravityHost {
 	#configured: { model?: string; effort?: string } = {};
 	#parked: ParkedCall | undefined;
 	#parkedNotice: { toolCallId: string; name: string; args: Record<string, unknown> } | undefined;
+	#livePrompt: LivePrompt | undefined;
+	#promptGeneration = 0;
 	#emit: TurnEmitter | undefined;
 	#configOptions: Record<string, unknown>[] = [];
 
@@ -284,8 +318,8 @@ export class AntigravityHost {
 
 		const parked = this.#parked;
 		if (parked) {
-			const last = input.messages[input.messages.length - 1];
-			const result = last?.role === "toolResult" ? last : undefined;
+			const index = parkedResultIndex(input.messages, parked.toolCallId);
+			const result = index >= 0 ? input.messages[index] : undefined;
 			this.#parked = undefined;
 			if (!result) {
 				parked.resolve({ content: [{ type: "text", text: "Pi did not return a tool result; the turn was stopped" }], isError: true });
@@ -293,7 +327,20 @@ export class AntigravityHost {
 				return this.#waitForSettle(settled, input.signal);
 			}
 			this.#sentCount = input.messages.length;
-			parked.resolve(toolResultOutput(result));
+			// Steering messages Pi drained behind the result are part of this request. agy
+			// cannot take a prompt mid-turn, so the turn is cancelled and re-asked with the
+			// result and the new text as prompt blocks.
+			const steered = promptBlocks(input.messages.slice(index + 1));
+			if (steered.length === 0) {
+				parked.resolve(toolResultOutput(result));
+				return this.#waitForSettle(settled, input.signal);
+			}
+			parked.resolve({ content: [{ type: "text", text: RESULT_FOLLOWS }], isError: true });
+			if (await this.#cancelForSteering(client, sessionId)) {
+				// agy emits nothing Pi keeps for the cancelled attempt; the re-ask owns the message.
+				this.#emit = input.emit;
+				this.#prompt(client, sessionId, promptBlocks(input.messages.slice(index)));
+			}
 			return this.#waitForSettle(settled, input.signal);
 		}
 
@@ -304,26 +351,53 @@ export class AntigravityHost {
 			return this.#waitForSettle(settled, input.signal);
 		}
 		this.#sentCount = input.messages.length;
-		void client
-			.request("session/prompt", { sessionId, prompt: blocks })
-			.then((result) => ({ result }), (error: Error) => ({ error }))
-			.then((outcome) => {
-				// The prompt answers once, at the end of the whole agy turn: its usage
-				// belongs to the Pi message that finishes the turn.
-				const measured = usageFrom(outcome.result);
-				if (outcome.error) {
-					this.#settle?.("error", outcome.error.message, measured);
-				} else if (isRecord(outcome.result)) {
-					const reason = typeof outcome.result.stopReason === "string" ? outcome.result.stopReason : "end_turn";
-					if (!this.#parked) {
-						if (reason === "max_tokens") this.#settle?.("length", undefined, measured);
-						else if (reason === "cancelled") this.#settle?.("abort", undefined, measured);
-						else if (reason === "refusal" || reason === "error") this.#settle?.("error", "Antigravity stopped without an answer", measured);
-						else this.#settle?.("stop", undefined, measured);
-					}
-				}
-			});
+		this.#prompt(client, sessionId, blocks);
 		return this.#waitForSettle(settled, input.signal);
+	}
+
+	/** Stop agy's running turn so the next prompt can carry a steered message. */
+	async #cancelForSteering(client: AcpClient, sessionId: string): Promise<boolean> {
+		const notice = { content: [{ type: "text" as const, text: RESULT_FOLLOWS }], isError: true } satisfies McpToolOutput;
+		// A call agy opened while the turn was being torn down is not offered to Pi.
+		this.#parked?.resolve(notice);
+		this.#parked = undefined;
+		this.#parkedNotice = undefined;
+		this.#emit = undefined;
+		const live = this.#livePrompt;
+		// The cancelled prompt must not settle this turn; the re-ask below settles it.
+		this.#promptGeneration += 1;
+		this.#livePrompt = undefined;
+		if (!live) return true;
+		client.notify("session/cancel", { sessionId });
+		if (await settledWithin(live.answer, CANCEL_TIMEOUT_MS)) return true;
+		this.reset();
+		this.#settle?.("error", "Antigravity did not stop its turn for Pi's message");
+		return false;
+	}
+
+	/** Send one prompt; only the newest prompt may settle the Pi turn. */
+	#prompt(client: AcpClient, sessionId: string, blocks: readonly PromptBlock[]): void {
+		const generation = ++this.#promptGeneration;
+		const answer = client.request("session/prompt", { sessionId, prompt: blocks });
+		this.#livePrompt = { generation, answer };
+		void answer.then((result) => ({ result }), (error: Error) => ({ error })).then((outcome) => {
+			if (generation !== this.#promptGeneration) return;
+			if (this.#livePrompt?.generation === generation) this.#livePrompt = undefined;
+			// The prompt answers once, at the end of the whole agy turn: its usage
+			// belongs to the Pi message that finishes the turn.
+			const measured = usageFrom(outcome.result);
+			if (outcome.error) {
+				this.#settle?.("error", outcome.error.message, measured);
+			} else if (isRecord(outcome.result)) {
+				const reason = typeof outcome.result.stopReason === "string" ? outcome.result.stopReason : "end_turn";
+				if (!this.#parked) {
+					if (reason === "max_tokens") this.#settle?.("length", undefined, measured);
+					else if (reason === "cancelled") this.#settle?.("abort", undefined, measured);
+					else if (reason === "refusal" || reason === "error") this.#settle?.("error", "Antigravity stopped without an answer", measured);
+					else this.#settle?.("stop", undefined, measured);
+				}
+			}
+		});
 	}
 
 	async #waitForSettle(settled: Promise<TurnResult>, signal?: AbortSignal): Promise<TurnResult> {
@@ -348,6 +422,8 @@ export class AntigravityHost {
 		this.#sentCount = 0;
 		this.#configured = {};
 		this.#configOptions = [];
+		this.#promptGeneration += 1;
+		this.#livePrompt = undefined;
 		this.#parked?.resolve({ content: [{ type: "text", text: "Pi restarted this Antigravity conversation" }], isError: true });
 		this.#parked = undefined;
 		this.#parkedNotice = undefined;

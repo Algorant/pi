@@ -46,9 +46,11 @@ Quota is agy's own status line, the same one its CLI shows; Pi never reads a Goo
 
 1. agy calls a bridged tool; `bridge.ts` forwards `tools/call` to `#parkToolCall`, which parks the call and remembers the name and arguments.
 2. agy's `mcp_pi_<name>` `tool_call` update arrives; `#finishParkedTurn` matches it, records agy's `toolCallId`, pushes Pi's `toolcall_*` events with the parked arguments and settles the Pi stream as `toolUse` (`host.ts`, `stream.ts`).
-3. Pi runs the tool and makes its next stream call whose last message is that `toolResult`; `host.ts` resolves the parked MCP call with its text and images and waits for the same ACP turn to continue.
+3. Pi runs the tool and makes its next stream call; `host.ts` finds the `toolResult` for the parked call by its `toolCallId` anywhere in the request and resolves the parked MCP call with its text and images, then waits for the same ACP turn to continue.
 
-Only one call can be parked: a second concurrent call is answered with the error text "Pi is already running a tool for this turn", and a stream call without a trailing `toolResult` answers the waiting agy turn with an error and fails the Pi turn. A `session/prompt` result without a parked call settles as `stop`, `length` (`max_tokens`) or an error, and pending text and images are forwarded as ACP prompt blocks in transcript order with role labels (`host.ts`, `promptBlocks`).
+Pi pairs a result with its call by id, never by position: a steering message drained after the tool batch arrives in that same request behind the result, and a batch can also carry results for calls this provider never made. So the result is matched by id, and anything Pi appended after it (steering text, images, another result, a tool-change note) is part of that request. agy cannot take a second `session/prompt` while a turn is running, so that trailing text is delivered by cancelling the running turn and re-asking with the tool result and the new text as labelled prompt blocks; agy is told over the bridge that the result follows (`RESULT_FOLLOWS` in `host.ts`). The cancelled attempt's own output is dropped, and a re-ask keeps the Pi stream alive, so the steering text is answered in the turn that carried it.
+
+Only one call can be parked: a second concurrent call is answered with the error text "Pi is already running a tool for this turn". A stream call with no `toolResult` for the parked call at all answers the waiting agy turn with an error and fails the Pi turn. A `session/prompt` result without a parked call settles as `stop`, `length` (`max_tokens`) or an error, and pending text and images are forwarded as ACP prompt blocks in transcript order with role labels (`host.ts`, `promptBlocks`).
 
 ## Cancellation
 
@@ -59,6 +61,7 @@ agy's permission requests and other server-to-client requests can carry string J
 ## Known limits
 
 - agy holds the conversation while its session lives: Pi sends only new messages. After a reset (Esc, a new conversation, a Pi restart) the first turn replays Pi's transcript as labelled text, so agy loses its own thinking and tool-step detail from earlier turns.
+- A message steered in behind a tool result cancels that agy turn before its answer is kept, so any agy output produced in the moment between the tool result and the cancellation is discarded; the re-ask starts from the result itself.
 - The model list is read at startup and on `/model refresh`; new agy families do not appear until then.
 - There is no Google-credential path at all. Pi cannot sign in, refresh or prove the Google account; if agy is signed out, `/login google-antigravity` fails with the instruction to run `agy` first (`agy.ts`).
 - The picker exposes only the Gemini pool and the Orchestrator variants; the Claude/GPT pool is deliberately absent.
@@ -66,4 +69,4 @@ agy's permission requests and other server-to-client requests can carry string J
 
 ## Prior art
 
-The tool-turn handoff (end the Pi message as `toolUse` when agy's MCP call arrives, resolve the parked call from the next stream's `toolResult`) follows the design of [teededung/pi-agy-provider](https://github.com/teededung/pi-agy-provider) (MIT) and oh-my-pi's `antigravity-cli` provider; the agent definition that switches agy's own tools off follows oh-my-pi's. No code was copied; this provider was written for Pi's own provider shape.
+The tool-turn handoff (end the Pi message as `toolUse` when agy's MCP call arrives, resolve the parked call from the next stream's `toolResult`) follows the design of [teededung/pi-agy-provider](https://github.com/teededung/pi-agy-provider) (MIT) and oh-my-pi's `antigravity-cli` provider; the agent definition that switches agy's own tools off follows oh-my-pi's. Matching the result by `toolCallId` and cancelling the turn to re-ask with steering text follows both: pi-agy-provider resolves bridge results by scanning the context for a matching id, and omp-antigravity (`matchContinuation` and `#cancelPrompt` in its `session.ts`) cancels the live prompt and re-prompts with the tool results plus the trailing messages. No code was copied; this provider was written for Pi's own provider shape.
