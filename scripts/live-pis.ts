@@ -234,9 +234,9 @@ export async function livePis(): Promise<LivePiInventory> {
       pi.loadedRevision = revision(current.labels?.["pi.resources"]);
       pi.shortLived = !reloadOwner(current);
       pi.reloadCapable = !pi.shortLived && current.labels?.["pi.reload"] === "1";
-      pi.modelCapable = !pi.shortLived && current.labels?.["pi.model-control"] === "1";
+      pi.modelCapable = current.labels?.["pi.model-control"] === "1";
       pi.explicit = label(current.labels?.["pi.explicit"]);
-      pi.cutoverCapable = !pi.shortLived && !pi.explicit && current.labels?.["pi.cutover"] === "1";
+      pi.cutoverCapable = !pi.explicit && current.labels?.["pi.cutover"] === "1";
       pi.background = piBackground(current) ?? null;
       pi.session = label(current.labels?.["pi.session"]);
       if (pi.status === "unknown") pi.error = "Native Pi status is unknown.";
@@ -252,20 +252,36 @@ export async function livePis(): Promise<LivePiInventory> {
  * One terminal a cutover may address: live, foreground, a long-lived Pi owner with both protocol receivers
  * loaded. An explicitly launched Pi is addressable only to restore its own pair (`requested`), never to move.
  */
-async function cutoverEndpoint(terminal: string, name: string, requested?: ModelChoice): Promise<{ core: string; terminal: string; label: string }> {
-  const endpoint = await hcEndpoint(terminal);
+async function cutoverEndpoint(terminal: string, name: string, requested?: ModelChoice, authority: "set" | "direct" = "set"): Promise<{ core: string; terminal: string; label: string; explicit: string | null }> {
+  let endpoint: { core: string; terminal: string; record: any };
+  const slash = terminal.indexOf("/");
+  if (slash < 0) endpoint = await hcEndpoint(terminal);
+  else {
+    const machineName = terminal.slice(0, slash);
+    const machine = await hcMachine(machineName);
+    const record = await hcJson(["get", terminal, "--json"]);
+    if (record.state !== "live") throw new Error(`HC terminal ${terminal} is ${record.state}; resolve its current live name/address with hc ls.`);
+    const address = coreId(machineName, record.address);
+    if (typeof address !== "string" || !address) throw new Error(`hc get ${terminal} did not return a terminal address.`);
+    endpoint = { core: machine.id, terminal: address, record };
+  }
   const record = endpoint.record;
   const explicit = typeof record.labels?.["pi.explicit"] === "string" ? record.labels["pi.explicit"] : "";
   const why = record.status?.app !== "pi" ? "is not a live Pi terminal"
-    : !reloadOwner(record) ? "is a short-lived child/Worker, not a durable cutover endpoint"
-      : piBackground(record) ? `is stopped or a background job of its shell (terminal foreground: ${piBackground(record)})`
-        : record.labels?.["pi.model-control"] !== "1" ? "has no typed model receiver loaded (needs one ordinary /reload)"
-          : explicit ? (!requested || `${requested.model}:${requested.thinking}` === explicit ? "" : `was launched with the explicit model ${explicit}, which is never cut over`)
-            : record.labels?.["pi.cutover"] !== "1" ? "has no grouped cutover receipts consumer loaded (needs one ordinary /reload)"
+    : piBackground(record) ? `is stopped or a background job of its shell (terminal foreground: ${piBackground(record)})`
+      : record.labels?.["pi.model-control"] !== "1" ? "has no typed model receiver loaded (needs one ordinary /reload)"
+        : authority === "set" && explicit ? `is pinned to its explicit model ${explicit}`
+          : authority === "set" && record.labels?.["pi.cutover"] !== "1" ? "has no grouped cutover receipts consumer loaded (needs one ordinary /reload)"
+            : authority === "direct" && explicit && requested && `${requested.model}:${requested.thinking}` !== explicit ? `was launched with the explicit model ${explicit}; use --release or request that exact pair`
               : "";
   if (why) throw new Error(`${name} ${terminal} ${why}.`);
   const label = typeof record.labels?.label === "string" && record.labels.label ? record.labels.label : terminal;
-  return { core: endpoint.core, terminal: endpoint.terminal, label };
+  return { core: endpoint.core, terminal: endpoint.terminal, label, explicit: explicit || null };
+}
+
+/** Resolve and validate one sender target before any operation is opened. */
+export async function inspectModelTarget(terminal: string, authority: "set" | "direct", requested?: ModelChoice): Promise<{ core: string; terminal: string; label: string; explicit: string | null }> {
+  return cutoverEndpoint(terminal, `target`, requested, authority);
 }
 
 /**
@@ -273,15 +289,16 @@ async function cutoverEndpoint(terminal: string, name: string, requested?: Model
  * written; an empty plan is a map-only change (undefined). Then drop one typed notice into the caller
  * Pi's own existing inbox, which records the card in its own session (no second store).
  */
-export async function openCutover(targets: CutoverTarget[], options: { completion?: "silent" | "requested" } = {}): Promise<CutoverOperation | undefined> {
+export async function openCutover(targets: CutoverTarget[], options: { completion?: "silent" | "requested"; authority?: "set" | "direct" } = {}): Promise<CutoverOperation | undefined> {
   if (!isHc()) throw new Error("openCutover needs a native hc terminal (HC_TERMINAL_ID).");
   if (targets.length === 0) return undefined;
   const operation: CutoverOperation = { id: uniqueId("cut-", 8), targets, completion: options.completion ?? "silent" };
   const invalid = operationError(operation);
   if (invalid) throw new Error(`Invalid cutover operation: ${invalid}`);
-  const caller = await cutoverEndpoint(process.env.HC_TERMINAL_ID!, "caller");
+  const authority = options.authority ?? "set";
+  const caller = await cutoverEndpoint(process.env.HC_TERMINAL_ID!, "caller", undefined, "direct");
   for (const target of targets) {
-    const actual = await cutoverEndpoint(target.terminal, `planned target ${target.label}`, target.requested);
+    const actual = await cutoverEndpoint(target.terminal, `planned target ${target.label}`, target.requested, authority);
     if (actual.core !== target.core) throw new Error(`planned target ${target.label} ${target.terminal} is on core ${actual.core}, not the planned ${target.core}.`);
   }
   const env: Envelope = {
@@ -327,9 +344,9 @@ async function targetAddress(route: string): Promise<Envelope["to"]> {
  * and choice; ordinary requests use authority `set`. The send is journaled BEFORE transport; a failed
  * transport keeps it with the existing `fail`.
  */
-export async function requestModel(target: string, request: ModelChoice, operation: CutoverOperation): Promise<{ id: string; route: string }> {
+export async function requestModel(target: string, request: ModelChoice, operation: CutoverOperation, options: { authority?: "set" | "direct"; release?: true } = {}): Promise<{ id: string; route: string }> {
   if (!isHc()) throw new Error("requestModel needs a native hc terminal (HC_TERMINAL_ID).");
-  const control: ModelControl = { type: "pi-model", ...request, authority: "set", operation };
+  const control: ModelControl = { type: "pi-model", ...request, authority: options.authority ?? "set", ...(options.release ? { release: true } : {}), operation };
   const invalid = modelControlError(control) ?? operationError(operation);
   if (invalid) throw new Error(`Invalid model request: ${invalid}`);
   const own = await hcAddress(process.env.HC_TERMINAL_ID!);
@@ -338,9 +355,12 @@ export async function requestModel(target: string, request: ModelChoice, operati
   if (!planned) throw new Error(`${target} is not a planned target of cutover ${operation.id}; nothing was queued.`);
   if (planned.requested.model !== control.model || planned.requested.thinking !== control.thinking || planned.requested.fast !== control.fast) throw new Error(`Model request for ${target} differs from its planned request; nothing was queued.`);
   const current = await hcJson(["get", target, "--json"]);
-  // An explicit Pi has no pi.cutover label; openCutover already admitted it only for its own pair.
-  const cutoverReady = current.labels?.["pi.cutover"] === "1" || current.labels?.["pi.explicit"] === `${control.model}:${control.thinking}`;
-  if (current.labels?.["pi.model-control"] !== "1" || !cutoverReady) throw new Error(`${target} does not advertise both pi.model-control=1 and pi.cutover=1 (reload it first); nothing was queued.`);
+  // Direct requests pin the chosen pair; set requests require the cutover consumer and cannot move a pin.
+  const explicit = current.labels?.["pi.explicit"];
+  const authorized = control.authority === "direct"
+    ? (!explicit || explicit === `${control.model}:${control.thinking}`)
+    : (!explicit && current.labels?.["pi.cutover"] === "1");
+  if (current.state !== "live" || current.status?.app !== "pi" || current.labels?.["pi.model-control"] !== "1" || !authorized || piBackground(current)) throw new Error(`${target} is not a live, foreground Pi with the required model-control authority (reload it first); nothing was queued.`);
   const body = `Switch to ${control.model} · thinking ${control.thinking} · fast ${control.fast ? "on" : "off"} from the next provider request${operation ? ` for cutover ${operation.id}` : ""}.\nTyped control, not model instructions.`;
   const env: Envelope = {
     v: 1, id: newId(), at: new Date().toISOString(), kind: "request", reply_to: null,

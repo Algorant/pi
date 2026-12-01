@@ -1,0 +1,114 @@
+#!/usr/bin/env bun
+/** Send a grouped, typed model switch to live native Pis. */
+import { ModelRegistry, ModelRuntime, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { modelControlError, newId, operationError, type CutoverOperation, type CutoverTarget, type ModelChoice } from "../extensions/pi-agency/inbox/envelope.ts";
+import { resolveExplicitModel } from "../extensions/pi-agency/model-roles.ts";
+import { THINKING_LEVELS, validateModelIdentifier } from "../extensions/pi-agency/subagents/profile.ts";
+import { inspectModelTarget, openCutover, recordCutoverSendFailure, requestModel } from "./live-pis.ts";
+
+const USAGE = `Usage:
+  model-switch <terminal|machine/terminal>… --model <provider/id> --thinking <level> [--fast on|off] [--set]
+  model-switch --release <terminal|machine/terminal>…
+
+Direct is the default: it switches and pins each Pi to the requested pair.
+--set applies the requested model without pinning (and is refused for pinned Pis).
+--release restores a Pi's explicitly pinned model pair and removes that pin.
+All targets are preflighted before any operation or request is queued; run inside an hc Pi terminal.`;
+
+function fail(message: string): never {
+  console.error(`model-switch: ${message}\n${USAGE}`);
+  process.exit(2);
+}
+
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+let model: string | undefined;
+let thinking: string | undefined;
+let fast = false;
+let authority: "set" | "direct" = "direct";
+let release = false;
+const targets: string[] = [];
+for (let i = 0; i < args.length; i += 1) {
+  const arg = args[i]!;
+  if (arg === "--model") {
+    if (model !== undefined || !args[i + 1]) fail("--model must be given once with a value");
+    model = args[++i]!;
+  } else if (arg === "--thinking") {
+    if (thinking !== undefined || !args[i + 1]) fail("--thinking must be given once with a value");
+    thinking = args[++i]!;
+  } else if (arg === "--fast") {
+    if (!args[i + 1] || !["on", "off"].includes(args[i + 1]!)) fail("--fast must be on or off");
+    fast = args[++i] === "on";
+  } else if (arg === "--set") {
+    if (authority === "set") fail("--set given twice");
+    authority = "set";
+  } else if (arg === "--release") {
+    if (release) fail("--release given twice");
+    release = true;
+  } else if (arg.startsWith("--")) fail(`unknown option ${JSON.stringify(arg)}`);
+  else targets.push(arg);
+}
+if (!targets.length) fail("at least one target is required");
+if (new Set(targets).size !== targets.length) fail("a target was given more than once");
+if (release ? model !== undefined || thinking !== undefined || authority !== "direct" : model === undefined || thinking === undefined) {
+  fail(release ? "--release takes targets only; do not combine it with a model, thinking level, or --set" : "--model and --thinking are required unless using --release");
+}
+let requested: ModelChoice | undefined;
+try {
+  if (model !== undefined) {
+    model = validateModelIdentifier(model, "model");
+    if (!THINKING_LEVELS.has(thinking as never)) throw new Error(`thinking must be one of ${[...THINKING_LEVELS].join(", ")}`);
+    requested = { model, thinking: thinking!, fast };
+    const invalid = modelControlError({ type: "pi-model", ...requested, authority, operation: { id: "cut-00000000", completion: "requested", targets: [{ core: "preflight", terminal: "preflight", label: "preflight", requested }] } });
+    if (invalid) throw new Error(invalid);
+  }
+} catch (error) { fail(error instanceof Error ? error.message : String(error)); }
+if (!process.env.HC_TERMINAL_ID) fail("must run in an hc Pi terminal so acknowledgements reach the caller's inbox");
+
+try {
+  const runtime = await ModelRuntime.create();
+  const registry = new ModelRegistry(runtime);
+  const available = (choice: ModelChoice) => {
+    const separator = choice.model.indexOf("/");
+    const catalog = registry.find(choice.model.slice(0, separator), choice.model.slice(separator + 1));
+    if (!catalog) throw new Error(`Model ${choice.model} is not in the model catalog.`);
+    if (!registry.hasConfiguredAuth(catalog)) throw new Error(`No credentials for provider ${catalog.provider}.`);
+    if (authority === "set") resolveExplicitModel("worker", choice.model, choice.thinking as never, registry);
+  };
+
+  // Resolve and validate the entire target set before opening the caller's operation card.
+  const resolved: Array<{ route: string; target: CutoverTarget; choice: ModelChoice }> = [];
+  for (const route of targets) {
+    const endpoint = await inspectModelTarget(route, authority, requested);
+    let choice = requested;
+    if (release) {
+      if (!endpoint.explicit) throw new Error(`${route} is not pinned; --release has nothing to release.`);
+      const separator = endpoint.explicit.lastIndexOf(":");
+      const level = endpoint.explicit.slice(separator + 1);
+      if (separator < 0 || !THINKING_LEVELS.has(level as never)) throw new Error(`${route} has an invalid pi.explicit pair: ${endpoint.explicit}.`);
+      choice = { model: endpoint.explicit.slice(0, separator), thinking: level, fast: false };
+    }
+    available(choice!);
+    resolved.push({ route, target: { core: endpoint.core, terminal: endpoint.terminal, label: endpoint.label, requested: choice! }, choice: choice! });
+  }
+
+  const operation = await openCutover(resolved.map(({ target }) => target), { completion: "requested", authority });
+  if (!operation) throw new Error("No model-switch operation was opened.");
+  console.log(`Model switch ${operation.id}: ${resolved.length} target${resolved.length === 1 ? "" : "s"}; completion requested.`);
+  for (const { route, target, choice } of resolved) {
+    try {
+      await requestModel(route, choice, operation, { authority, ...(release ? { release: true } : {}) });
+      console.log(`  queued ${route} → ${choice.model} · ${choice.thinking} · fast ${choice.fast ? "on" : "off"}${release ? " · release pin" : authority === "direct" ? " · direct (pins)" : " · set"}`);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      await recordCutoverSendFailure(operation, target, reason);
+      console.error(`  failed to queue ${route}: ${reason}`);
+    }
+  }
+} catch (error) {
+  console.error(`model-switch: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}
