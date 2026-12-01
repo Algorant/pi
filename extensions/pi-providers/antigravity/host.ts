@@ -391,21 +391,34 @@ export class AntigravityHost {
 				this.#handOverCalls();
 				return this.#waitForSettle(settled, input.signal);
 			}
-			// A result image also needs the re-ask: MCP tool results do not reliably carry
-			// their pixels to agy, so answer with a pointer and replay the result as prompt
-			// blocks below. agy cannot take a prompt mid-turn, so cancel and re-ask here.
-			for (const entry of results) {
-				const hasImages = entry.index >= 0 && messageImages(input.messages[entry.index]).length > 0;
-				const text = entry.index < 0 ? NO_RESULT : hasImages ? "Pi delivers the tool result's images in its next message" : RESULT_FOLLOWS;
-				entry.call.resolve({ content: [{ type: "text", text }], isError: false });
-			}
 			const blocks = promptBlocks(input.messages.slice(answered.length > 0 ? Math.min(...answered) : this.#sentCount));
 			if (blocks.length === 0) {
 				// Nothing to carry: the turn that owned these calls already ended, so end this one.
+				for (const entry of results) {
+					if (entry.index >= 0) entry.call.resolve(toolResultOutput(input.messages[entry.index]));
+					else entry.call.resolve({ content: [{ type: "text", text: NO_RESULT }], isError: false });
+				}
 				this.#settle?.("stop");
 				return this.#waitForSettle(settled, input.signal);
 			}
-			if (await this.#restartTurn(client, sessionId, blocks, input.emit)) this.#sentCount = input.messages.length;
+			const live = this.#livePrompt;
+			const canSteer = !unanswered && live !== undefined;
+			const steered = canSteer ? await this.#cancelForSteering(client, sessionId, blocks, input.emit, live) : false;
+			if (steered === true) {
+				this.#sentCount = input.messages.length;
+				for (const entry of results) entry.call.resolve(toolResultOutput(input.messages[entry.index]));
+			} else if (steered === false) {
+				// The ACP server refused steering or the previous prompt did not settle in
+				// time; retain the established cancel-and-re-ask behavior.
+				for (const entry of results) {
+					const hasImages = entry.index >= 0 && messageImages(input.messages[entry.index]).length > 0;
+					const text = entry.index < 0 ? NO_RESULT : hasImages ? "Pi delivers the tool result's images in its next message" : RESULT_FOLLOWS;
+					entry.call.resolve({ content: [{ type: "text", text }], isError: false });
+				}
+				if (await this.#restartTurn(client, sessionId, blocks, input.emit)) this.#sentCount = input.messages.length;
+			} else {
+				for (const entry of results) entry.call.resolve({ content: [{ type: "text", text: "Antigravity did not stop its prompt for steering" }], isError: true });
+			}
 			return this.#waitForSettle(settled, input.signal);
 		}
 
@@ -418,6 +431,41 @@ export class AntigravityHost {
 		this.#sentCount = input.messages.length;
 		this.#prompt(client, sessionId, blocks);
 		return this.#waitForSettle(settled, input.signal);
+	}
+
+	/** Send a second prompt while agy's first prompt is running; refuse/timeout returns to restart. */
+	async #cancelForSteering(client: AcpClient, sessionId: string, blocks: readonly PromptBlock[], emit: TurnEmitter, previous: LivePrompt): Promise<boolean | "failed"> {
+		const generation = ++this.#promptGeneration;
+		const answer = client.request("session/prompt", { sessionId, prompt: blocks });
+		this.#livePrompt = { generation, answer };
+		const refusal = answer.then(() => false, () => true);
+		const outcome = await Promise.race([
+			settledWithin(previous.answer, CANCEL_TIMEOUT_MS).then((settled) => settled ? "previous-settled" : "timeout"),
+			refusal.then((refused) => refused ? "refused" : new Promise<never>(() => {})),
+		]);
+		if (outcome === "previous-settled") {
+			this.#observePrompt(generation, answer);
+			this.#emit = emit;
+			return true;
+		}
+
+		// A refused prompt is already dead. On timeout cancel both outstanding requests
+		// and wait for their replies before the fallback can send another prompt.
+		client.notify("session/cancel", { sessionId });
+		const drained = await Promise.all([
+			settledWithin(previous.answer, CANCEL_TIMEOUT_MS),
+			settledWithin(answer, CANCEL_TIMEOUT_MS),
+		]);
+		if (drained.some((settled) => !settled)) {
+			this.#promptGeneration += 1;
+			this.#livePrompt = undefined;
+			this.reset();
+			this.#settle?.("error", "Antigravity did not accept steering or stop its turn");
+			return "failed";
+		}
+		this.#promptGeneration += 1;
+		this.#livePrompt = undefined;
+		return false;
 	}
 
 	/** Stop agy's running turn, then send `blocks` as the next prompt in its place. */
@@ -450,6 +498,10 @@ export class AntigravityHost {
 		const generation = ++this.#promptGeneration;
 		const answer = client.request("session/prompt", { sessionId, prompt: blocks });
 		this.#livePrompt = { generation, answer };
+		this.#observePrompt(generation, answer);
+	}
+
+	#observePrompt(generation: number, answer: Promise<unknown>): void {
 		void answer.then((result) => ({ result }), (error: Error) => ({ error })).then((outcome) => {
 			if (generation !== this.#promptGeneration) return;
 			if (this.#livePrompt?.generation === generation) this.#livePrompt = undefined;
