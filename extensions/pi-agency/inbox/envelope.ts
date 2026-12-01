@@ -47,6 +47,10 @@ export type Envelope = {
   task?: string;
   /** Task state conveyed by this message. */
   state?: "working" | "delivered" | "blocked" | "done";
+  /** The sender's executor authority was checked before this state was queued. */
+  stateVerified?: boolean;
+  /** Authority used to verify the sender's task-state update. */
+  stateAuthority?: "bound" | "ceph";
   /** The sender stopped the recipient's current turn before queueing this message; retained for history. */
   interrupt?: boolean;
   /** Typed Pi control request; ordinary message text never dispatches commands. */

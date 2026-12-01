@@ -332,9 +332,13 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
       started = await launchRaw(["--bg", "--rm", "--no-parent", "--json", "--name", name, "--cwd", cwd,
         ...Object.entries(labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]), "--", CHILD_EXIT, "pi", `--${KICKOFF_FLAG}`, ...ownerExtensionArgs(), "--session-id", childSessionId, "--model", manusModel.argument, ...explicitFlagArgs(manusModel), "--", brief], name);
     } catch (error) { throw new Error(`${diagnosticText(error)}${failedAfter} Record ${record.deliveryId} is preserved: finish or discard ${name} with worker_finish/worker_discard.`); }
+    // Capture the child's own task label so lifecycle notices remain exact after it exits.
+    const launched = task && typeof started.labels?.task !== "string" ? await hcJson(["get", started.address]) : started;
+    const taskKey = task ? launched.labels?.task : undefined;
+    if (task && (typeof taskKey !== "string" || !/^[^:\s]+:task-[0-9]+$/.test(taskKey))) throw new Error(`Manus ${name} started without its exact hc task= label; task-state notices will not be sent.`);
     // The record's own observation of the terminal the launch returned; finish closes it by this.
     try {
-      await updateHcWorkerRecord(record.deliveryId, (current) => current.child ? current : { ...current, child: { core: self.core, terminal: started.address } });
+      await updateHcWorkerRecord(record.deliveryId, (current) => current.child ? current : { ...current, child: { core: self.core, terminal: started.address }, ...(taskKey ? { taskKey } : {}) });
     } catch (error) {
       throw new Error(`Manus ${label} (${name}, ${started.address}) is running, but its record ${record.deliveryId} could not record that terminal. Finish or discard it by name. ${diagnosticText(error)}`);
     }

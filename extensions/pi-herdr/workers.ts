@@ -351,7 +351,10 @@ async function launchInvocation(record: HcWorkerRecord, prompt: string, registry
     else throw new LaunchError(`hc run failed and ${record.childAgent} names terminal ${found.address} without this invocation: ${diagnosticText(error)}`, true);
   }
   if (started?.name !== record.childAgent || typeof started.address !== "string") throw new LaunchError(`hc run returned an unexpected Worker terminal: ${JSON.stringify(started).slice(0, 400)}`, true);
-  await updateHcWorkerRecord(record.deliveryId, (current) => ({ ...current, child: { core: record.owner.core, terminal: started.address } }));
+  const launched = record.taskId && typeof started.labels?.task !== "string" ? await hcJson(["get", started.address]) : started;
+  const taskKey = record.taskId ? launched.labels?.task : undefined;
+  if (record.taskId && (typeof taskKey !== "string" || !/^[^:\s]+:task-[0-9]+$/.test(taskKey))) throw new LaunchError(`Worker ${record.childAgent} started without its exact hc task= label; task-state notices will not be sent.`, true);
+  await updateHcWorkerRecord(record.deliveryId, (current) => ({ ...current, child: { core: record.owner.core, terminal: started.address }, ...(taskKey ? { taskKey } : {}) }));
   return started;
 }
 
@@ -375,17 +378,21 @@ async function readyReview(record: HcWorkerRecord, report: WorkerReport): Promis
   return `${formatWorkerReport(report)}\n${formatWorkerDiff(diff)}`;
 }
 
-function taskKey(record: HcWorkerRecord): string | undefined {
-  if (!record.taskId) return undefined;
-  const board = basename(record.integration.target.checkoutPath);
-  return board ? `${board}:${record.taskId}` : undefined;
+async function taskKey(record: HcWorkerRecord): Promise<string | undefined> {
+  if (record.taskKey) return record.taskKey;
+  if (!record.taskId || !record.child) return undefined;
+  const child = await hcFind(record.child.terminal);
+  const task = child?.labels?.task;
+  return child?.state === "live" && child.address === record.child.terminal && child.name === record.childAgent &&
+    typeof task === "string" && /^[^:\s]+:task-[0-9]+$/.test(task) ? task : undefined;
 }
 
 async function notifyTaskState(ctx: ExtensionContext, record: HcWorkerRecord, state: "working" | "blocked", body: string): Promise<void> {
-  const task = taskKey(record);
-  if (!task) return;
+  const task = await taskKey(record);
+  if (!task || !record.child) return;
   try {
-    await sendAgentMessage(ctx, { terminal: record.owner.terminal, kind: state === "blocked" ? "blocked" : "result", task, state, body });
+    await sendAgentMessage(ctx, { terminal: record.owner.terminal, kind: state === "blocked" ? "blocked" : "result", task, state, body },
+      { task, authority: "bound" });
   } catch (error) {
     const note = `Worker task-state notice failed: ${diagnosticText(error)}`;
     if (ctx.hasUI) ctx.ui.notify(note, "warning");
@@ -647,7 +654,11 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
             // The handoff is the authority: a diff that cannot be read is named, and the notice still goes.
             const review = report?.status === "ready" ? await readyReview(worker.record, report).catch((error) => `${formatWorkerReport(report)}\nDIFF: unavailable (${diagnosticText(error)})`) : undefined;
             const status = worker.handoff?.question || report?.status === "needs-input" || !report ? "blocked" : report.status === "ready" ? "delivered" : "working";
-            await sendAgentMessage(ctx, { terminal: worker.record.owner.terminal, kind: status === "blocked" ? "blocked" : "result", body: noticeBody(worker, review), ...(taskKey(worker.record) ? { task: taskKey(worker.record) } : {}), state: status });
+            const task = await taskKey(worker.record);
+            const notice = { terminal: worker.record.owner.terminal, kind: status === "blocked" ? "blocked" as const : "result" as const, body: noticeBody(worker, review), ...(task ? { task } : {}) };
+            if (task && worker.record.child) {
+              await sendAgentMessage(ctx, { ...notice, state: status }, { task, authority: "bound" });
+            } else await sendAgentMessage(ctx, notice);
           } catch (error) {
             // The handoff file is the authority; the owner (or a recovering owner) reads it.
             pi.appendEntry("pi-herdr-worker-notice-error", { deliveryId: worker.record.deliveryId, invocationId: settled.invocationId, error: diagnosticText(error) });
@@ -736,6 +747,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       ownerSessionId: owner.sessionId, owner: { core: owner.core, terminal: owner.terminal }, childAgent: previous.childAgent,
       ...(previous.label ? { label: previous.label } : {}), brief: previous.brief, needsAlgorant: previous.needsAlgorant, from: previous.from, childSessionId: previous.childSessionId, model: previous.model, ...(benchmarkRecord ? { benchmark: benchmarkRecord } : {}), ...(previous.selection ? { selection: previous.selection } : {}), integration, assignment, planRequired,
       ...(live ? { child: { core: owner.core, terminal: live.address } } : {}),
+      ...((previous.taskKey ?? live?.labels?.task) ? { taskKey: previous.taskKey ?? live?.labels?.task } : {}),
       ...(planAcceptedAt !== undefined ? { planAcceptedAt } : {}),
       direction, createdAt: now, updatedAt: now, state: "pending",
     };
@@ -773,7 +785,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
         : "worker_resume delivers exactly this direction when you choose; do not resend it as new feedback."}`);
     }
     const moved = await announceRecordMoment(pi, next, { moment: "resumed" });
-    await notifyTaskState(ctx, next, "working", `Working: owner ${answering ? "answered the question for" : params.redeliver ? "resumed" : "sent feedback to"} Worker ${workerName(next)}.`);
+    await notifyTaskState(ctx, await readHcWorkerRecord(next.deliveryId), "working", `Working: owner ${answering ? "answered the question for" : params.redeliver ? "resumed" : "sent feedback to"} Worker ${workerName(next)}.`);
     return withTaskMoves(text(`${undelivered ? "Delivered the preserved direction to" : answering ? "Answered clarification for" : params.redeliver ? "Sent the generic continuation to" : "Sent feedback to"} Worker ${params.agent} in the same session and checkout (${terminal}); opened delivery ${next.deliveryId}.`,
       // The invocation now carrying this delivery: a kept one got a new turn, otherwise a new one is starting.
       { host: "hc", agent: params.agent, terminal, taskId: previous.taskId, deliveryId: next.deliveryId, invocationId: next.invocationId, state: live ? "kept · turn sent" : "new invocation · starting", routed: "new-cycle",
@@ -910,7 +922,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       if (ctx.hasUI) ctx.ui.notify(`Worker ${label}: ${describeSelection(chosen)}`, "info");
       const switched = resolved.switched;
       const moved = await announceRecordMoment(pi, record, { moment: "started" });
-      await notifyTaskState(ctx, record, "working", `Working: owner started ${isManusRecord(record) ? "manus" : "Worker"} ${workerName(record)}.`);
+      await notifyTaskState(ctx, await readHcWorkerRecord(record.deliveryId), "working", `Working: owner started ${isManusRecord(record) ? "manus" : "Worker"} ${workerName(record)}.`);
       return withTaskMoves(text(`Started native Worker ${label} (${agent}, ${started.address}) ${task ? `for ${task.id}` : "(Task-free)"} under ${owner.terminal}. Checkout: ${checkoutPath} (${worktree ? "created through Worktrunk" : "shared; no merge or removal"}). needsAlgorant:${needsAlgorant}. Model ${describeSelection(chosen)}.${switched ? ` Set ${switched.from} → ${switched.to} for worker (cutover ${switched.operation ?? "none"}${switched.partial ? "; some typed requests failed or a Pi was skipped" : ""}).` : ""}`,
         { host: "hc", state: "starting", taskId: task?.id, title: task?.title, label, worktree, needsAlgorant, from: params.from, agent, terminal: started.address, core: owner.core, worktreePath: checkoutPath, branch, deliveryId, invocationId: record.invocationId,
           integrationTarget: record.integration.target, sessionId: record.childSessionId, model: workerModel, selection: chosen, ...(switched ? { modelSwitched: switched } : {}), outlivesParent: true }), moved);

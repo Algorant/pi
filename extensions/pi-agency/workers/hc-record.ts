@@ -67,6 +67,8 @@ export type HcWorkerRecord = {
   deliveryId: string;
   recoveryOfDeliveryId?: string;
   taskId?: string;
+  /** Exact `task=` label observed on the launched child; task-state notices retain it after that terminal exits. */
+  taskKey?: string;
   brief?: string;
   needsAlgorant?: boolean;
   from?: string;
@@ -205,6 +207,7 @@ export function validateHcWorkerRecord(value: unknown): HcWorkerRecord {
   if (record.kind !== undefined && !isManusRecord(record)) throw new Error(`Native control ${record.deliveryId} has an unknown kind; only "manus" is written (a Worker record has none).`);
   if (record.child) endpoint(record.child, "child");
   if (record.label !== undefined) text(record.label, "label");
+  if (record.taskKey !== undefined && !/^[^:\s]+:task-[0-9]+$/.test(record.taskKey)) throw new Error("Invalid native Worker task key.");
   if (!["pending", "failed", "paused", "discarding", "discarded"].includes(record.state)) throw new Error("Invalid native Worker control state.");
   if (!Number.isFinite(record.createdAt) || !Number.isFinite(record.updatedAt) || record.updatedAt < record.createdAt) throw new Error("Invalid native Worker timestamps.");
   // Every record, either kind, is complete: a half-written one is refused at write time

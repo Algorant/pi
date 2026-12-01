@@ -1,13 +1,15 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendEvent, inboxDir, inboxKey, localMachine, newId, splitHeadline, type Envelope } from "./envelope.ts";
 import { hcFind, hcJson, hcMachine, hcMachines, hcText, piBackground } from "../../pi-herdr/core.ts";
 import { hcAddress, terminalWho } from "../../../scripts/whois.ts";
 import { writeAtomic } from "../state.ts";
+import { listHcWorkerRecords } from "../workers/hc-record.ts";
 
 export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"]; task?: string; state?: Envelope["state"] };
+type VerifiedState = { task: string; authority: "bound" };
 
 /** Shared atomic local drop; callers record the same send event after success. */
 export function dropLocalEnvelope(env: Envelope): string {
@@ -152,18 +154,55 @@ export function deliveryHint(status: TargetStatus, interruptOutcome?: InterruptO
 }
 
 /** The single durable send path, shared by agent_send and other extension callers. */
-export async function sendAgentMessage(context: ExtensionContext, params: SendParams): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome }> {
+export async function sendAgentMessage(context: ExtensionContext, params: SendParams, verifiedState?: VerifiedState): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome }> {
   if (!params.terminal) throw new Error("agent_send requires terminal: an HC terminal id/name or machine/terminal.");
   if (params.task !== undefined && !/^[^:\s]+:task-[0-9]+$/.test(params.task)) throw new Error('task must match <board>:<task-N>, e.g. "home:task-16".');
   if (params.state !== undefined && !["working", "delivered", "blocked", "done"].includes(params.state)) throw new Error('state must be "working", "delivered", "blocked", or "done".');
   if (params.state === "blocked" && !params.body.split(/\r?\n/, 1)[0]?.trim()) throw new Error("state blocked requires a non-empty first-line note naming the action and who owes it.");
   if (!process.env.HC_TERMINAL_ID) throw new Error("agent_send requires a Pi running in an HC terminal (HC_TERMINAL_ID is unset).");
-  const target = await resolveRecipient(params.terminal);
   const [own, self] = await Promise.all([hcAddress(process.env.HC_TERMINAL_ID), hcJson(["get", process.env.HC_TERMINAL_ID])]);
+  const senderTask = typeof self.labels?.task === "string" && /^[^:\s]+:task-[0-9]+$/.test(self.labels.task) ? self.labels.task : undefined;
+  let stateAuthority: "bound" | "ceph" | undefined;
+  if (params.state !== undefined) {
+    const taskKey = verifiedState?.task ?? senderTask ?? params.task;
+    const boundToTask = taskKey !== undefined && senderTask === taskKey;
+    if (verifiedState) {
+      if (params.task !== verifiedState.task) throw new Error("Verified task-state notice must use the bound child's exact task label.");
+      stateAuthority = verifiedState.authority;
+    } else {
+      if (boundToTask) {
+        stateAuthority = "bound";
+      }
+      const who = terminalWho(self);
+      let cephWorksDirectly = false;
+      if (!boundToTask && params.task && who.kind === "ceph" && basename(resolve(self.cwd ?? "")) === params.task.slice(0, params.task.indexOf(":"))) {
+        const records = await listHcWorkerRecords();
+        const taskId = params.task.slice(params.task.indexOf(":") + 1);
+        const taskWorkers = records.filter((record) => record.taskId === taskId && record.child &&
+          (record.taskKey === params.task || `${basename(resolve(record.integration.repoKey, ".."))}:${record.taskId}` === params.task));
+        const liveChildren = await Promise.all(taskWorkers.map(async (record) => {
+          try {
+            let route = record.child!.terminal;
+            if (record.child!.core !== own.core) {
+              const machine = (await hcMachines()).find((entry) => entry.id === record.child!.core);
+              if (!machine) return true;
+              route = `${machine.name}/${route}`;
+            }
+            const child = await hcFind(route);
+            return child ? child.state === "live" : false;
+          } catch { return true; }
+        }));
+        cephWorksDirectly = !liveChildren.some(Boolean);
+        if (cephWorksDirectly) stateAuthority = "ceph";
+      }
+    }
+    if (!stateAuthority) throw new Error("Only the agent doing the work sets state for this task. Send instructions without state.");
+  }
+  const target = await resolveRecipient(params.terminal);
   const machine = localMachine();
   const percent = context.getContextUsage()?.percent;
-  // A manus's hc `task=` label links its requests to its track's Task (closed when that Task ends).
-  const task = typeof self.labels?.task === "string" && /^[^:\\s]+:task-[0-9]+$/.test(self.labels.task) ? self.labels.task : undefined;
+  // The sender's own hc `task=` label is the authoritative default for task routing.
+  const task = verifiedState?.task ?? senderTask;
   const env: Envelope = {
     v: 1, id: newId(), at: new Date().toISOString(), kind: params.kind, reply_to: params.reply_to ?? null,
     from: { machine, ...own, session: context.sessionManager.getSessionId(), ...(typeof percent === "number" ? { context: Math.round(percent) } : {}) },
@@ -171,8 +210,8 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     body: splitHeadline(params.body),
     ...(params.control ? { control: params.control } : {}),
     ...(params.interrupt ? { interrupt: true } : {}),
-    ...(params.task ?? task ? { task: params.task ?? task } : {}),
-    ...(params.state ? { state: params.state } : {}),
+    ...((task ?? params.task) ? { task: task ?? params.task } : {}),
+    ...(params.state ? { state: params.state, stateVerified: true, stateAuthority: stateAuthority! } : {}),
   };
   let interruptOutcome: InterruptOutcome | undefined;
   if (params.interrupt) {
