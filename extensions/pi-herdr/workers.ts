@@ -1,5 +1,5 @@
 import { newId } from "../pi-agency/state.ts";
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
@@ -26,7 +26,7 @@ import {
   withCheckIn, benchmarkWorkerModelArgument, type WorkerReportInput,
 } from "../pi-agency/workers/shared.ts";
 import { hcProfileRequested } from "../pi-agency/subagents/profile.ts";
-import { EXPLICIT_MODEL_FLAG, describeSelection, explicitLaunchActive, selectLaunchModel } from "../pi-agency/launch-model.ts";
+import { EXPLICIT_MODEL_FLAG, applySessionPairChanges, describeSelection, explicitLaunchActive, recordedExplicitPair, selectLaunchModel, type ExplicitEntry, type SessionModelPair } from "../pi-agency/launch-model.ts";
 import { resolveExplicitModel } from "../pi-agency/model-roles.ts";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { provider429Diagnostic, registerProvider429Recovery } from "../pi-agency/provider-rate-limit.ts";
@@ -291,20 +291,28 @@ async function waitSettled(address: string): Promise<any | undefined> {
 class LaunchError extends Error { constructor(message: string, readonly uncertain: boolean) { super(message); } }
 
 /**
- * An explicit Worker model is exact for the Worker's life (task-851): before every new invocation
- * (launch, recovery relaunch, feedback, answer, resume, in-place kept send) the saved pair repeats
- * the same model preflight it passed at start. A failure refuses the continuation; nothing is
- * substituted and no cutover is asked.
+ * Preflight the Worker's active session pair before a launch or continuation. Explicitness and
+ * model/thinking changes come from the session entries; absent a recorded model change, the record
+ * pair seeds recovery. Unavailable pairs refuse without substitution or a cutover.
  */
-function checkSelection(record: HcWorkerRecord, registry: ExtensionContext["modelRegistry"]): void {
-  const saved = record.selection;
-  if (!saved) return;
-  try {
-    const exact = resolveExplicitModel("worker", saved.model, saved.thinking as ThinkingLevel, registry);
-    if (`${exact.model}:${exact.thinking}` !== record.model) throw new Error(`it resolves to ${exact.model}:${exact.thinking}, not the recorded ${record.model}`);
-  } catch (error) {
-    throw new Error(`Saved Worker ${record.childAgent} explicit selection ${record.model} is no longer available: ${diagnosticText(error)} No launch or continuation was started; no other model was substituted.`);
+async function checkSelection(record: HcWorkerRecord, registry: ExtensionContext["modelRegistry"], sessionPath?: string): Promise<{ pair: SessionModelPair; modelChanged: boolean }> {
+  const entries: ExplicitEntry[] = sessionPath
+    ? (await readFile(sessionPath, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as ExplicitEntry)
+    : [];
+  const cut = record.model.lastIndexOf(":");
+  if (cut < 0) throw new Error(`Saved Worker ${record.childAgent} has an invalid model pair ${record.model}; no launch or continuation was started.`);
+  const initial: SessionModelPair = { model: record.model.slice(0, cut), thinking: record.model.slice(cut + 1) as ThinkingLevel };
+  const explicit = recordedExplicitPair(entries);
+  const changed = applySessionPairChanges(entries, explicit ?? initial);
+  const pair = explicit ?? changed.pair;
+  if (record.selection || record.benchmark || explicit) {
+    try {
+      resolveExplicitModel("worker", pair.model, pair.thinking, registry);
+    } catch (error) {
+      throw new Error(`Saved Worker ${record.childAgent} session pair ${pair.model}:${pair.thinking} is no longer available: ${diagnosticText(error)} No launch or continuation was started; no other model was substituted.`);
+    }
   }
+  return { pair, modelChanged: changed.modelChanged };
 }
 
 async function refreshBenchmarkQuota(record: HcWorkerRecord, registry: ExtensionContext["modelRegistry"]): Promise<HcWorkerRecord> {
@@ -329,14 +337,17 @@ async function refreshBenchmarkQuota(record: HcWorkerRecord, registry: Extension
  * `--no-notify`: the typed handoff/failure notice owns the outcome; hc exit notes would type into the owner's composer.
  * child-exit tells the owner through its inbox when the invocation ends without sending any message.
  */
-async function launchInvocation(record: HcWorkerRecord, prompt: string, registry: ExtensionContext["modelRegistry"]): Promise<any> {
+async function launchInvocation(record: HcWorkerRecord, prompt: string, registry: ExtensionContext["modelRegistry"], sessionPath?: string): Promise<any> {
   record = await refreshBenchmarkQuota(record, registry);
-  checkSelection(record, registry);
+  const session = await checkSelection(record, registry, sessionPath);
+  const continuation = record.recoveryOfDeliveryId !== undefined;
+  const launchPair = !continuation || !session.modelChanged ? ["--model", continuation ? `${session.pair.model}:${session.pair.thinking}` : record.model] : [];
+  const explicitPair = !continuation && (record.selection || record.benchmark) ? [`--${EXPLICIT_MODEL_FLAG}`, record.model] : [];
   // The label and kind name it (whois); task= carries its Task (the label never depends on it).
   const labels = { [INVOCATION_LABEL]: record.invocationId, [KIND_KEY]: "worker", ...(record.taskId ? { task: `${basename(dirname(record.integration.repoKey))}:${record.taskId}` } : {}), needsAlgorant: String(record.needsAlgorant ?? false), ...(record.label ? { [LABEL_KEY]: record.label } : {}) };
   const args = ["run", "--bg", "--rm", "--no-notify", "--outlive-parent", "--json", "--name", record.childAgent,
     "--cwd", record.integration.source.checkoutPath, ...Object.entries(labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]), "--",
-    CHILD_EXIT, "pi", `--${KICKOFF_FLAG}`, ...ownerExtensionArgs(), "--session-id", record.childSessionId, "--model", record.model, ...(record.selection || record.benchmark ? [`--${EXPLICIT_MODEL_FLAG}`, record.model] : []), `--${WORKER_CONTEXT_FLAG}`, "--", prompt];
+    CHILD_EXIT, "pi", `--${KICKOFF_FLAG}`, ...ownerExtensionArgs(), "--session-id", record.childSessionId, ...launchPair, ...explicitPair, `--${WORKER_CONTEXT_FLAG}`, "--", prompt];
   let started: any;
   try {
     started = await hcJson(args, 30_000);
@@ -733,7 +744,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     const benchmarkRecord: HcWorkerBenchmarkSelection | undefined = benchmark
       ? { ...previous.benchmark!, quota: benchmark.quota, quotaCheckedAt: benchmark.quotaCheckedAt }
       : undefined;
-    checkSelection(previous, ctx.modelRegistry);
+    await checkSelection(previous, ctx.modelRegistry, sessionPath);
     const assignment = task ? await captureWorkerAssignment(task, target) : undefined;
     // A plan handoff supersedes any earlier approval: only approve:true approves it again.
     const planAcceptedAt = params.approve ? Date.now() : planPending ? undefined : previous.planAcceptedAt;
@@ -763,7 +774,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       if (live) {
         // Recheck the strict quota gate immediately before sending a new invocation to a kept child.
         await refreshBenchmarkQuota(next, ctx.modelRegistry);
-        checkSelection(next, ctx.modelRegistry);
+        await checkSelection(next, ctx.modelRegistry, sessionPath);
         // Refuse before changing the label. Settled is idle or done; `--if` only
         // distinguishes idle from working.
         if (!["idle", "done"].includes(runtimeState(live))) throw new LaunchError(`Kept Worker ${live.address} is ${runtimeState(live)}, not settled.`, false);
@@ -776,7 +787,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
         if (receipt?.started === false) throw new LaunchError(`hc send did not confirm the kept Worker's turn started: ${JSON.stringify(receipt).slice(0, 300)}`, true);
         terminal = live.address;
       } else {
-        terminal = (await launchInvocation(next, prompt, ctx.modelRegistry)).address;
+        terminal = (await launchInvocation(next, prompt, ctx.modelRegistry, sessionPath)).address;
       }
     } catch (error) {
       // Never retried here. A refusal proves nothing arrived: the delivery fails and keeps its exact

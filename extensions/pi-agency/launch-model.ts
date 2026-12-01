@@ -116,7 +116,7 @@ export function registerExplicitModelFlag(pi: ExtensionAPI): void {
  * until a later record. A flagless relaunch therefore keeps the pair recorded in the session.
  */
 export function explicitLaunch(_pi: ExtensionAPI, ctx: ExtensionContext): { model: string; thinking: ThinkingLevel } | undefined {
-  const recorded = recordedExplicitPair(ctx);
+  const recorded = recordedExplicitPairFromContext(ctx);
   if (recorded !== undefined) return recorded;
   if (hasExplicitRecord(ctx)) return undefined;
   const value = explicitFlagValue();
@@ -163,19 +163,38 @@ function parsePair(value: string): { model: string; thinking: ThinkingLevel } {
 
 /** Session entry recording explicit-pair provenance and launch verification. */
 const STARTUP_ENTRY = "pi-agency-explicit-startup";
-type ExplicitEntry = { type: string; customType?: string; data?: { pair?: string; source?: string; released?: boolean; ok?: boolean }; thinkingLevel?: string };
+export type ExplicitEntry = { type: string; customType?: string; data?: { pair?: string; source?: string; released?: boolean; ok?: boolean }; provider?: string; modelId?: string; thinkingLevel?: string };
+export type SessionModelPair = { model: string; thinking: ThinkingLevel };
+
+/** Apply model and thinking changes recorded after a pair's seed; shared by live sessions and raw session files. */
+export function applySessionPairChanges(entries: readonly ExplicitEntry[], initial: SessionModelPair, currentModel?: string): { pair: SessionModelPair; modelChanged: boolean } {
+  let pair = initial;
+  let modelChanged = false;
+  for (const entry of entries) {
+    if (entry.type === "model_change") {
+      const model = typeof entry.provider === "string" && typeof entry.modelId === "string"
+        ? `${entry.provider}/${entry.modelId}` : currentModel;
+      if (model) {
+        modelChanged = true;
+        pair = { ...pair, model };
+      }
+    }
+    if (entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string" && THINKING_LEVELS.has(entry.thinkingLevel as ThinkingLevel)) {
+      pair = { ...pair, thinking: entry.thinkingLevel as ThinkingLevel };
+    }
+  }
+  return { pair, modelChanged };
+}
 
 /** The latest explicit-pair record, with later model/thinking changes reflected in the active pair. */
-function recordedExplicitPair(ctx: ExtensionContext): { model: string; thinking: ThinkingLevel } | undefined {
-  const entries = ctx.sessionManager.getEntries() as ExplicitEntry[];
+export function recordedExplicitPair(entries: readonly ExplicitEntry[], currentModel?: string): SessionModelPair | undefined {
   const at = entries.findLastIndex((entry) => entry.type === "custom" && entry.customType === STARTUP_ENTRY && (typeof entry.data?.pair === "string" || entry.data?.released === true));
   if (at < 0 || entries[at]!.data?.released) return undefined;
-  let pair = parsePair(entries[at]!.data!.pair!);
-  for (const entry of entries.slice(at + 1)) {
-    if (entry.type === "model_change" && ctx.model) pair = { ...pair, model: `${ctx.model.provider}/${ctx.model.id}` };
-    if (entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string" && THINKING_LEVELS.has(entry.thinkingLevel as ThinkingLevel)) pair = { ...pair, thinking: entry.thinkingLevel as ThinkingLevel };
-  }
-  return pair;
+  return applySessionPairChanges(entries.slice(at + 1), parsePair(entries[at]!.data!.pair!), currentModel).pair;
+}
+
+function recordedExplicitPairFromContext(ctx: ExtensionContext): SessionModelPair | undefined {
+  return recordedExplicitPair(ctx.sessionManager.getEntries() as ExplicitEntry[], ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
 }
 
 function hasExplicitRecord(ctx: ExtensionContext): boolean {
