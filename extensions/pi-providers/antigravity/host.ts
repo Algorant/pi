@@ -6,6 +6,14 @@ import { MCP_TOOL_PREFIX, THINKING_LEVELS, type AgyEffort } from "./identity.ts"
 
 const TURN_START_TIMEOUT_MS = 90_000;
 const CANCEL_TIMEOUT_MS = 5_000;
+/**
+ * agy keeps an MCP tool declaration only while the session's tool descriptions stay
+ * inside its own budget: an oversized one is dropped before the model ever sees it
+ * (codemode's 24 KB catalog was missing while every other Pi tool arrived). A tool over
+ * this limit is still declared, with its opening bytes, and its full text is carried in
+ * the ACP system prompt instead.
+ */
+const BRIDGE_DESCRIPTION_LIMIT = 4_000;
 
 export type TurnUsage = Usage;
 
@@ -70,6 +78,22 @@ function messageImages(message: Message): Array<{ type: "image"; mimeType: strin
 		}
 		return [];
 	});
+}
+
+/** A tool description agy accepts, cut on a character boundary, pointing at its full text. */
+function bridgedDescription(name: string, description: string | undefined): string {
+	const text = description ?? "";
+	if (Buffer.byteLength(text) <= BRIDGE_DESCRIPTION_LIMIT) return text;
+	const head = Buffer.from(text).subarray(0, BRIDGE_DESCRIPTION_LIMIT).toString("utf8").replace(/\uFFFD+$/u, "");
+	return `${head}\n\n[Description cut for the Antigravity bridge; the full description of ${name} is in the system prompt under "Full description: ${name}".]`;
+}
+
+/** Full descriptions of the tools agy will not accept in full, for the session's system prompt. */
+function fullDescriptionBlocks(tools: readonly Tool[]): string {
+	return tools
+		.filter((tool) => Buffer.byteLength(tool.description ?? "") > BRIDGE_DESCRIPTION_LIMIT)
+		.map((tool) => `### Full description: ${tool.name}\n${tool.description ?? ""}`)
+		.join("\n\n");
 }
 
 type PromptBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
@@ -170,7 +194,7 @@ export class AntigravityHost {
 		if (this.#client) return this.#client;
 		await ensureAgyHome();
 		const bridge = new ToolBridge(
-			tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.parameters })),
+			tools.map((tool) => ({ name: tool.name, description: bridgedDescription(tool.name, tool.description), inputSchema: tool.parameters })),
 			(name, args) => this.#parkToolCall(name, args),
 		);
 		await bridge.listen();
@@ -408,7 +432,10 @@ export class AntigravityHost {
 
 	#toolsDescription(tools: readonly Tool[]): string {
 		if (!tools.length) return "No tools are available for this turn.";
-		return `Available tools, all executed by Pi: ${tools.map((tool) => tool.name).join(", ")}.`;
+		const list = `Available tools, all executed by Pi: ${tools.map((tool) => tool.name).join(", ")}.`;
+		const full = fullDescriptionBlocks(tools);
+		if (!full) return list;
+		return `${list}\n\nAntigravity tool declarations accept only a short description per tool, so the long ones are carried here in full:\n\n${full}`;
 	}
 
 	reset(): void {

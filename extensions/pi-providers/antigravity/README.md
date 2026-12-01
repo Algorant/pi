@@ -17,6 +17,14 @@ agy's own file, shell and web tools are off, and every tool call is Pi's:
 - agy names the bridged tools `mcp_pi_<tool>` (`MCP_TOOL_PREFIX` in `identity.ts`); `host.ts` ignores any other `tool_call` update and strips the prefix. agy still offers its MCP resource helpers (`list_resources`, `read_resource`) and its planning tool `manage_task`; none of them touches files or runs commands.
 - agy asks permission for each bridged call with a string or numeric JSON-RPC id; `acp.ts` answers both, choosing `allow_once` (`#onPermission` in `host.ts`).
 
+### Tool descriptions stay inside agy's budget
+
+agy keeps a bridged tool declaration only while the session's tool descriptions fit its own budget, and it drops an oversized one before the model ever sees it. codemode's description is about 24 KB because it embeds every nested tool declaration, and on `gemini-4-neon` every other Pi tool arrived with `mcp_pi_codemode` missing, so memory, the web tools, notes and `x_bookmarks` were unreachable.
+
+Measured against agy 1.5.21 with synthetic bridge tools: a 12 KB description arrived, a 16 KB one arrived while the session's descriptions stayed small and was dropped when they did not, and the 24.7 KB codemode was dropped with a session total of about 35 KB; every other Pi tool description is under 2 KB. So the limit is a session-wide budget rather than a per-name rule.
+
+`BRIDGE_DESCRIPTION_LIMIT` (4,000 bytes) in `host.ts` keeps every declaration small: `bridgedDescription` cuts a longer description on a character boundary and says where the full text is, and `#toolsDescription` carries each oversized tool's full description into the ACP `_meta.antigravity.systemPrompt.append` at `session/new` (`fullDescriptionBlocks`), so the catalog still reaches the model.
+
 ## AI Credits stay off
 
 agy runs Pi's sessions with its own home, `--gemini-dir ~/.pi/agent/antigravity/gemini` (`agyHome` in `agy.ts`, `acp.ts`). Before every agy start `ensureAgyHome()` writes `antigravity-cli/settings.json` there with `{"useG1Credits": false}` (`AGY_SETTINGS`). agy's ACP boot reads exactly that file: its log says `Failed to load CLI settings, using defaults: …settings.json: no such file` when it is missing and reports a JSON error when it is malformed. `useG1Credits` is the field agy's own settings use (`json:"useG1Credits"`). The sign-in is unaffected: agy still reads its keyring.
