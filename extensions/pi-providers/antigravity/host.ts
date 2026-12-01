@@ -195,6 +195,7 @@ export class AntigravityHost {
 	/** Bumped by every Pi stream call, so a timer cannot reset a newer turn's client. */
 	#epoch = 0;
 	#emit: TurnEmitter | undefined;
+	#assistantText = "";
 	#configOptions: Record<string, unknown>[] = [];
 
 	async #ensureClient(cwd: string, tools: readonly Tool[]): Promise<AcpClient> {
@@ -263,7 +264,10 @@ export class AntigravityHost {
 		switch (body.sessionUpdate) {
 			case "agent_message_chunk": {
 				const content = body.content;
-				if (isRecord(content) && content.type === "text" && typeof content.text === "string") this.#emit?.text(content.text);
+				if (isRecord(content) && content.type === "text" && typeof content.text === "string") {
+					this.#assistantText += content.text;
+					this.#emit?.text(content.text);
+				}
 				return;
 			}
 			case "agent_thought_chunk": {
@@ -436,6 +440,7 @@ export class AntigravityHost {
 	/** Send a second prompt while agy's first prompt is running; refuse/timeout returns to restart. */
 	async #cancelForSteering(client: AcpClient, sessionId: string, blocks: readonly PromptBlock[], emit: TurnEmitter, previous: LivePrompt): Promise<boolean | "failed"> {
 		const generation = ++this.#promptGeneration;
+		this.#assistantText = "";
 		const answer = client.request("session/prompt", { sessionId, prompt: blocks });
 		this.#livePrompt = { generation, answer };
 		const refusal = answer.then(() => false, () => true);
@@ -496,6 +501,7 @@ export class AntigravityHost {
 	/** Send one prompt; only the newest prompt may settle the Pi turn. */
 	#prompt(client: AcpClient, sessionId: string, blocks: readonly PromptBlock[]): void {
 		const generation = ++this.#promptGeneration;
+		this.#assistantText = "";
 		const answer = client.request("session/prompt", { sessionId, prompt: blocks });
 		this.#livePrompt = { generation, answer };
 		this.#observePrompt(generation, answer);
@@ -517,6 +523,7 @@ export class AntigravityHost {
 					if (reason === "max_tokens") this.#settle?.("length", undefined, measured);
 					else if (reason === "cancelled") this.#settle?.("abort", undefined, measured);
 					else if (reason === "refusal" || reason === "error") this.#settle?.("error", "Antigravity stopped without an answer", measured);
+					else if (this.#assistantText.includes("RESOURCE_EXHAUSTED") && this.#assistantText.includes("code 429")) this.#settle?.("error", this.#assistantText, measured);
 					else this.#settle?.("stop", undefined, measured);
 				}
 			}
@@ -569,6 +576,7 @@ export class AntigravityHost {
 		this.#configOptions = [];
 		this.#promptGeneration += 1;
 		this.#livePrompt = undefined;
+		this.#assistantText = "";
 		for (const call of [...this.#awaiting.splice(0), ...this.#parked.splice(0)]) {
 			call.resolve({ content: [{ type: "text", text: "Pi restarted this Antigravity conversation" }], isError: true });
 		}
