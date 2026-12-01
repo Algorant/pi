@@ -51,6 +51,8 @@ export type Envelope = {
   stateVerified?: boolean;
   /** Authority used to verify the sender's task-state update. */
   stateAuthority?: "bound" | "ceph";
+  /** Herdra's own window answer relay: written only by `inbox result --herdra-window-answer`. */
+  herdraWindowAnswer?: true;
   /** The sender stopped the recipient's current turn before queueing this message; retained for history. */
   interrupt?: boolean;
   /** Typed Pi control request; ordinary message text never dispatches commands. */

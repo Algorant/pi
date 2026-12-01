@@ -16,6 +16,9 @@
  *   inbox resume <terminal>   resume delivery and wake its inbox
  *   inbox paused              list paused terminals on this machine
  *   inbox result <HC recipient> <outcome> queue a native program result (t7, a name, or machine/t7)
+ *   inbox result --herdra-window-answer <board>:task-N <self> <answer>
+ *                           Herdra's own window answer: a result to its own terminal carrying env.task
+ *                           and env.herdraWindowAnswer: true (no state stamp)
  *   inbox exited <since> <exit> (run by child-exit when its child ends) tell this terminal's owner
  *                           (hc parent, else its starter= label) that it ended, unless it sent any
  *                           inbox message since <since>
@@ -74,9 +77,17 @@ function row(view: MessageView): string {
 
 // Native program outcomes use the existing queue/journal, without inventing a
 // Pi session for a plain script. No transcript watcher or second transport.
-async function sendResult(recipient: string, body: string): Promise<never> {
+async function sendResult(recipient: string, body: string, answer?: { task: string }): Promise<never> {
+  const self = await hcAddress(process.env.HC_TERMINAL_ID!);
   const env: Envelope = { v: 1, id: newId(), at: new Date().toISOString(), kind: "result", reply_to: null,
-    from: { machine: local, ...await hcAddress(process.env.HC_TERMINAL_ID!) }, to: { machine: local, terminal: recipient, core: "", label: "" }, body };
+    from: { machine: local, ...self }, to: { machine: local, terminal: recipient, core: "", label: "" }, body };
+  if (answer) {
+    // Herdra's own window answer: the same native terminal answers itself, so the marker can only ever
+    // come from the terminal that owns the answer. No task state is stamped here.
+    if (!/^[^:\s]+:task-[0-9]+$/.test(answer.task)) fail(`${answer.task} must be <board>:<task-N>`);
+    env.task = answer.task;
+    env.herdraWindowAnswer = true;
+  }
   try { await dropHcEnvelope(env, recipient); } catch (error) { fail(error instanceof Error ? error.message : String(error)); }
   appendEvent({ op: "send", env });
   console.log(env.id);
@@ -84,6 +95,17 @@ async function sendResult(recipient: string, body: string): Promise<never> {
 }
 
 if (command === "result") {
+  const marker = rest.indexOf("--herdra-window-answer");
+  if (marker >= 0) {
+    const task = rest[marker + 1];
+    const args = rest.filter((_, index) => index !== marker && index !== marker + 1);
+    if (!task || !args[0] || !args[1]?.trim()) fail("result --herdra-window-answer needs <board>:task-N, an HC recipient and one answer line");
+    if (!isHc()) fail("result needs a native HC terminal");
+    const self = await hcAddress(process.env.HC_TERMINAL_ID!);
+    const to = await hcAddress(args[0]).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+    if (to.core !== self.core || to.terminal !== self.terminal) fail("--herdra-window-answer only sends to the sender's own terminal (Herdra answers itself)");
+    await sendResult(to.terminal, args[1], { task });
+  }
   if (!isHc() || !rest[0] || !rest[1]?.trim()) fail("result needs an HC recipient and one outcome line");
   await sendResult(rest[0], rest[1]);
 }
