@@ -5,11 +5,12 @@ description: "Driving the browser for agent web work: the user's real Chromium t
 
 # Browsing
 
-One browser: **browse**, driving the user's real Chromium through its paired extension in whichever profile
-Chromium is actually running — today Chromium's **Default** profile, which also holds his Proton Pass and his
-site sessions. There is no separate "agent profile": pairing ties the extension to the local relay, it does
-not create a browser profile.
-Never open a different visible browser or a second window of one, and never install or drive Playwright, Puppeteer or Selenium. Web search and
+One browser product: **browse**, driving the user's real Chromium through its paired extension, in whichever
+paired profile Chromium is running. A machine can have several paired profiles and each has its own sessions,
+sign-ins and extensions — on workstation: `chromium-desktop` (`~/.config/chromium`, profile **Default**, which holds
+his Proton Pass) and `chromium-desktop-2` (the agent profile `~/.local/share/chromium-agent`). Pairing ties the
+extension to the local relay; it does not create a profile, and it does not copy a session between profiles.
+Never open a second visible window of one profile, never run a browser besides his paired Chromium, and never install or drive Playwright, Puppeteer or Selenium. Web search and
 `fetch_content` stay separate; use browse when a page needs JavaScript, interaction, real layout or a
 signed-in session.
 
@@ -30,7 +31,7 @@ Call `status` and read `nextStep`.
   3. Observe `status` a few times over a bounded window (tens of seconds); the extension reconnects by itself. Do not re-launch blindly.
   4. Work only once `status` says connected. If it does not, report exactly what you saw (launch result, running or not, `status` text) and stop — without asking him to open the browser.
 
-  If relay or extension is missing, report it and stop. Never switch browsers, profiles or accounts, or reinstall.
+  If relay or extension is missing, report it and stop. Pick the paired profile that has the session at the start of the work and stay in it; never switch profiles or accounts mid-task, and never reinstall.
 
 ## Work on a page
 
@@ -64,11 +65,18 @@ Read local files with Pi's own file tools, never `file://` URLs or the browser a
 ## Signed-in work, logins, challenges
 
 - **Try agentic sign-in before handing over a manual login.** In order:
-  1. **Existing session:** check whether the site is already signed in (open the page; a redirect to a login form means no session). Many sign-in asks end here.
+  1. **Existing session, in every paired profile.** Sign-ins persist per browser profile, not per person, so a
+     "Log In" in one profile says nothing about another. List the paired browsers (`tabs`, or `status`), open the
+     site in **each** one — launching a disconnected one yourself as *Check the connection first* says — and use
+     the profile that is already signed in: `tabs`'s `browser` option (and the tab id) pins every later call to it.
+     Only when no paired profile has a session is a sign-in actually needed. Never ask him to sign in again before
+     checking the others; a session he already created is the first thing to look for.
   2. **Proton Pass lookup:** he keeps his logins in Proton Pass (`pass-cli`, via the `utils` skill's Secrets section — value-free metadata only; never print, log or type a stored credential). If an item for the site exists, use `handoff(message)` naming the item: he fills it in the tab with one paste or his passkey, then clicks Continue. Say in chat first: "Proton Pass item <name> fills this; your passkey handles the rest."
   3. **Ask him whether an item exists at all** ("is Namecheap in your Proton Pass?") before ever instructing a from-scratch manual login. If it's not there, the ask is "create/save the item in Proton Pass and sign in once" — one ask, and the session persists afterwards until the site expires it.
 - Never instruct him to "just log in" as the first step, and never walk him through typing credentials by hand when a stored login or passkey can fill it. `handoff(message)` for the 2FA/captcha/passkey moments only; he acts in that tab, then clicks Continue.
-- The session he creates persists in that profile afterwards, until the site expires it or he clears it.
+- The session he creates persists in that profile afterwards, until the site expires it or he clears it. When
+  you do need a new sign-in, name the profile it goes in ("in the chromium-desktop-2 window, the one already
+  open") so it lands where the next agent looks for it.
 - Never complete a payment, put credentials in a tool call, or echo cookie or storage values.
 - When navigation reports a bot challenge, hand the interactive one over; never solve it or retry in a
   loop.
