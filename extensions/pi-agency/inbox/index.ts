@@ -17,6 +17,8 @@ import { hcAddress, peerName, peerText } from "../../../scripts/whois.ts";
  * composer), then deletes it. Leftovers are delivered on session_start.
  */
 const MESSAGE_TYPE = "pi-agent-message";
+/** The most queued messages one turn may carry (task-902); the rest wait for the next settle. */
+const BATCH_MAX = 10;
 
 /** Preserve malformed/misaddressed files for inspection rather than delivering them. */
 function readEnvelope(path: string, key: string): Envelope {
@@ -117,6 +119,26 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       routes = await hcMachines().catch((error) => error instanceof Error ? error : new Error(String(error)));
       if (!current() || inboxGate.held) return; // reloaded or compacting meanwhile: the files wait
     }
+    const batch: Envelope[] = [];
+    /** Send the collected backlog as one turn-starting message; each envelope keeps its own header and id. */
+    function sendBatch(): void {
+      if (!batch.length || !ctx || !endpoint) return;
+      const session = ctx.sessionManager.getSessionId();
+      const [first] = batch;
+      pi.sendMessage({
+        customType: MESSAGE_TYPE,
+        content: batch.map((env) => `${header(env, routes)}` + `\n${env.body}`).join("\n\n"),
+        display: true,
+        details: { ...first!, batch: batch.map((env) => env.id) },
+      }, { deliverAs: "followUp", triggerTurn: true });
+      for (const env of batch) {
+        pi.events.emit(NSTAR_INBOX, { env, ctx });
+        recordDelivery(env, session);
+      }
+      inboxGate.turnPending = true;
+      batch.length = 0;
+    }
+
     for (const { path, env } of pending) {
       // A pause may have arrived after the folder scan; re-check before any envelope is claimed.
       if (existsSync(inboxPausePath(endpoint))) {
@@ -155,24 +177,30 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       // A returned envelope is prepared for delivery; if this runtime ended while awaiting the
       // transform, restore that exact envelope for the next runtime. Exceptions are never replayed.
       if (!current()) { dropLocalEnvelope(delivered); return; }
-      // Only delivered messages: consumed reload controls never enter note capture.
-      pi.events.emit(NSTAR_INBOX, { env: delivered, ctx: scanCtx });
       const idle = scanCtx.isIdle();
-      pi.sendMessage({
-        customType: MESSAGE_TYPE,
-        content: `${header(delivered, routes)}\n${delivered.body}`,
-        display: true,
-        details: delivered,
-      }, idle ? { deliverAs: "followUp", triggerTurn: true } : { deliverAs: "steer" });
-      recordDelivery(delivered, session);
-      if (idle) {
-        // Exactly one message starts a turn per scan (task-901). Delivering the whole backlog as
-        // turn-starting follow-ups made one Esc abort every queued message in turn, consuming
-        // instructions without action. The rest stay queued for the scan after this turn settles.
-        inboxGate.turnPending = true;
-        return;
+      if (idle && !delivered.control) {
+        // One turn carries the waiting backlog (task-902): every queued message used to start its own
+        // turn, so a pane drained a backlog one model call per message and looked like a loop.
+        batch.push(delivered);
+        if (batch.length < BATCH_MAX) continue;
+      } else {
+        pi.events.emit(NSTAR_INBOX, { env: delivered, ctx: scanCtx });
+        pi.sendMessage({
+          customType: MESSAGE_TYPE,
+          content: `${header(delivered, routes)}\n${delivered.body}`,
+          display: true,
+          details: delivered,
+        }, idle ? { deliverAs: "followUp", triggerTurn: true } : { deliverAs: "steer" });
+        recordDelivery(delivered, session);
+        if (idle) { inboxGate.turnPending = true; return; }
+        continue;
       }
+      // The batch is full: send it now and stop; the rest stay queued for the next settle.
+      sendBatch();
+      return;
     }
+    // Backlog delivered as one turn, if anything is waiting. One Esc still stops exactly this turn.
+    if (batch.length) sendBatch();
   }
 
   function scan(): void {
