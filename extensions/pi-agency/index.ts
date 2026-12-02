@@ -4,6 +4,7 @@ import { registerNstar } from "./nstar.ts";
 import { registerOrchestratorModel } from "./model-roles-session.ts";
 import { registerExplicitModelFlag } from "./launch-model.ts";
 import registerNoSleep from "./conduct.ts";
+import { registerTaskMove } from "./task-move.ts";
 
 /**
  * pi-agency's own registrations: shared model and usage policy. Native HC
@@ -16,4 +17,5 @@ export default function piAgency(pi: ExtensionAPI): void {
   registerNstarHistory(pi);
   registerOrchestratorModel(pi);
   registerNoSleep(pi);
+  registerTaskMove(pi);
 }

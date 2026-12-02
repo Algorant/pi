@@ -12,12 +12,13 @@ import { WORKER_CONTEXT_FLAG } from "../pi-agency/workers/context.ts";
 import { command, diagnosticText, MAX_PROMPT_LENGTH, captureWorkerAssignment, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch, checkoutBranch, requireActiveTask, tandemShow } from "../pi-agency/workers/shared.ts";
 import { createHcManusRecord, updateHcWorkerRecord, type HcWorkerIntegration } from "../pi-agency/workers/hc-record.ts";
 import { newId } from "../pi-agency/state.ts";
+import { assertRootTaskId } from "../pi-agency/task-move.ts";
 import { nstarNote } from "../pi-agency/nstar-note.ts";
 import { requireContract } from "../pi-agency/workers/contract.ts";
 import { KIND_KEY, LABEL_KEY, labelFrom, nameFor, terminalWho } from "../../scripts/whois.ts";
 import { CHILD_EXIT, coreId as appCoreId, hcJson, hcMachines, KICKOFF_FLAG } from "./core.ts";
 import { appCommand, localAppHost, resolveAppSpace, type AppHost } from "./app-host.ts";
-import { announceRecordMoment, ownerExtensionArgs, withTaskMoves, type StartWorker } from "./workers.ts";
+import { announceRecordMoment, moveTaskWithTaskMove, ownerExtensionArgs, withTaskMoves, type StartWorker } from "./workers.ts";
 
 /**
  * One call to start any child, manus or Ceph (task-65 contract, task-559). Each tool checks its
@@ -265,6 +266,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     const task = params.taskId ? await tandemShow(params.taskId, repo.repoRoot) : undefined;
     if (task) {
       requireActiveTask(task, task.id, "manus_start");
+      assertRootTaskId(task.id);
       if (!String(task.body ?? "").trim()) throw new Error(`Task ${task.id} has an empty body; write its scope first. Nothing was started.`);
     }
     const assignment = task ? await captureWorkerAssignment(task, repo.repoRoot) : undefined;
@@ -344,7 +346,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     }
     const tab = await nameTab(host, spaceId, started.address, label);
     const closed = closeRequest(params.from, `${label} (${name})`, self);
-    const moved = await announceRecordMoment(pi, record, { moment: "started" });
+    const moved = task ? await moveTaskWithTaskMove({ action: "start", board: basename(dirname(record.integration.repoKey)), task: task.id, self: "self", assignee: `pi:${name}` }) : [];
     return withTaskMoves(result(`Started manus ${label} (${name}, ${started.address}) ${task ? `for ${task.id} ` : "(Task-free) "}in ${cwd}, space ${space.name}; tab ${tab.tab === "pending" ? "adoption pending (it names its own tab)" : `${tab.tabName}`}. Model ${describeSelection(manusModel)}${manusSwitch}. Its reports arrive in your inbox; do not wait or poll. Finish it with worker_finish {agent: "${name}"} once it delivers, or dispose it with worker_discard.`,
       { label, name, terminal: started.address, taskId: task?.id, title: task?.title, worktree, needsAlgorant, cwd, ...(worktree ? { branch } : {}), model: record.model, selection: manusModel, modelSet: manusModel.set, modelQuota: manusModel.quota, ...(manus.switched ? { modelSwitched: manus.switched } : {}), space: spaceId, spaceName: space.name, appHost: host.machine ?? "local", labels, route: self.route, brief, deliveryId: record.deliveryId, ...tab, ...closed }), moved);
     } catch (error) {

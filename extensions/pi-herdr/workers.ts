@@ -1,4 +1,5 @@
 import { newId } from "../pi-agency/state.ts";
+import { assertRootTaskId, runTaskMove, type TaskMoveInput } from "../pi-agency/task-move.ts";
 import { readFile, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { Type } from "typebox";
@@ -87,6 +88,12 @@ export function withTaskMoves<T extends Result>(result: T, lines: string[]): T {
   if (lines.length === 0) return result;
   const details = result.details && typeof result.details === "object" ? { ...result.details, taskMoves: lines } : result.details;
   return { ...result, content: [...result.content, { type: "text", text: lines.join("\n") }], details };
+}
+
+export async function moveTaskWithTaskMove(input: TaskMoveInput): Promise<string[]> {
+  const result = await runTaskMove(input);
+  if (!result.details.ok) return [`task_move reported failure (not retried; inspect task state): ${result.text}`];
+  return [`${input.task} → ${input.action === "complete" ? "done" : `in progress (${input.assignee})`}.`];
 }
 
 async function coreId(): Promise<string> {
@@ -854,6 +861,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     const task = params.taskId ? await tandemShow(params.taskId, ctx.cwd) : undefined;
     if (task) {
       requireActiveTask(task, task.id, "Starting a Worker");
+      assertRootTaskId(task.id);
       validateWorkerDispatch(task);
     }
     const assignment = task ? await captureWorkerAssignment(task, ctx.cwd) : undefined;
@@ -938,7 +946,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       catch (error) { launchUncertain = error instanceof LaunchError ? error.uncertain : true; throw error; }
       if (ctx.hasUI) ctx.ui.notify(`Worker ${label}: ${describeSelection(chosen)}`, "info");
       const switched = resolved.switched;
-      const moved = await announceRecordMoment(pi, record, { moment: "started" });
+      const moved = task ? await moveTaskWithTaskMove({ action: "start", board: basename(dirname(record.integration.repoKey)), task: task.id, self: "self", assignee: `pi:${agent}` }) : [];
       await notifyTaskState(ctx, await readHcWorkerRecord(record.deliveryId), "working", `Working: owner started ${isManusRecord(record) ? "manus" : "Worker"} ${workerName(record)}.`);
       return withTaskMoves(text(`Started native Worker ${label} (${agent}, ${started.address}) ${task ? `for ${task.id}` : "(Task-free)"} under ${owner.terminal}. Checkout: ${checkoutPath} (${worktree ? "created through Worktrunk" : "shared; no merge or removal"}). needsAlgorant:${needsAlgorant}. Model ${describeSelection(chosen)}.${switched ? ` Set ${switched.from} → ${switched.to} for worker (cutover ${switched.operation ?? "none"}${switched.partial ? "; some typed requests failed or a Pi was skipped" : ""}).` : ""}`,
         { host: "hc", state: "starting", taskId: task?.id, title: task?.title, label, worktree, needsAlgorant, from: params.from, agent, terminal: started.address, core: owner.core, worktreePath: checkoutPath, branch, deliveryId, invocationId: record.invocationId,
@@ -1293,8 +1301,8 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
           : `Finished Worker ${workerName(record)}: integrated ${route}, recorded its receipt, closed its terminal, and removed its captured checkout.`;
     const checked = manus ? "" : checks === "reused" ? " Checks passed at worker_report on this HEAD; not rerun." : checks === "rerun" ? " Checks rerun and passed." : "";
     // This call completed the finish: its linked task moves to done with the summary, merge and revert.
-    const moved = finishedEarlier ? [] : await announceRecordMoment(pi, record, { moment: "finished", reason: outcome!.finalSummary,
-      ...(outcome!.mergeRange && outcome!.revert ? { merge: { range: outcome!.mergeRange, targetTip: outcome!.targetTip, revert: outcome!.revert } } : {}) });
+    const moved = finishedEarlier || !record.taskId ? [] : await moveTaskWithTaskMove({ action: "complete", board: basename(dirname(integration.repoKey)), task: record.taskId,
+      checkedResult: `${outcome!.finalSummary ?? `${kindName} ${workerName(record)} finished`}${outcome!.mergeRange && outcome!.revert ? `; merged ${outcome!.mergeRange}; revert: ${outcome!.revert}` : ""}` });
     return withTaskMoves(text(`${summary}${checked}`,
       { agent: params.agent, kind: record.kind ?? "worker", taskId: record.taskId, deliveryId: record.deliveryId, source: integration.source, target: integration.target, accepted: true, merged: true, ...(checks && !manus ? { checks } : {}),
         alreadyIntegrated: outcomes.length > 0 || alreadyMerged, presentationClosed: true, removed: hasWorktree(record), checkoutRetained: !hasWorktree(record), worktree: hasWorktree(record), needsAlgorant: record.needsAlgorant ?? false, ...(crashSummary ? { deadRuntime: true } : {}), integrationOutcome: outcome, host: "hc", state: "closed" }), moved);
