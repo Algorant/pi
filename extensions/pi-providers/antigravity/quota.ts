@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { PUBLISHED_LIMITS_EVENT, publishLimits, readPublishedLimits, registerPublishedLimitsRefresher, type ProviderLimits, type PublishedLimits } from "../quota/quota-service.ts";
 
 const NAMESPACE = "google-antigravity";
@@ -70,8 +70,7 @@ async function refreshQuota(previous: PublishedLimits, signal: AbortSignal): Pro
 		const markerArg = marker.replaceAll("'", "'\\''");
 		await writeFile(settings, JSON.stringify({ useG1Credits: false, statusLine: { type: "command", command: `bun '${publisher}' --refresh '${markerArg}'` } }), { mode: 0o600 });
 		signal.throwIfAborted();
-		const agentDir = process.env.PI_CODING_AGENT_DIR;
-		if (!agentDir) throw new Error("Antigravity quota refresh requires an isolated PI_CODING_AGENT_DIR.");
+		const agentDir = getAgentDir();
 		let resolvePublished!: () => void;
 		const published = new Promise<void>((resolve) => { resolvePublished = resolve; });
 		const watcher = watch(dir, (_event, filename) => { if (filename?.toString() === "published") resolvePublished(); });

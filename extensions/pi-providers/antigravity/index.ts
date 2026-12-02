@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { appendFileSync as appendProof, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, watch as watchFile, writeFileSync, type FSWatcher } from "node:fs";
+import { appendFileSync as appendProof, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, watch as watchFile, writeFileSync, type FSWatcher } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { collapseSystemMessages, getCurrentSystemPrompt, getCurrentTools, type ToolCall } from "@earendil-works/pi-ai";
@@ -12,7 +12,7 @@ import {
   type SimpleStreamOptions,
   type TranscriptContext,
 } from "@earendil-works/pi-ai/compat";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { discoverModels } from "./models.ts";
 import { registerQuota } from "./quota.ts";
 
@@ -48,9 +48,9 @@ function makeMessage(model: Model<any>): AssistantMessage {
 
 function textPrompt(context: TranscriptContext): string {
   const user = [...context.messages].reverse().find((message) => message.role === "user");
-  if (!user || user.role !== "user" || !Array.isArray(user.content)) throw new Error("Antigravity supports only a plain text user message in this candidate.");
+  if (!user || user.role !== "user" || !Array.isArray(user.content)) throw new Error("Antigravity supports only a plain text user message.");
   const text = user.content.filter((part) => part.type === "text").map((part) => part.text).join("");
-  if (!text || user.content.some((part) => part.type !== "text")) throw new Error("Antigravity candidate accepts non-empty text-only prompts.");
+  if (!text || user.content.some((part) => part.type !== "text")) throw new Error("Antigravity accepts non-empty text-only prompts.");
   return text;
 }
 
@@ -245,23 +245,30 @@ function resolvePiResult(managed: Managed, id: string, result: any): void {
   const content = resultText(result);
   const images = Array.isArray(result.content) && result.content.some((part: any) => part?.type === "image");
   proof(managed.proofPath, { event: "tool-resumed", tool: parked.name, callId: id, at: Date.now(), isError });
-  const text = [content, images ? "Pi tool returned an image; image payloads are not forwarded to agy in this candidate." : ""].filter(Boolean).join("\n\n");
+  const text = [content, images ? "Pi tool returned an image; image payloads are not forwarded to agy." : ""].filter(Boolean).join("\n\n");
   parked.resolve({ content: [{ type: "text", text: text || "Pi tool finished with no output" }], ...(isError ? { isError: true } : {}) });
 }
 
 function launch(sessionKey: string, modelId: string, instructions: string, tools: any[], key: string, notify: (message: string) => void): Managed {
-  const root = process.env.PI_CODING_AGENT_DIR;
-  if (!root) throw new Error("Antigravity candidate requires an isolated PI_CODING_AGENT_DIR.");
-  const home = join(root, "antigravity"); const configDir = join(home, "antigravity-cli"); mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const home = join(getAgentDir(), "antigravity"); const configDir = join(home, "antigravity-cli"); mkdirSync(configDir, { recursive: true, mode: 0o700 });
   const customizationDir = join(home, "config"); mkdirSync(customizationDir, { recursive: true, mode: 0o700 });
   const hooksPath = join(customizationDir, "hooks.json");
   const hooks = existsSync(hooksPath) ? JSON.parse(readFileSync(hooksPath, "utf8")) : {};
   hooks["pi-tool-policy"] = { PreToolUse: [{ matcher: "write_file|edit_file", hooks: [{ type: "command", command: "printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"agy file writes are disabled; use Pi tools\"}'" }] }] };
-  writeFileSync(hooksPath, JSON.stringify(hooks), { mode: 0o600 });
+  const hooksTemp = `${hooksPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  writeFileSync(hooksTemp, JSON.stringify(hooks), { mode: 0o600 });
+  renameSync(hooksTemp, hooksPath);
   const settingsPath = join(configDir, "settings.json");
-  if (existsSync(settingsPath)) { const settings = JSON.parse(readFileSync(settingsPath, "utf8")); if (settings.useG1Credits !== false) throw new Error("Existing isolated Antigravity state does not disable G1 credits; use a fresh candidate directory."); }
-  else writeFileSync(settingsPath, JSON.stringify({ useG1Credits: false }), { mode: 0o600 });
-  const proofPath = join(home, "candidate-proof.jsonl"); const logPath = join(home, "acp.log");
+  const settings = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, "utf8")) : {};
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Antigravity settings must be a JSON object.");
+  if (settings.useG1Credits !== false) {
+    settings.useG1Credits = false;
+    const settingsTemp = `${settingsPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(settingsTemp, JSON.stringify(settings), { mode: 0o600 });
+    renameSync(settingsTemp, settingsPath);
+    notify("Antigravity settings updated: useG1Credits is disabled.");
+  }
+  const proofPath = join(home, "proof.jsonl"); const logPath = join(home, `acp-${process.pid}-${randomBytes(6).toString("hex")}.log`);
   if (!existsSync(logPath)) writeFileSync(logPath, "", { mode: 0o600 });
   proof(proofPath, { event: "credits-disabled-before-spawn", useG1Credits: false, quota: "plan" });
   const bridge = new PiBridge(tools, (name, args) => park(managed, name, args));
@@ -429,7 +436,7 @@ export default async function registerAntigravity(pi: ExtensionAPI): Promise<voi
     if (discoveryError) throw new Error(discoveryError);
     return models;
   };
-  pi.registerProvider(PROVIDER, { name: "Google Antigravity (Neon candidate)", baseUrl: "agy-acp://local", apiKey: "agy-acp", api: API, models, refreshModels, streamSimple });
+  pi.registerProvider(PROVIDER, { name: "Google Antigravity (Neon)", baseUrl: "agy-acp://local", apiKey: "agy-acp", api: API, models, refreshModels, streamSimple });
   registerQuota(pi);
   getPiThinkingLevel = () => pi.getThinkingLevel();
   pi.on("session_start", (_event, ctx) => {
