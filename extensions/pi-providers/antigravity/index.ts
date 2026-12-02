@@ -23,7 +23,7 @@ type Managed = {
   child: ChildProcessWithoutNullStreams; sessionId: string; nextId: number; pending: Map<number, Pending>; buffer: string;
   closed: boolean; stream?: AssistantMessageEventStream; message?: AssistantMessage; promptCount: number; proofPath: string;
   instructions: string; toolsKey: string; bridge: PiBridge; parked: Parked[]; notices: Notice[]; awaiting: Map<string, Parked>;
-  prompting?: Promise<any>; toolUseEmitted: boolean;
+  prompting?: Promise<any>; toolUseEmitted: boolean; refusalMessage?: string; notify: (message: string) => void;
 };
 
 const PROVIDER = "google-antigravity";
@@ -31,6 +31,7 @@ const MODEL_ID = "gemini-4-neon-high";
 const API = "google-antigravity-acp";
 const MANAGED = new Map<string, Managed>();
 let activePiSession: string | undefined;
+let activePiNotify: (message: string) => void = () => {};
 const MAX_DESCRIPTION_BYTES = 4000;
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 const TOKEN_HEADER = "x-pi-bridge-token";
@@ -182,6 +183,16 @@ function resultText(result: any): string {
   if (!Array.isArray(result.content)) return "";
   return result.content.filter((part: any) => part?.type === "text").map((part: any) => part.text || "").join("");
 }
+function toolPath(update: any): string {
+  const location = Array.isArray(update.locations) ? update.locations.find((item: any) => typeof item?.path === "string")?.path : undefined;
+  if (location) return location;
+  for (const input of [update.rawInput, update.args, update.content]) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) continue;
+    const path = Object.entries(input).find(([key, value]) => typeof value === "string" && /(?:^path$|path$|^file$|filename|target)/iu.test(key))?.[1];
+    if (typeof path === "string") return path;
+  }
+  return "(path unavailable)";
+}
 function resolvePiResult(managed: Managed, id: string, result: any): void {
   const parked = managed.awaiting.get(id); if (!parked) return;
   managed.awaiting.delete(id);
@@ -193,17 +204,22 @@ function resolvePiResult(managed: Managed, id: string, result: any): void {
   parked.resolve({ content: [{ type: "text", text: text || "Pi tool finished with no output" }], ...(isError ? { isError: true } : {}) });
 }
 
-function launch(sessionKey: string, instructions: string, tools: any[], key: string): Managed {
+function launch(sessionKey: string, instructions: string, tools: any[], key: string, notify: (message: string) => void): Managed {
   const root = process.env.PI_CODING_AGENT_DIR;
   if (!root) throw new Error("Antigravity candidate requires an isolated PI_CODING_AGENT_DIR.");
   const home = join(root, "antigravity"); const configDir = join(home, "antigravity-cli"); mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const customizationDir = join(home, "config"); mkdirSync(customizationDir, { recursive: true, mode: 0o700 });
+  const hooksPath = join(customizationDir, "hooks.json");
+  const hooks = existsSync(hooksPath) ? JSON.parse(readFileSync(hooksPath, "utf8")) : {};
+  hooks["pi-tool-policy"] = { PreToolUse: [{ matcher: "write_file|edit_file", hooks: [{ type: "command", command: "printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"agy file writes are disabled; use Pi tools\"}'" }] }] };
+  writeFileSync(hooksPath, JSON.stringify(hooks), { mode: 0o600 });
   const settingsPath = join(configDir, "settings.json");
   if (existsSync(settingsPath)) { const settings = JSON.parse(readFileSync(settingsPath, "utf8")); if (settings.useG1Credits !== false) throw new Error("Existing isolated Antigravity state does not disable G1 credits; use a fresh candidate directory."); }
   else writeFileSync(settingsPath, JSON.stringify({ useG1Credits: false }), { mode: 0o600 });
   const proofPath = join(home, "candidate-proof.jsonl"); proof(proofPath, { event: "credits-disabled-before-spawn", useG1Credits: false, quota: "plan" });
   const bridge = new PiBridge(tools, (name, args) => park(managed, name, args));
   const child = spawn("agy", ["acp", "--gemini-dir", home], { cwd: process.cwd(), stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" } });
-  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, instructions, toolsKey: key, bridge, parked: [], notices: [], awaiting: new Map(), toolUseEmitted: false };
+  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, instructions, toolsKey: key, bridge, parked: [], notices: [], awaiting: new Map(), toolUseEmitted: false, notify };
   proof(proofPath, { event: "process-spawn-requested", pid: child.pid, piSession: sessionKey, provider: PROVIDER, model: MODEL_ID });
   child.on("spawn", () => proof(proofPath, { event: "process-started", pid: child.pid }));
   void bridge.listen().catch((error) => { proof(proofPath, { event: "bridge-error", name: error?.name }); close(managed); });
@@ -223,15 +239,38 @@ function launch(sessionKey: string, instructions: string, tools: any[], key: str
           if (managed.message.content[0]?.type === "text") managed.message.content[0].text += text;
           managed.stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: managed.message });
         }
-        if (update?.sessionUpdate === "tool_call" && typeof update.toolCallId === "string" && typeof update.name === "string" && update.name.startsWith("mcp_pi_")) {
-          managed.notices.push({ id: update.toolCallId, name: update.name.slice("mcp_pi_".length), args: update.args || {} }); pairCalls(managed);
+        if (update?.sessionUpdate === "tool_call") {
+          const callName = typeof update.name === "string" ? update.name : typeof update.title === "string" ? update.title : "";
+          if (callName.startsWith("mcp_pi_") && typeof update.toolCallId === "string") {
+            managed.notices.push({ id: update.toolCallId, name: callName.slice("mcp_pi_".length), args: update.args || update.rawInput || {} }); pairCalls(managed);
+          } else {
+            const name = callName || "unknown tool";
+            const path = toolPath(update);
+            if (update.kind === "read") {
+              proof(managed.proofPath, { event: "own-read-notice", kind: update.kind, path });
+              managed.notify(`agy read ${path}`);
+            } else {
+              proof(managed.proofPath, { event: "own-tool-notice", kind: update.kind || "unknown", tool: name, path });
+              managed.notify(`agy used its own ${name} on ${path}`);
+            }
+          }
         }
       } else if (message.method === "session/request_permission") {
         const options = message.params?.options || []; const tc = message.params?.toolCall || {};
-        const allowPi = JSON.stringify(tc).includes("mcp_pi_");
+        const exposed = new Set(managed.bridge.tools.map((tool) => `mcp_pi_${tool.name}`));
+        const toolName = [tc.name, tc.title].find((value: unknown) => typeof value === "string" && exposed.has(value));
+        const allowPi = toolName !== undefined;
+        const decision = allowPi ? "allow" : "reject";
+        const permissionTool = typeof tc.name === "string" ? tc.name : typeof tc.title === "string" ? tc.title : "unknown";
         const option = options.find((item: any) => item.kind === (allowPi ? "allow_once" : "reject_once"));
-        if (!option) send(managed, { jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "ACP permission request has no permitted option." } });
-        else send(managed, { jsonrpc: "2.0", id: message.id, result: { outcome: { outcome: "selected", optionId: option.optionId } } });
+        proof(managed.proofPath, { event: "permission-decision", tool: permissionTool, decision });
+        if (!allowPi) managed.refusalMessage = `agy's own ${permissionTool} was refused; use Pi's tools`;
+        if (!option) {
+          const error = "agy ACP permission request has no permitted option.";
+          if (!allowPi) managed.refusalMessage = `agy's own ${permissionTool} was refused; use Pi's tools (permission could not be rejected)`;
+          send(managed, { jsonrpc: "2.0", id: message.id, error: { code: -32000, message: error } });
+          if (managed.sessionId) send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } });
+        } else send(managed, { jsonrpc: "2.0", id: message.id, result: { outcome: { outcome: "selected", optionId: option.optionId } } });
       } else if (message.id !== undefined) send(managed, { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "unsupported ACP request" } });
     }
   });
@@ -256,7 +295,7 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
   const allTools = getCurrentTools(context.messages); const spec = toolSet(allTools);
   let managed = MANAGED.get(sessionKey);
   if (managed && (managed.instructions !== instructions || managed.toolsKey !== spec.key)) { proof(managed.proofPath, { event: "session-replaced", sessionId: managed.sessionId, reason: managed.instructions !== instructions ? "system-prompt-changed" : "tools-changed" }); close(managed); managed = undefined; }
-  managed ??= launch(sessionKey, instructions, spec.advertised, spec.key);
+  managed ??= launch(sessionKey, instructions, spec.advertised, spec.key, activePiNotify);
   managed.stream = stream; managed.message = message; managed.toolUseEmitted = false;
   const abort = () => {
     proof(managed.proofPath, { event: "turn-aborted", sessionId: managed.sessionId });
@@ -281,12 +320,21 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
         await managed.prompting;
       }
       managed.prompting = undefined;
+      if (managed.refusalMessage) {
+        const text = message.content[0]?.type === "text" ? message.content[0].text : "";
+        const explanation = `${text ? "\n\n" : ""}${managed.refusalMessage}`;
+        if (!text) { message.content.push({ type: "text", text: "" }); stream.push({ type: "text_start", contentIndex: 0, partial: message }); }
+        if (message.content[0]?.type === "text") message.content[0].text += explanation;
+        stream.push({ type: "text_delta", contentIndex: 0, delta: explanation, partial: message });
+        managed.refusalMessage = undefined;
+      }
       if (message.stopReason !== "toolUse") {
         if (message.content[0]?.type === "text") stream.push({ type: "text_end", contentIndex: 0, content: message.content[0].text, partial: message });
         message.stopReason = "stop"; stream.push({ type: "done", reason: "stop", message });
       }
     } catch (error) {
-      message.stopReason = options.signal?.aborted ? "aborted" : "error"; message.errorMessage = error instanceof Error ? error.message : String(error);
+      message.stopReason = options.signal?.aborted ? "aborted" : "error"; message.errorMessage = managed.refusalMessage || (error instanceof Error ? error.message : String(error));
+      managed.refusalMessage = undefined;
       stream.push({ type: "error", reason: message.stopReason, error: message });
     } finally {
       if (managed.stream === stream) { managed.stream = undefined; managed.message = undefined; }
@@ -297,7 +345,10 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
 }
 
 export default function registerAntigravity(pi: ExtensionAPI): void {
-  pi.on("session_start", (_event, ctx) => { activePiSession = ctx.sessionManager.getSessionId(); });
+  pi.on("session_start", (_event, ctx) => {
+    activePiSession = ctx.sessionManager.getSessionId();
+    activePiNotify = (message) => ctx.ui.notify(message, "warning");
+  });
   pi.on("session_shutdown", () => { for (const managed of MANAGED.values()) { proof(managed.proofPath, { event: "teardown-requested", sessionId: managed.sessionId, promptCount: managed.promptCount }); close(managed); } MANAGED.clear(); activePiSession = undefined; });
   pi.registerProvider(PROVIDER, { name: "Google Antigravity (Neon candidate)", baseUrl: "agy-acp://local", apiKey: "agy-acp", api: API,
     models: [{ id: MODEL_ID, name: "Neon", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000000, maxTokens: 64000 }], streamSimple });
