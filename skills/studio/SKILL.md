@@ -31,6 +31,7 @@ Refresh that install with `bun update` in the same directory.
 | A diagram in Pi chat | Pi's built-in Mermaid renderer ([Mermaid in Pi chat](#mermaid-in-pi-chat)) | Unicode diagram in the transcript when supported and narrow enough; otherwise source |
 | A diagram in a Sideshow post | [Sideshow: choose a primitive](../sideshow/SKILL.md#choose-a-primitive), then `kind:"mermaid"` | Sideshow renders it hand-drawn (Pele layout, Excalidraw drawing); do not render or upload files yourself |
 | A document someone reads end to end: a report, spec, research write-up or handout, especially one with math, tables or diagrams | [Words](#words) | a self-contained Verdigris HTML page, or a terminal view |
+| A short report for Sideshow review | [Reports](#reports) | Answer first, one decisive visual, choices last; link supporting detail |
 | A drawing Algorant opens and edits by hand: a sketch, a whiteboard, a layout he will move around | [Excalidraw](#excalidraw) | an `.excalidraw.md` drawing in his vault |
 | A video, animation, motion graphic, teaser, title card or poster | [fframes](#fframes) | a rendered video (draft first) |
 
@@ -102,6 +103,38 @@ Highest quality wins (Algorant: "highest quality wins always unless some other i
 ### Mockups and proof
 
 A mockup of something Algorant will see in Obsidian, a Pi pane or the Herdr app is made by the real generator or renderer, in that real target, at 1:1, with representative real data. An HTML or hand-painted sketch is allowed only labelled 'direction, not for approval'. As-built proof is a capture from the same target, shown beside the approved image at 1:1 (crop, never shrink). Re-painting with the mockup's own painter proves nothing.
+
+## Reports
+
+Use this look-book when writing a Sideshow report or another result that needs a person to judge it. Keep the main brief short (about 250 words is a soft limit): answer first, put one visual beside the claim it proves, leave choices until last, and put supporting detail behind links. The visual must be real evidence for the claim—matched captures for a visible change, an exact diff for edits, or a diagram only when a relationship needs explaining. Don't force a diagram where a capture, diff or short trace is the proof. Keep caveats that could change the choice in the brief.
+
+### Paired examples
+
+#### Short report
+- **YES:** [Readable reports: lead with the decision](http://desktop.tail1cefc.ts.net:8228/p/zZ8Q9EOYPLY) opens with the recommendation, places evidence beside it, and puts alternatives last; supporting notes are linked.
+- **NO:** [herdra-web, first draft (version 1)](http://desktop.tail1cefc.ts.net:8228/p/T5CMEqbEtNQ) is the earlier version retained in post history: an extended scope explanation, several mockups and long detail precede its decision. Compare version 1, not the current revision.
+
+#### Evidence in reading order
+- **YES:** Start with the behavior that needs judgment; put its one-line claim beside the exact diff, capture or test that proves it; link supporting hunks in that same order. [Research source trail](http://desktop.tail1cefc.ts.net:8228/p/3SAyNYT5Uyo)
+- **NO:** Repository order, or proof gathered in a separate appendix. [Plannotator: Guided Review](https://plannotator.ai/code-review#guided-review)
+
+#### Unambiguous feedback
+- **YES:** Quote the exact sentence, or name the post, section or visible label and the requested change. On a revision, say what changed and show that spot again. [Lavish issue #499](https://github.com/kunchenguid/lavish-axi/issues/499)
+- **NO:** Ask for thoughts, or leave someone to reconstruct which version “move that” referred to. [Lavish issue #499](https://github.com/kunchenguid/lavish-axi/issues/499)
+
+#### Behavior over time
+- **YES:** Name the input and observed outcome in order—for example, “Sent feedback, then the row returned to Working, then the owner received the same note”—with a short real trace or clip at that step; link the rest of the run. [ProofShot](https://github.com/AmElmo/proofshot)
+- **NO:** An end-state screenshot or “E2E passed” presented as proof of delivery. [ProofShot](https://github.com/AmElmo/proofshot)
+
+#### Inspect before choosing (interactive comparisons only)
+- **YES:** Let Algorant open either view, then ask the choice separately; say what it authorizes, and bring the final look back. [Lavish issue #412](https://github.com/kunchenguid/lavish-axi/issues/412)
+- **NO:** One click both opens the preview and submits a choice, or a prototype button is treated as approval. [Lavish issue #412](https://github.com/kunchenguid/lavish-axi/issues/412)
+
+All four guidance pairs and their source notes: [research source trail](http://desktop.tail1cefc.ts.net:8228/p/3SAyNYT5Uyo).
+
+For a Sideshow post, start with its one-line answer and the visual evidence that proves it; use short plain headings and bullets, then alternatives/decision and linked details. Do not use large tables or prose-heavy cells, phrase headers such as “What you get”, bold questions instead of headings, or process narration, hashes and paths as the lead. Say what approval covers and what returns for review. Show proposals as proposals, never as live results; keep missing/offline/stale markers off results displays. Browser feedback stays scoped to its post thread; it does not replace Herdra Review.
+
+Sideshow authors: follow this section before publishing; see [Sideshow’s visual-first post rules](../sideshow/SKILL.md#visual-first-posts) and [primitive map](../sideshow/SKILL.md#choose-a-primitive) for the post shape and evidence type.
 
 ## Mermaid in Pi chat
 

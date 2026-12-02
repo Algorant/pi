@@ -5,6 +5,8 @@ description: Use sideshow's native pi tools to publish visual work, revise artif
 
 # Sideshow
 
+**Before making any Sideshow post, read [Studio: Reports](../studio/SKILL.md#reports).**
+
 Sideshow is a visual workspace for showing work and receiving browser feedback. Use it as a two-way loop: publish a useful visual artifact, let the user inspect and comment, then revise the artifact or publish the next meaningful step. Use native `sideshow_*` tools. This skill is the normal, self-contained operating contract.
 
 ## Installation, runtime, and startup
@@ -31,7 +33,7 @@ Do not use a targeted add merely to represent a new step. A concrete post id is 
 
 ## Visual-first posts
 
-Lead with the thing to judge: a matched before/after for a change, or a diagram when the relationship itself is the evidence. [Choose a primitive](#choose-a-primitive) before writing the post. Show the problem, solution and build in that order where relevant. Use plain headings with short summaries and bullets. Put the decision card after the visual evidence, not instead of it.
+Lead with the thing to judge: a matched before/after for a change, or a diagram when the relationship itself is the evidence. [Choose a primitive](#choose-a-primitive) before writing the post. Show the problem, solution and build in that order where relevant. Use plain headings with short summaries and bullets. Put the decision card after the visual evidence, not instead of it. Follow the [Studio Reports brief and examples](../studio/SKILL.md#reports) for answer-first reporting, proof, and choices-last ordering.
 
 ### Primitives
 
@@ -42,19 +44,7 @@ Lead with the thing to judge: a matched before/after for a change, or a diagram 
 - Do/don’t pair: Pair an instruction with the mistake it prevents. Example: “Do show model and token usage in the popup. Don’t put sync warnings in the popup; keep them in the logs.”
 - Decision card: State the ask, approval scope, choices and recommendation; let the post show the evidence. Example: “Approve the usage-store build plan?” does not approve the later bar switch.
 
-### Do
-
-- Start with the visual; put details behind a fold or link.
-- Use plain headings such as Problem, Solution and Build, with one-line summaries and short bullets.
-- Say what approval covers and what comes back for review.
-- Show results on user-facing displays. Put sync warnings and errors at the sync stage and in logs.
-
-### Don’t
-
-- Don’t use large tables or cells full of prose.
-- Don’t use phrase headers such as “What you get” or bold question lines in place of headings.
-- Don’t lead with process narration, hashes, paths or other mechanics.
-- Don’t show proposals as live results or put missing, offline or stale markers on a results display.
+Follow [Studio: Reports](../studio/SKILL.md#reports) for report format, including the post Do/Don’t guidance and paired examples. Keep operational warnings at the sync stage and in logs; show results on user-facing displays.
 
 ### Other post rules
 
@@ -84,7 +74,7 @@ reaches Sideshow; [Studio](../studio/SKILL.md) owns how to make it.
 | A browser interaction | `html` body fragment; `issues` or `slides` when the kit fits | [Authored surfaces and kits](#authored-surfaces) |
 | A short diagnosis or incident explanation | Typed `explanation` → issue, how, solution; not an obligatory diagram | [Other post rules](#other-post-rules) |
 
-Before drawing, pick the fitting family from [Studio: Look-book](../studio/SKILL.md#look-book) (before → after, comparison, share, priority, overlap, hierarchy, how pieces fit, who talks to whom, lifecycle, decision path, timeline, schedule); a flowchart only when the path branches.
+Before drawing, read [Studio: Reports](../studio/SKILL.md#reports) for the brief and evidence order, then pick the fitting family from [Studio: Look-book](../studio/SKILL.md#look-book) (before → after, comparison, share, priority, overlap, hierarchy, how pieces fit, who talks to whom, lifecycle, decision path, timeline, schedule); a flowchart only when the path branches.
 
 For a Pele diagram, get syntax from the [official examples](https://pele.run/examples)
 or the [local showcase](../../../plan/pele-showcase/README.md). Use that syntax

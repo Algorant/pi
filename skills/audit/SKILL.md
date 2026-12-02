@@ -22,7 +22,7 @@ Each finding:
 - What's wrong, why it matters, and the smallest fix.
 - What is confirmed, inferred, or still unknown; don't call a static trace a runtime failure.
 
-Deliver one Sideshow post or a short Markdown report, with one section per check, including "nothing found".
+Deliver one Sideshow post or a short Markdown report, with one section per check, including "nothing found". For a Sideshow report, follow [Studio: Reports](../studio/SKILL.md#reports) for answer-first ordering and evidence.
 Fixes become Tandem tasks only when Algorant asks for them (see `../tandem/SKILL.md`).
 
 ## Checks
