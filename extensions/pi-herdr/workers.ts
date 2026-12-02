@@ -6,6 +6,7 @@ import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { createWorkerToolRenderer } from "../pi-ui/tool-ui/custom-tools/workers.ts";
 import { NSTAR_WORKER } from "../pi-agency/nstar-note.ts";
+import { linkedTaskCompletionDecision } from "../pi-agency/workers/task-completion.ts";
 import { announceAgentMoment, type AgentMoment, type DiscardOutcome } from "../pi-agency/agent-moments.ts";
 import { sendAgentMessage } from "../pi-agency/inbox/send.ts";
 import { taskFreeBrief, workerBrief, workerDirection } from "../pi-agency/workers/brief.ts";
@@ -1135,7 +1136,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     },
     {
       name: "worker_finish", label: "Finish Worker",
-      description: "Finish verified delivered work once for either child with a captured Worktrunk checkout: a Worker (its typed ready report is the gate) or a manus (its inbox delivery is the gate; its starter runs this). Checks are git diff --check from the captured base plus the project's rule check commands at HEAD; passing checks are reused only at identical HEAD, and a failure blocks the merge. Integrates through Worktrunk --no-remove, closes the captured child and removes only its captured checkout. A linked task moves to done, its note carrying the summary, merge range and revert. worktree:false retains shared checkout/branch without merging/removing. Receipt retains git range/revert and retries only unfinished steps. needsAlgorant:true requires Algorant acceptance via owner first.",
+      description: "Finish verified delivered work once for either child with a captured Worktrunk checkout: a Worker (its typed ready report is the gate) or a manus (its inbox delivery is the gate; its starter runs this). Checks are git diff --check from the captured base plus the project's rule check commands at HEAD; passing checks are reused only at identical HEAD, and a failure blocks the merge. Integrates through Worktrunk --no-remove, closes the captured child and removes only its captured checkout. A linked task moves to done only if its captured primary board confirms no active descendants; lookup failure leaves it open. worktree:false retains shared checkout/branch without merging/removing. Receipt retains git range/revert and retries only unfinished steps. needsAlgorant:true requires Algorant acceptance via owner first.",
       promptSnippet: "After verifying the current ready handoff, finish it once; the receipt handles later failures.",
       parameters: FinishParameters,
       ...createWorkerToolRenderer("finish"),
@@ -1300,10 +1301,13 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
           ? `Finished Worker ${workerName(record)}: ${route} was already merged in Git (no new merge); recorded its receipt, closed its terminal, and removed its captured checkout.`
           : `Finished Worker ${workerName(record)}: integrated ${route}, recorded its receipt, closed its terminal, and removed its captured checkout.`;
     const checked = manus ? "" : checks === "reused" ? " Checks passed at worker_report on this HEAD; not rerun." : checks === "rerun" ? " Checks rerun and passed." : "";
-    // This call completed the finish: its linked task moves to done with the summary, merge and revert.
-    const moved = finishedEarlier || !record.taskId ? [] : await moveTaskWithTaskMove({ action: "complete", board: basename(dirname(integration.repoKey)), task: record.taskId,
-      checkedResult: `${outcome!.finalSummary ?? `${kindName} ${workerName(record)} finished`}${outcome!.mergeRange && outcome!.revert ? `; merged ${outcome!.mergeRange}; revert: ${outcome!.revert}` : ""}` });
-    return withTaskMoves(text(`${summary}${checked}`,
+    const taskDecision = await linkedTaskCompletionDecision(record.taskId, dirname(integration.repoKey), finishedEarlier);
+    const taskCompletionNote = taskDecision.kind === "active-descendants" || taskDecision.kind === "unverified" ? taskDecision.note : "";
+    // The saved receipt guard also guards all task reads: an old finish is an intentional no-op,
+    // even if its former parent has since become a leaf.
+    const moved = taskDecision.kind === "complete" ? await moveTaskWithTaskMove({ action: "complete", board: basename(dirname(integration.repoKey)), task: record.taskId!,
+      checkedResult: `${outcome!.finalSummary ?? `${kindName} ${workerName(record)} finished`}${outcome!.mergeRange && outcome!.revert ? `; merged ${outcome!.mergeRange}; revert: ${outcome!.revert}` : ""}` }) : [];
+    return withTaskMoves(text(`${summary}${checked}${taskCompletionNote}`,
       { agent: params.agent, kind: record.kind ?? "worker", taskId: record.taskId, deliveryId: record.deliveryId, source: integration.source, target: integration.target, accepted: true, merged: true, ...(checks && !manus ? { checks } : {}),
         alreadyIntegrated: outcomes.length > 0 || alreadyMerged, presentationClosed: true, removed: hasWorktree(record), checkoutRetained: !hasWorktree(record), worktree: hasWorktree(record), needsAlgorant: record.needsAlgorant ?? false, ...(crashSummary ? { deadRuntime: true } : {}), integrationOutcome: outcome, host: "hc", state: "closed" }), moved);
   }
