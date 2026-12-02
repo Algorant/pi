@@ -14,16 +14,6 @@ None.
 - **Per-machine rollout:** desktop actors and own resources are on `openai`; homelab-server still runs an old reader and x1 is pending, so the fleet is not complete. Credentials stay machine-local.
 - **Legacy cleanup:** the active legacy openai-codex quota/company/meter-prefix mappings and its inference Fast path are removed; only the saved-legacy-benchmark decoder/continuation path, the limits SDK auth id and historical session-replay handling remain.
 
-## Antigravity over the agy ACP server
-
-`agent/extensions/pi-providers/antigravity/` owns provider `google-antigravity` (API id `antigravity-acp`): the Gemini families Neon, Hydrogen and Carbon plus the Orchestrator variants, run by the official `agy acp` server. It replaces the retired `pi-agy` extension, whose wrapper, quota reader and tool path are now here; it registers no new Pi tool, because Pi's own tools are what agy calls.
-
-- **agy owns the Google sign-in.** Pi stores no Google credential, reads no agy store or keyring and calls no Google endpoint; `agent/auth.json` holds only the non-secret marker `agy-owns-auth`. `/login google-antigravity` confirms agy is signed in and nothing more.
-- **Pi executes every tool.** Each agy process runs a per-process agent definition with agy's own tools off and Pi's tools declared on a token-gated loopback MCP bridge (streamable HTTP); agy's calls come back to Pi, which runs them. AI Credits are forced off through agy's settings for Pi's sessions (`useG1Credits: false`).
-- **Catalog and thinking levels.** Models come from `agy models`, collapsed into one model per family with Pi thinking levels; the Claude/GPT pool is not exposed.
-- **Limits.** agy's own status line is published as the shared `google-antigravity` row with the `gemini-` footer prefix, readable on demand by `/limits` and refreshed after a completed turn at most once a minute.
-- **One ACP session per Pi conversation,** and one parked agy turn per Pi tool call. Provider detail: `agent/extensions/pi-providers/antigravity/README.md`.
-
 ## Image payloads and request measurements
 
 The existing pi-ui image owner publishes an in-process, session-bound admission projection. Apply it after the Anthropic/OpenAI payload transforms and before numeric measurement; a missing/failed policy never passes image originals through. The legacy GPT-5.6 custom compaction input is projected explicitly because it bypasses the normal context hook.

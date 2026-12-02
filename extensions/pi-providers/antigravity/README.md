@@ -1,4 +1,6 @@
-# Antigravity (`google-antigravity`)
+# Historical Antigravity implementation notes
+
+> Archived evidence for the removed provider implementation. The implementation, registration, quota/statusline integration, and active model-role policy have been removed; the present-tense descriptions below document the former behavior, not current functionality. No auth or local provider data is included here.
 
 Pi registers the provider `google-antigravity` ("Google Antigravity") with API id `antigravity-acp` and the placeholder base URL `antigravity://agy-acp`, which nothing fetches: a custom stream function owns the whole transport (`index.ts`, `identity.ts`). The model picker lists the Gemini families Neon, Hydrogen and Carbon plus the Orchestrator variants, and every Pi stream call runs one turn through the official `agy acp` server (`index.ts`, `acp.ts`).
 
