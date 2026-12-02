@@ -13,6 +13,8 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { discoverModels } from "./models.ts";
+import { registerQuota } from "./quota.ts";
 
 type Rpc = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve(value: any): void; reject(error: Error): void };
@@ -22,16 +24,16 @@ type Notice = { id: string; name: string; args: Record<string, unknown> };
 type Managed = {
   child: ChildProcessWithoutNullStreams; sessionId: string; nextId: number; pending: Map<number, Pending>; buffer: string;
   closed: boolean; stream?: AssistantMessageEventStream; message?: AssistantMessage; promptCount: number; proofPath: string;
-  instructions: string; toolsKey: string; bridge: PiBridge; parked: Parked[]; notices: Notice[]; awaiting: Map<string, Parked>;
+  instructions: string; toolsKey: string; modelId: string; thoughtOptions: Set<string>; thoughtLevel?: string; bridge: PiBridge; parked: Parked[]; notices: Notice[]; awaiting: Map<string, Parked>;
   prompting?: Promise<any>; toolUseEmitted: boolean; refusalMessage?: string; notify: (message: string) => void;
   logPath: string; retryWatcher?: FSWatcher;
 };
 
 const PROVIDER = "google-antigravity";
-const MODEL_ID = "gemini-4-neon-high";
 const API = "google-antigravity-acp";
 const MANAGED = new Map<string, Managed>();
 let activePiSession: string | undefined;
+let getPiThinkingLevel: () => string = () => "high";
 let activePiNotify: (message: string) => void = () => {};
 const MAX_DESCRIPTION_BYTES = 4000;
 const MCP_PROTOCOL_VERSION = "2025-03-26";
@@ -247,7 +249,7 @@ function resolvePiResult(managed: Managed, id: string, result: any): void {
   parked.resolve({ content: [{ type: "text", text: text || "Pi tool finished with no output" }], ...(isError ? { isError: true } : {}) });
 }
 
-function launch(sessionKey: string, instructions: string, tools: any[], key: string, notify: (message: string) => void): Managed {
+function launch(sessionKey: string, modelId: string, instructions: string, tools: any[], key: string, notify: (message: string) => void): Managed {
   const root = process.env.PI_CODING_AGENT_DIR;
   if (!root) throw new Error("Antigravity candidate requires an isolated PI_CODING_AGENT_DIR.");
   const home = join(root, "antigravity"); const configDir = join(home, "antigravity-cli"); mkdirSync(configDir, { recursive: true, mode: 0o700 });
@@ -264,8 +266,8 @@ function launch(sessionKey: string, instructions: string, tools: any[], key: str
   proof(proofPath, { event: "credits-disabled-before-spawn", useG1Credits: false, quota: "plan" });
   const bridge = new PiBridge(tools, (name, args) => park(managed, name, args));
   const child = spawn("agy", ["acp", "--gemini-dir", home, "--log-file", logPath], { cwd: process.cwd(), stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" } });
-  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, logPath, instructions, toolsKey: key, bridge, parked: [], notices: [], awaiting: new Map(), toolUseEmitted: false, notify };
-  proof(proofPath, { event: "process-spawn-requested", pid: child.pid, piSession: sessionKey, provider: PROVIDER, model: MODEL_ID });
+  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, logPath, instructions, toolsKey: key, modelId, thoughtOptions: new Set(), bridge, parked: [], notices: [], awaiting: new Map(), toolUseEmitted: false, notify };
+  proof(proofPath, { event: "process-spawn-requested", pid: child.pid, piSession: sessionKey, provider: PROVIDER, model: modelId });
   child.on("spawn", () => proof(proofPath, { event: "process-started", pid: child.pid }));
   void bridge.listen().catch((error) => { proof(proofPath, { event: "bridge-error", name: error?.name }); close(managed); });
   child.on("error", (error) => { proof(proofPath, { event: "process-error", name: error.name }); managed.closed = true; for (const p of managed.pending.values()) p.reject(error); managed.pending.clear(); });
@@ -324,23 +326,40 @@ function launch(sessionKey: string, instructions: string, tools: any[], key: str
   MANAGED.set(sessionKey, managed); return managed;
 }
 
-async function ensureSession(managed: Managed): Promise<void> {
-  if (managed.sessionId) return;
+function thoughtValue(model: Model<any>, level: string): string | undefined {
+  const value = (model as any).thinkingLevelMap?.[level];
+  return typeof value === "string" ? value : undefined;
+}
+async function setThoughtLevel(managed: Managed, model: Model<any>, level: string): Promise<void> {
+  if (!managed.sessionId) return;
+  const value = thoughtValue(model, level);
+  if (!value) throw new Error(`No agy thought_level mapping for Pi thinking level ${level} on ${model.id}.`);
+  if (!managed.thoughtOptions.has(value)) throw new Error(`agy ACP does not advertise thought_level=${value}.`);
+  if (managed.thoughtLevel === value) return;
+  await request(managed, "session/set_config_option", { sessionId: managed.sessionId, configId: "thought_level", value });
+  managed.thoughtLevel = value;
+}
+async function ensureSession(managed: Managed, model: Model<any>, level: string): Promise<void> {
+  if (managed.sessionId) { await setThoughtLevel(managed, model, level); return; }
   await managed.bridge.ready;
   await request(managed, "initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "Pi", title: "Pi", version: "1" } });
   const session = await request(managed, "session/new", { cwd: process.cwd(), mcpServers: [{ type: "http", name: "pi", url: managed.bridge.url, headers: [{ name: TOKEN_HEADER, value: managed.bridge.token }] }] });
   managed.sessionId = session.sessionId; proof(managed.proofPath, { event: "acp-session-created", sessionId: managed.sessionId });
-  await request(managed, "session/set_config_option", { sessionId: managed.sessionId, configId: "model", value: MODEL_ID });
+  const option = (session.configOptions || []).find((item: any) => item.id === "thought_level");
+  managed.thoughtOptions = new Set((option?.options || []).flatMap((entry: any) => [entry.value, entry.id].filter((value: unknown): value is string => typeof value === "string")));
+  await request(managed, "session/set_config_option", { sessionId: managed.sessionId, configId: "model", value: managed.modelId });
+  await setThoughtLevel(managed, model, level);
 }
 function streamSimple(model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream(); const message = makeMessage(model); const sessionKey = activePiSession;
   if (!sessionKey) throw new Error("Antigravity provider has no active Pi session.");
   const prompt = textPrompt(context); const transcript = collapseSystemMessages(context); const instructions = getCurrentSystemPrompt(transcript.messages);
+  const thinkingLevel = getPiThinkingLevel();
   if (!instructions.trim()) throw new Error("Antigravity requires Pi's non-empty system prompt.");
   const allTools = getCurrentTools(context.messages); const spec = toolSet(allTools);
   let managed = MANAGED.get(sessionKey);
-  if (managed && (managed.instructions !== instructions || managed.toolsKey !== spec.key)) { proof(managed.proofPath, { event: "session-replaced", sessionId: managed.sessionId, reason: managed.instructions !== instructions ? "system-prompt-changed" : "tools-changed" }); close(managed); managed = undefined; }
-  managed ??= launch(sessionKey, instructions, spec.advertised, spec.key, activePiNotify);
+  if (managed && (managed.instructions !== instructions || managed.toolsKey !== spec.key || managed.modelId !== model.id)) { proof(managed.proofPath, { event: "session-replaced", sessionId: managed.sessionId, reason: managed.instructions !== instructions ? "system-prompt-changed" : managed.toolsKey !== spec.key ? "tools-changed" : "model-changed" }); close(managed); managed = undefined; }
+  managed ??= launch(sessionKey, model.id, instructions, spec.advertised, spec.key, activePiNotify);
   managed.stream = stream; managed.message = message; managed.toolUseEmitted = false;
   let retryMonitor: ReturnType<typeof watchRetries> | undefined;
   const abort = () => {
@@ -353,7 +372,7 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
   options.signal?.addEventListener("abort", abort, { once: true });
   void (async () => {
     try {
-      await ensureSession(managed);
+      await ensureSession(managed, model, thinkingLevel);
       stream.push({ type: "start", partial: message });
       for (const [id] of managed.awaiting) { const result = resultFor(context.messages, id); if (result) resolvePiResult(managed, id, result); }
       if (managed.prompting) {
@@ -399,12 +418,24 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
   return stream;
 }
 
-export default function registerAntigravity(pi: ExtensionAPI): void {
+export default async function registerAntigravity(pi: ExtensionAPI): Promise<void> {
+  let models: any[] = [];
+  let discoveryError: string | undefined;
+  if (process.env.PI_OFFLINE !== "1") {
+    try { models = await discoverModels(); }
+    catch (error) { discoveryError = error instanceof Error ? error.message : String(error); }
+  }
+  const refreshModels = async () => {
+    if (discoveryError) throw new Error(discoveryError);
+    return models;
+  };
+  pi.registerProvider(PROVIDER, { name: "Google Antigravity (Neon candidate)", baseUrl: "agy-acp://local", apiKey: "agy-acp", api: API, models, refreshModels, streamSimple });
+  registerQuota(pi);
+  getPiThinkingLevel = () => pi.getThinkingLevel();
   pi.on("session_start", (_event, ctx) => {
     activePiSession = ctx.sessionManager.getSessionId();
     activePiNotify = (message) => ctx.ui.notify(message, "warning");
+    if (discoveryError) activePiNotify(discoveryError);
   });
   pi.on("session_shutdown", () => { for (const managed of MANAGED.values()) { proof(managed.proofPath, { event: "teardown-requested", sessionId: managed.sessionId, promptCount: managed.promptCount }); close(managed); } MANAGED.clear(); activePiSession = undefined; });
-  pi.registerProvider(PROVIDER, { name: "Google Antigravity (Neon candidate)", baseUrl: "agy-acp://local", apiKey: "agy-acp", api: API,
-    models: [{ id: MODEL_ID, name: "Neon", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000000, maxTokens: 64000 }], streamSimple });
 }

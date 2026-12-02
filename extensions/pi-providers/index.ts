@@ -9,7 +9,7 @@ export default async function piProviders(pi: ExtensionAPI): Promise<void> {
   const projectImages = observeImageProjection(pi);
   registerAnthropic(pi);
   registerOpenAI(pi, projectImages);
-  registerAntigravity(pi);
+  await registerAntigravity(pi);
   pi.on("before_provider_request", (event, ctx) => projectImages(event.payload, ctx));
   // Observe the payload after both owned provider transformations.
   registerRequestMetrics(pi);
