@@ -1,8 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { appendFileSync as appendProof, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
-import { collapseSystemMessages, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { collapseSystemMessages, getCurrentSystemPrompt, getCurrentTools, type ToolCall } from "@earendil-works/pi-ai";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -13,23 +14,32 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-type Rpc = { jsonrpc: "2.0"; id?: number; method?: string; params?: any; result?: any; error?: any };
+type Rpc = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve(value: any): void; reject(error: Error): void };
-type Managed = { child: ChildProcessWithoutNullStreams; sessionId: string; nextId: number; pending: Map<number, Pending>; buffer: string; closed: boolean; stream?: AssistantMessageEventStream; message?: AssistantMessage; promptCount: number; proofPath: string; instructions: string };
+type McpOutput = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+type Parked = { name: string; args: Record<string, unknown>; callId?: string; resolve(output: McpOutput): void };
+type Notice = { id: string; name: string; args: Record<string, unknown> };
+type Managed = {
+  child: ChildProcessWithoutNullStreams; sessionId: string; nextId: number; pending: Map<number, Pending>; buffer: string;
+  closed: boolean; stream?: AssistantMessageEventStream; message?: AssistantMessage; promptCount: number; proofPath: string;
+  instructions: string; toolsKey: string; bridge: PiBridge; parked: Parked[]; notices: Notice[]; awaiting: Map<string, Parked>;
+  prompting?: Promise<any>; toolUseEmitted: boolean;
+};
 
 const PROVIDER = "google-antigravity";
 const MODEL_ID = "gemini-4-neon-high";
 const API = "google-antigravity-acp";
 const MANAGED = new Map<string, Managed>();
 let activePiSession: string | undefined;
+const MAX_DESCRIPTION_BYTES = 4000;
+const MCP_PROTOCOL_VERSION = "2025-03-26";
+const TOKEN_HEADER = "x-pi-bridge-token";
 
 function makeMessage(model: Model<any>): AssistantMessage {
-  return {
-    role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
+  return { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
     ...(model.name ? { name: model.name } : {}),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    stopReason: "stop", timestamp: Date.now(),
-  };
+    stopReason: "stop", timestamp: Date.now() };
 }
 
 function textPrompt(context: TranscriptContext): string {
@@ -44,170 +54,243 @@ function send(managed: Managed, message: Rpc): void {
   if (managed.closed || !managed.child.stdin.writable) throw new Error("agy ACP process is not available.");
   managed.child.stdin.write(`${JSON.stringify(message)}\n`);
 }
-
 function request(managed: Managed, method: string, params: unknown): Promise<any> {
   const id = managed.nextId++;
-  return new Promise((resolve, reject) => {
-    managed.pending.set(id, { resolve, reject });
-    send(managed, { jsonrpc: "2.0", id, method, params });
-  });
+  return new Promise((resolve, reject) => { managed.pending.set(id, { resolve, reject }); send(managed, { jsonrpc: "2.0", id, method, params }); });
 }
 
+class PiBridge {
+  readonly token = randomBytes(32).toString("base64url");
+  readonly server: Server;
+  readonly tools: any[];
+  readonly toolMap: Map<string, any>;
+  private port = 0;
+  private isClosed = false;
+  private readonly onCall: (name: string, args: Record<string, unknown>) => Promise<McpOutput>;
+  ready: Promise<void>;
+  constructor(tools: any[], onCall: (name: string, args: Record<string, unknown>) => Promise<McpOutput>) {
+    this.tools = tools; this.toolMap = new Map(tools.map((tool) => [tool.name, tool])); this.onCall = onCall;
+    if (this.toolMap.size !== tools.length) throw new Error("Duplicate Pi tool name in Antigravity MCP bridge");
+    this.server = createServer((req, res) => this.handle(req, res));
+    this.ready = Promise.resolve();
+  }
+  get url(): string { return `http://127.0.0.1:${this.port}/mcp`; }
+  listen(): Promise<void> { this.ready = new Promise((resolve, reject) => {
+    this.server.once("error", reject); this.server.listen(0, "127.0.0.1", () => { this.server.off("error", reject); const address = this.server.address(); if (!address || typeof address === "string") return reject(new Error("MCP bridge failed to bind")); this.port = address.port; resolve(); });
+  }); return this.ready; }
+  private authorized(req: IncomingMessage): boolean {
+    const value = req.headers[TOKEN_HEADER]; if (typeof value !== "string") return false;
+    const expected = Buffer.from(this.token); const actual = Buffer.from(value);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  }
+  private handle(req: IncomingMessage, res: ServerResponse): void {
+    if (this.isClosed) { res.writeHead(503).end(); return; }
+    if (req.url !== "/mcp") { res.writeHead(404).end(); return; }
+    if (!this.authorized(req)) { res.writeHead(401).end(); return; }
+    if (req.method !== "POST") { res.writeHead(405).end(); return; }
+    let body = ""; let bytes = 0; req.setEncoding("utf8");
+    req.on("data", (chunk: string) => { bytes += Buffer.byteLength(chunk); if (bytes > 8 * 1024 * 1024) { res.writeHead(413).end(); req.destroy(); return; } body += chunk; });
+    req.on("end", () => {
+      let message: Rpc; try { message = JSON.parse(body) as Rpc; } catch { res.writeHead(400).end(); return; }
+      if (message.jsonrpc !== "2.0") { res.writeHead(400).end(); return; }
+      if (message.id === undefined) { res.writeHead(202).end(); return; }
+      void this.answer(message).then((payload) => { if (!res.writableEnded) { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...payload })); } });
+    });
+  }
+  private async answer(message: Rpc): Promise<Record<string, unknown>> {
+    const params = message.params ?? {};
+    if (message.method === "initialize") return { result: { protocolVersion: params.protocolVersion || MCP_PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: { name: "pi", version: "1" } } };
+    if (message.method === "ping") return { result: {} };
+    if (message.method === "tools/list") return { result: { tools: this.tools } };
+    if (message.method === "tools/call") {
+      const name = typeof params.name === "string" ? params.name : "";
+      if (!this.toolMap.has(name)) return { error: { code: -32602, message: `Unknown Pi tool: ${name.slice(0, 80)}` } };
+      const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? { ...params.arguments } : {};
+      delete args.toolSummary;
+      try { return { result: await this.onCall(name, args) }; }
+      catch { return { result: { content: [{ type: "text", text: "Pi tool call was cancelled" }], isError: true } }; }
+    }
+    return { error: { code: -32601, message: "Method not found" } };
+  }
+  close(): void { if (this.isClosed) return; this.isClosed = true; this.server.closeAllConnections(); this.server.close(); }
+}
+
+function proof(path: string, data: Record<string, unknown>): void { appendProof(path, `${JSON.stringify({ at: new Date().toISOString(), ...data })}\n`, { mode: 0o600 }); }
 function close(managed: Managed): void {
   if (managed.closed) return;
   managed.closed = true;
+  for (const call of [...managed.parked.splice(0), ...managed.awaiting.values()]) {
+    proof(managed.proofPath, { event: "tool-resumed", tool: call.name, ...(call.callId ? { callId: call.callId } : {}), at: Date.now(), isError: true });
+    call.resolve({ content: [{ type: "text", text: "Pi cancelled this turn" }], isError: true });
+  }
+  managed.awaiting.clear(); managed.bridge.close();
   for (const pending of managed.pending.values()) pending.reject(new Error("agy ACP process closed."));
-  managed.pending.clear();
-  managed.child.kill();
+  managed.pending.clear(); managed.child.kill();
 }
 
-function proof(path: string, data: Record<string, unknown>): void {
-  appendFileSync(path, `${JSON.stringify({ at: new Date().toISOString(), ...data })}\n`, { mode: 0o600 });
+function toolDescription(tool: any): string {
+  const description = String(tool.description ?? "");
+  if (Buffer.byteLength(description, "utf8") <= MAX_DESCRIPTION_BYTES) return description;
+  const suffix = `\n\n[Full description: ${tool.name} is in Pi's session instructions.]`;
+  const budget = MAX_DESCRIPTION_BYTES - Buffer.byteLength(suffix, "utf8");
+  const head = Buffer.from(description).subarray(0, budget).toString("utf8").replace(/\uFFFD+$/u, "");
+  return `${head}${suffix}`;
+}
+function toolSet(tools: any[]): { key: string; advertised: any[]; appendix: string } {
+  const key = createHash("sha256").update(JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })))).digest("hex");
+  const advertised = tools.map((tool) => ({ name: tool.name, description: toolDescription(tool), inputSchema: tool.parameters }));
+  const long = tools.filter((tool) => Buffer.byteLength(String(tool.description ?? ""), "utf8") > MAX_DESCRIPTION_BYTES);
+  const appendix = long.length ? `\n\nFull Pi tool descriptions:\n\n${long.map((tool) => `### ${tool.name}\n${tool.description}`).join("\n\n")}` : "";
+  return { key, advertised, appendix };
 }
 
-function launch(sessionKey: string, instructions: string): Managed {
+function emitToolCall(managed: Managed, notice: Notice, parked: Parked): void {
+  const stream = managed.stream; const message = managed.message;
+  if (!stream || !message) { managed.parked.unshift(parked); managed.notices.unshift(notice); return; }
+  const call: ToolCall = { type: "toolCall", id: notice.id, name: notice.name, arguments: parked.args };
+  const index = message.content.length; message.content.push(call);
+  stream.push({ type: "toolcall_start", contentIndex: index, partial: message });
+  stream.push({ type: "toolcall_delta", contentIndex: index, delta: JSON.stringify(parked.args), partial: message });
+  stream.push({ type: "toolcall_end", contentIndex: index, toolCall: call, partial: message });
+  parked.callId = notice.id;
+  managed.awaiting.set(notice.id, parked);
+  if (!managed.toolUseEmitted) {
+    managed.toolUseEmitted = true; message.stopReason = "toolUse";
+    stream.push({ type: "done", reason: "toolUse", message }); stream.end();
+  }
+}
+function pairCalls(managed: Managed): void {
+  while (managed.parked.length && managed.notices.length) {
+    const call = managed.parked[0]; const index = managed.notices.findIndex((notice) => notice.name === call.name);
+    if (index < 0) return;
+    const [parked] = managed.parked.splice(0, 1); const [notice] = managed.notices.splice(index, 1);
+    proof(managed.proofPath, { event: "tool-parked", tool: call.name, callId: notice.id, at: Date.now() });
+    emitToolCall(managed, notice, parked);
+  }
+}
+function park(managed: Managed, name: string, args: Record<string, unknown>): Promise<McpOutput> {
+  return new Promise((resolve) => { managed.parked.push({ name, args, resolve }); pairCalls(managed); });
+}
+function resultFor(messages: TranscriptContext["messages"], id: string): any | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i] as any;
+    if (message.role === "toolResult" && message.toolCallId === id) return message;
+  }
+}
+function resultText(result: any): string {
+  if (typeof result.content === "string") return result.content;
+  if (!Array.isArray(result.content)) return "";
+  return result.content.filter((part: any) => part?.type === "text").map((part: any) => part.text || "").join("");
+}
+function resolvePiResult(managed: Managed, id: string, result: any): void {
+  const parked = managed.awaiting.get(id); if (!parked) return;
+  managed.awaiting.delete(id);
+  const isError = result.isError === true;
+  const content = resultText(result);
+  const images = Array.isArray(result.content) && result.content.some((part: any) => part?.type === "image");
+  proof(managed.proofPath, { event: "tool-resumed", tool: parked.name, callId: id, at: Date.now(), isError });
+  const text = [content, images ? "Pi tool returned an image; image payloads are not forwarded to agy in this candidate." : ""].filter(Boolean).join("\n\n");
+  parked.resolve({ content: [{ type: "text", text: text || "Pi tool finished with no output" }], ...(isError ? { isError: true } : {}) });
+}
+
+function launch(sessionKey: string, instructions: string, tools: any[], key: string): Managed {
   const root = process.env.PI_CODING_AGENT_DIR;
   if (!root) throw new Error("Antigravity candidate requires an isolated PI_CODING_AGENT_DIR.");
-  const home = join(root, "antigravity");
-  const configDir = join(home, "antigravity-cli");
-  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const home = join(root, "antigravity"); const configDir = join(home, "antigravity-cli"); mkdirSync(configDir, { recursive: true, mode: 0o700 });
   const settingsPath = join(configDir, "settings.json");
-  if (existsSync(settingsPath)) {
-    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-    if (settings.useG1Credits !== false) throw new Error("Existing isolated Antigravity state does not disable G1 credits; use a fresh candidate directory.");
-  } else {
-    // This is written before agy starts; credits are disabled and plan quota is selected.
-    writeFileSync(settingsPath, JSON.stringify({ useG1Credits: false }), { mode: 0o600 });
-  }
-  const proofPath = join(home, "candidate-proof.jsonl");
-  proof(proofPath, { event: "credits-disabled-before-spawn", useG1Credits: false, quota: "plan" });
-  const child = spawn("agy", ["acp", "--gemini-dir", home], {
-    cwd: process.cwd(),
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" },
-  });
-  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, instructions };
+  if (existsSync(settingsPath)) { const settings = JSON.parse(readFileSync(settingsPath, "utf8")); if (settings.useG1Credits !== false) throw new Error("Existing isolated Antigravity state does not disable G1 credits; use a fresh candidate directory."); }
+  else writeFileSync(settingsPath, JSON.stringify({ useG1Credits: false }), { mode: 0o600 });
+  const proofPath = join(home, "candidate-proof.jsonl"); proof(proofPath, { event: "credits-disabled-before-spawn", useG1Credits: false, quota: "plan" });
+  const bridge = new PiBridge(tools, (name, args) => park(managed, name, args));
+  const child = spawn("agy", ["acp", "--gemini-dir", home], { cwd: process.cwd(), stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" } });
+  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, instructions, toolsKey: key, bridge, parked: [], notices: [], awaiting: new Map(), toolUseEmitted: false };
   proof(proofPath, { event: "process-spawn-requested", pid: child.pid, piSession: sessionKey, provider: PROVIDER, model: MODEL_ID });
   child.on("spawn", () => proof(proofPath, { event: "process-started", pid: child.pid }));
-  child.on("error", (error) => {
-    proof(proofPath, { event: "process-error", name: error.name });
-    managed.closed = true;
-    for (const pending of managed.pending.values()) pending.reject(new Error(`Could not start agy ACP: ${error.message}`));
-    managed.pending.clear();
-  });
+  void bridge.listen().catch((error) => { proof(proofPath, { event: "bridge-error", name: error?.name }); close(managed); });
+  child.on("error", (error) => { proof(proofPath, { event: "process-error", name: error.name }); managed.closed = true; for (const p of managed.pending.values()) p.reject(error); managed.pending.clear(); });
   child.stdout.on("data", (chunk: Buffer) => {
     managed.buffer += chunk.toString();
     for (;;) {
-      const newline = managed.buffer.indexOf("\n");
-      if (newline < 0) break;
-      const line = managed.buffer.slice(0, newline).trim();
-      managed.buffer = managed.buffer.slice(newline + 1);
-      if (!line) continue;
-      let message: Rpc;
-      try { message = JSON.parse(line) as Rpc; } catch { continue; }
-      if (message.id !== undefined && !message.method) {
-        const item = managed.pending.get(message.id);
-        if (!item) continue;
-        managed.pending.delete(message.id);
-        message.error ? item.reject(new Error(String(message.error.message || "agy ACP request failed"))) : item.resolve(message.result);
-      } else if (message.method === "session/update") {
+      const newline = managed.buffer.indexOf("\n"); if (newline < 0) break;
+      const line = managed.buffer.slice(0, newline).trim(); managed.buffer = managed.buffer.slice(newline + 1); if (!line) continue;
+      let message: Rpc; try { message = JSON.parse(line) as Rpc; } catch { continue; }
+      if (message.id !== undefined && !message.method) { const item = managed.pending.get(Number(message.id)); if (!item) continue; managed.pending.delete(Number(message.id)); message.error ? item.reject(new Error(String(message.error.message || "agy ACP request failed"))) : item.resolve(message.result); }
+      else if (message.method === "session/update") {
         const update = message.params?.update;
         if (update?.sessionUpdate === "agent_message_chunk" && managed.stream && managed.message) {
           const text = update.content?.text || "";
-          if (!managed.message.content.length) {
-            managed.message.content.push({ type: "text", text: "" });
-            managed.stream.push({ type: "text_start", contentIndex: 0, partial: managed.message });
-          }
+          if (!managed.message.content.length) { managed.message.content.push({ type: "text", text: "" }); managed.stream.push({ type: "text_start", contentIndex: 0, partial: managed.message }); }
           if (managed.message.content[0]?.type === "text") managed.message.content[0].text += text;
           managed.stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: managed.message });
         }
+        if (update?.sessionUpdate === "tool_call" && typeof update.toolCallId === "string" && typeof update.name === "string" && update.name.startsWith("mcp_pi_")) {
+          managed.notices.push({ id: update.toolCallId, name: update.name.slice("mcp_pi_".length), args: update.args || {} }); pairCalls(managed);
+        }
       } else if (message.method === "session/request_permission") {
-        // Reject every ACP permission request. This is not a sandbox: agy's built-in reads may not request permission.
-        const rejectOption = message.params?.options?.find((option: any) => option.kind === "reject_once");
-        if (!rejectOption) send(managed, { jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "ACP permission request has no reject option." } });
-        else send(managed, { jsonrpc: "2.0", id: message.id, result: { outcome: { outcome: "selected", optionId: rejectOption.optionId } } });
-      } else if (message.id !== undefined) {
-        send(managed, { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "unsupported ACP request" } });
-      }
+        const options = message.params?.options || []; const tc = message.params?.toolCall || {};
+        const allowPi = JSON.stringify(tc).includes("mcp_pi_");
+        const option = options.find((item: any) => item.kind === (allowPi ? "allow_once" : "reject_once"));
+        if (!option) send(managed, { jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "ACP permission request has no permitted option." } });
+        else send(managed, { jsonrpc: "2.0", id: message.id, result: { outcome: { outcome: "selected", optionId: option.optionId } } });
+      } else if (message.id !== undefined) send(managed, { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "unsupported ACP request" } });
     }
   });
-  child.on("close", (code, signal) => {
-    proof(proofPath, { event: "process-exited", code, signal, promptCount: managed.promptCount });
-    managed.closed = true;
-    for (const pending of managed.pending.values()) pending.reject(new Error("agy ACP process exited."));
-    managed.pending.clear();
-    if (MANAGED.get(sessionKey) === managed) MANAGED.delete(sessionKey);
-  });
+  child.on("close", (code, signal) => { proof(proofPath, { event: "process-exited", code, signal, promptCount: managed.promptCount }); managed.closed = true; for (const p of managed.pending.values()) p.reject(new Error("agy ACP process exited.")); managed.pending.clear(); bridge.close(); if (MANAGED.get(sessionKey) === managed) MANAGED.delete(sessionKey); });
   child.stderr.on("data", () => {});
-  MANAGED.set(sessionKey, managed);
-  return managed;
+  MANAGED.set(sessionKey, managed); return managed;
 }
 
 async function ensureSession(managed: Managed): Promise<void> {
   if (managed.sessionId) return;
-  await request(managed, "initialize", {
-    protocolVersion: 1,
-    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    clientInfo: { name: "Pi", title: "Pi", version: "1" },
-  });
-  const session = await request(managed, "session/new", { cwd: process.cwd(), mcpServers: [] });
-  managed.sessionId = session.sessionId;
-  proof(managed.proofPath, { event: "acp-session-created", sessionId: managed.sessionId });
+  await managed.bridge.ready;
+  await request(managed, "initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "Pi", title: "Pi", version: "1" } });
+  const session = await request(managed, "session/new", { cwd: process.cwd(), mcpServers: [{ type: "http", name: "pi", url: managed.bridge.url, headers: [{ name: TOKEN_HEADER, value: managed.bridge.token }] }] });
+  managed.sessionId = session.sessionId; proof(managed.proofPath, { event: "acp-session-created", sessionId: managed.sessionId });
   await request(managed, "session/set_config_option", { sessionId: managed.sessionId, configId: "model", value: MODEL_ID });
 }
-
 function streamSimple(model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions): AssistantMessageEventStream {
-  const stream = createAssistantMessageEventStream();
-  const message = makeMessage(model);
-  const sessionKey = activePiSession;
+  const stream = createAssistantMessageEventStream(); const message = makeMessage(model); const sessionKey = activePiSession;
   if (!sessionKey) throw new Error("Antigravity provider has no active Pi session.");
-  const prompt = textPrompt(context);
-  const transcript = collapseSystemMessages(context);
-  const instructions = getCurrentSystemPrompt(transcript.messages);
+  const prompt = textPrompt(context); const transcript = collapseSystemMessages(context); const instructions = getCurrentSystemPrompt(transcript.messages);
   if (!instructions.trim()) throw new Error("Antigravity requires Pi's non-empty system prompt.");
+  const allTools = getCurrentTools(context.messages); const spec = toolSet(allTools);
   let managed = MANAGED.get(sessionKey);
-  if (managed && managed.instructions !== instructions) {
-    proof(managed.proofPath, { event: "session-replaced", sessionId: managed.sessionId, reason: "system-prompt-changed" });
-    close(managed);
-    managed = undefined;
-  }
-  managed ??= launch(sessionKey, instructions);
-  const abort = () => close(managed);
+  if (managed && (managed.instructions !== instructions || managed.toolsKey !== spec.key)) { proof(managed.proofPath, { event: "session-replaced", sessionId: managed.sessionId, reason: managed.instructions !== instructions ? "system-prompt-changed" : "tools-changed" }); close(managed); managed = undefined; }
+  managed ??= launch(sessionKey, instructions, spec.advertised, spec.key);
+  managed.stream = stream; managed.message = message; managed.toolUseEmitted = false;
+  const abort = () => {
+    proof(managed.proofPath, { event: "turn-aborted", sessionId: managed.sessionId });
+    try {
+      if (managed.sessionId && !managed.closed) send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } });
+    } finally { close(managed); }
+  };
   options.signal?.addEventListener("abort", abort, { once: true });
   void (async () => {
     try {
       await ensureSession(managed);
-      managed.stream = stream;
-      managed.message = message;
       stream.push({ type: "start", partial: message });
-      const instructionsIncluded = managed.promptCount === 0;
-      const instructionBytes = Buffer.byteLength(instructions, "utf8");
-      const instructionsHash = createHash("sha256").update(instructions).digest("hex").slice(0, 12);
-      const text = instructionsIncluded
-        ? `Pi's session instructions:\n\n${instructions}\n\nUser message:\n\n${prompt}`
-        : prompt;
-      managed.promptCount += 1;
-      proof(managed.proofPath, {
-        event: "prompt-sent",
-        sessionId: managed.sessionId,
-        promptCount: managed.promptCount,
-        instructionsIncluded,
-        instructionsBytes: instructionBytes,
-        instructionsHash,
-        metaUsed: false,
-      });
-      await request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: [{ type: "text", text }] });
-      if (message.content[0]?.type === "text") stream.push({ type: "text_end", contentIndex: 0, content: message.content[0].text, partial: message });
-      stream.push({ type: "done", reason: "stop", message });
+      for (const [id] of managed.awaiting) { const result = resultFor(context.messages, id); if (result) resolvePiResult(managed, id, result); }
+      if (managed.prompting) {
+        await managed.prompting;
+      } else {
+        const included = managed.promptCount === 0;
+        const text = included ? `Pi's session instructions:\n\n${instructions}${spec.appendix}\n\nUser message:\n\n${prompt}` : prompt;
+        managed.promptCount++;
+        proof(managed.proofPath, { event: "prompt-sent", sessionId: managed.sessionId, promptCount: managed.promptCount, instructionsIncluded: included, instructionsBytes: Buffer.byteLength(instructions + spec.appendix, "utf8"), instructionsHash: createHash("sha256").update(instructions + spec.appendix).digest("hex").slice(0, 12), metaUsed: false });
+        managed.prompting = request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: [{ type: "text", text }] });
+        await managed.prompting;
+      }
+      managed.prompting = undefined;
+      if (message.stopReason !== "toolUse") {
+        if (message.content[0]?.type === "text") stream.push({ type: "text_end", contentIndex: 0, content: message.content[0].text, partial: message });
+        message.stopReason = "stop"; stream.push({ type: "done", reason: "stop", message });
+      }
     } catch (error) {
-      message.stopReason = options.signal?.aborted ? "aborted" : "error";
-      message.errorMessage = error instanceof Error ? error.message : String(error);
+      message.stopReason = options.signal?.aborted ? "aborted" : "error"; message.errorMessage = error instanceof Error ? error.message : String(error);
       stream.push({ type: "error", reason: message.stopReason, error: message });
     } finally {
-      managed.stream = undefined;
-      managed.message = undefined;
-      options.signal?.removeEventListener("abort", abort);
-      stream.end();
+      if (managed.stream === stream) { managed.stream = undefined; managed.message = undefined; }
+      options.signal?.removeEventListener("abort", abort); stream.end();
     }
   })();
   return stream;
@@ -215,28 +298,7 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
 
 export default function registerAntigravity(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => { activePiSession = ctx.sessionManager.getSessionId(); });
-  pi.on("session_shutdown", () => {
-    for (const managed of MANAGED.values()) {
-      proof(managed.proofPath, { event: "teardown-requested", sessionId: managed.sessionId, promptCount: managed.promptCount });
-      close(managed);
-    }
-    MANAGED.clear();
-    activePiSession = undefined;
-  });
-  pi.registerProvider(PROVIDER, {
-    name: "Google Antigravity (Neon candidate)",
-    baseUrl: "agy-acp://local",
-    apiKey: "agy-acp",
-    api: API,
-    models: [{
-      id: MODEL_ID,
-      name: "Neon",
-      reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 1000000,
-      maxTokens: 64000,
-    }],
-    streamSimple,
-  });
+  pi.on("session_shutdown", () => { for (const managed of MANAGED.values()) { proof(managed.proofPath, { event: "teardown-requested", sessionId: managed.sessionId, promptCount: managed.promptCount }); close(managed); } MANAGED.clear(); activePiSession = undefined; });
+  pi.registerProvider(PROVIDER, { name: "Google Antigravity (Neon candidate)", baseUrl: "agy-acp://local", apiKey: "agy-acp", api: API,
+    models: [{ id: MODEL_ID, name: "Neon", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000000, maxTokens: 64000 }], streamSimple });
 }
