@@ -45,6 +45,8 @@ export type Envelope = {
   body: string;
   /** `<board>:<task-N>`: the task linked to this message. */
   task?: string;
+  /** Opaque caller-supplied deduplication key. */
+  key?: string;
   /** Task state conveyed by this message. */
   state?: "working" | "delivered" | "blocked" | "done" | "pending";
   /** The sender's executor authority was checked before this state was queued. */
@@ -380,6 +382,8 @@ export type MessageView = Envelope & { headline: string; delivered?: string; fai
  */
 export function messages(events: LogEvent[]): Map<string, MessageView> {
   const byId = new Map<string, MessageView>();
+  const failedAt = new Map<string, number>();
+  const deliveredAt = new Map<string, number>();
   for (const event of events) {
     if (event.op === "close" || event.op === "reopen") continue;
     if (event.op === "deliver") {
@@ -388,11 +392,21 @@ export function messages(events: LogEvent[]): Map<string, MessageView> {
       if (known) known.delivered = event.at;
       // A message received from another machine keeps this machine's only copy of its text here.
       else if (event.env) byId.set(id, { ...viewOf(event.env), delivered: event.at });
+      const at = Date.parse(event.at);
+      deliveredAt.set(id, at);
+      if (at > (failedAt.get(id) ?? -Infinity)) {
+        const view = byId.get(id);
+        if (view) view.failed = undefined;
+      }
       continue;
     }
     if (event.op === "fail") {
-      const failed = byId.get(event.id);
-      if (failed) failed.failed = event.note;
+      const at = Date.parse(event.at);
+      if (at >= (deliveredAt.get(event.id) ?? -Infinity)) {
+        const failed = byId.get(event.id);
+        if (failed) failed.failed = event.note;
+        failedAt.set(event.id, at);
+      }
       continue;
     }
     const known = byId.get(event.env.id);

@@ -15,6 +15,9 @@
  *   inbox pause <terminal>    hold delivery for one terminal (or machine/terminal)
  *   inbox resume <terminal>   resume delivery and wake its inbox
  *   inbox paused              list paused terminals on this machine
+ *   inbox request --task <board>:task-N --key start:<board>:task-N --to <route> <body>
+ *   inbox request --task <board>:task-N --key answer:<board>:task-N:<questionId> --handoff <m-id> <body>
+ *                           send a keyed handoff request or answer it at its recorded recipient
  *   inbox result <HC recipient> <outcome> queue a native program result (t7, a name, or machine/t7)
  *   inbox result --herdra-window-answer <board>:task-N <self> <answer>
  *                           Herdra's own window answer: a result to its own terminal carrying env.task
@@ -29,15 +32,15 @@
 import { hcJson, hcText, isHc, hcMachine } from "../extensions/pi-herdr/core.ts";
 import { hcAddress, peerText } from "./whois.ts";
 import { homedir } from "node:os";
-import { readdirSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdirSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { relative, isAbsolute } from "node:path";
 import { isManusRecord, listHcWorkerOutcomes, listHcWorkerRecords } from "../extensions/pi-agency/workers/hc-record.ts";
 import { dropHcEnvelope, dropLocalEnvelope, statusText, targetStatus, type TargetStatus } from "../extensions/pi-agency/inbox/send.ts";
 import {
   ageText, appendEvent, closeMessage, deliveryState, ID_PATTERN, KINDS, localActor, localMachine, messages, messageView, newId,
-  openMessages, readEvents, reopenMessage, thread, inboxDir, inboxKey, inboxPausePath, INBOX_ROOT,
-  type Envelope, type MessageView,
+  openMessages, readEvents, reopenMessage, thread, inboxDir, inboxKey, inboxPausePath, INBOX_ROOT, LOG_PATH,
+  type Envelope, type LogEvent, type MessageView,
 } from "../extensions/pi-agency/inbox/envelope.ts";
 
 const args = process.argv.slice(2);
@@ -47,6 +50,16 @@ const [command = "open", ...rest] = args.filter((arg) => arg !== "--json");
 function fail(message: string): never {
   console.error(`inbox: ${message}`);
   process.exit(1);
+}
+
+async function verifyRemoteTerminal(machine: string, terminal: string): Promise<void> {
+  let response: any;
+  try { response = JSON.parse(await hcText(["exec", "--json", "--on", machine, "--", "hc", "get", terminal])); }
+  catch (error) { fail(`request remote recipient ${machine}/${terminal} is unavailable: ${error instanceof Error ? error.message : String(error)}`); }
+  let record: any;
+  try { record = JSON.parse(Buffer.from(String(response.stdout ?? ""), "base64").toString("utf8")); }
+  catch (error) { fail(`request remote recipient ${machine}/${terminal} returned invalid terminal data: ${error instanceof Error ? error.message : String(error)}`); }
+  if (record.state !== "live" || record.address !== terminal) fail(`request remote recipient ${machine}/${terminal} is not live at its recorded address`);
 }
 
 // The receiving half of a cross-machine HC send: this core resolves its own
@@ -90,6 +103,131 @@ async function sendResult(recipient: string, body: string, answer?: { task: stri
   }
   try { await dropHcEnvelope(env, recipient); } catch (error) { fail(error instanceof Error ? error.message : String(error)); }
   appendEvent({ op: "send", env });
+  console.log(env.id);
+  process.exit(0);
+}
+
+if (command === "request") {
+  const options = new Map<string, string>();
+  const body: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (["--task", "--key", "--to", "--handoff"].includes(arg)) {
+      const value = rest[++index];
+      if (!value || value.startsWith("--") || options.has(arg)) fail(`request: ${arg} needs one value and may appear only once`);
+      options.set(arg, value);
+    } else body.push(arg);
+  }
+  const task = options.get("--task");
+  const key = options.get("--key");
+  const route = options.get("--to");
+  const handoff = options.get("--handoff");
+  const text = body.join(" ").trim();
+  if (!isHc()) fail("request needs a native HC terminal");
+  if (!task || !/^[^:\s]+:task-[0-9]+$/.test(task) || !key || !text) fail("request needs --task <board>:task-N, --key and a non-empty body");
+  if (Boolean(route) === Boolean(handoff)) fail("request needs exactly one of --to <route> or --handoff <m-id>");
+  if (route && key !== `start:${task}`) fail(`start request key must be start:${task}`);
+  if (handoff && (!key.startsWith(`answer:${task}:`) || !key.slice(`answer:${task}:`.length))) fail(`answer request key must be answer:${task}:<questionId>`);
+  if (handoff && !ID_PATTERN.test(handoff)) fail("request --handoff needs a message id like m4f1a2c9");
+
+  let journal: LogEvent[];
+  try {
+    journal = readFileSync(LOG_PATH, "utf8").split("\n").filter((line) => line.trim()).map((line) => {
+      const event = JSON.parse(line);
+      if (!event || typeof event !== "object" || !["send", "deliver", "close", "reopen", "fail"].includes(event.op)) throw new Error("journal contains an invalid event");
+      return event as LogEvent;
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") journal = [];
+    else fail(`request cannot read the local inbox journal: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const sends = journal.filter((event) => event?.op === "send" && event.env);
+  const self = await hcAddress(process.env.HC_TERMINAL_ID!);
+  const machine = localMachine();
+  let target: string;
+  let original: Envelope | undefined;
+
+  if (handoff) {
+    const handoffs = sends.filter((event) => event.env.id === handoff);
+    if (handoffs.length !== 1) fail(`request handoff ${handoff} has ${handoffs.length ? "multiple" : "no"} send records in the local journal`);
+    original = handoffs[0]!.env as Envelope;
+    if (original.kind !== "request" || original.task !== task) fail(`request handoff ${handoff} must be a request for ${task}`);
+    if (!original.to || typeof original.to.machine !== "string" || !original.to.machine || typeof original.to.terminal !== "string" || !original.to.terminal || typeof original.to.core !== "string" || !original.to.core) fail(`request handoff ${handoff} has no complete recorded recipient`);
+    target = original.to.machine === machine ? original.to.terminal : `${original.to.machine}/${original.to.terminal}`;
+    if (original.to.machine === machine) {
+      let live;
+      try { live = await hcAddress(original.to.terminal); }
+      catch (error) { fail(`request handoff recipient is unavailable: ${error instanceof Error ? error.message : String(error)}`); }
+      if (live.core !== original.to.core || live.terminal !== original.to.terminal) fail(`request handoff recipient changed: recorded ${original.to.terminal} on ${original.to.core}, live ${live.terminal} on ${live.core}`);
+    } else {
+      let peer;
+      try { peer = await hcMachine(original.to.machine); }
+      catch (error) { fail(`request handoff recipient is unavailable: ${error instanceof Error ? error.message : String(error)}`); }
+      if (peer.id !== original.to.core) fail(`request handoff recipient core changed: recorded ${original.to.core}, current ${peer.id}`);
+      await verifyRemoteTerminal(peer.name, original.to.terminal);
+    }
+  } else {
+    target = route!;
+  }
+
+  const env: Envelope = original ? {
+    v: 1, id: newId(), at: new Date().toISOString(), kind: "request", reply_to: null,
+    from: { machine, ...self }, to: { ...original.to }, body: text, task, key,
+  } : {
+    v: 1, id: newId(), at: new Date().toISOString(), kind: "request", reply_to: null,
+    from: { machine, ...self }, to: { machine, terminal: target, core: "", label: "" }, body: text, task, key,
+  };
+  if (!original) {
+    const slash = target.indexOf("/");
+    if (slash >= 0) {
+      const peer = await hcMachine(target.slice(0, slash));
+      const terminal = target.slice(slash + 1);
+      await verifyRemoteTerminal(peer.name, terminal);
+      env.to = { machine: peer.name, terminal, core: peer.id, label: "" };
+    } else {
+      const resolved = await hcAddress(target);
+      env.to = { machine, ...resolved };
+      target = resolved.terminal;
+    }
+  }
+  if (env.to.terminal === self.terminal && env.to.core === self.core) fail("request cannot send to its own terminal");
+  const prior = sends.filter((event) => event.env.key === key && event.env.task === task
+    && event.env.from?.terminal === self.terminal && event.env.from?.core === self.core);
+  if (prior.length > 1) fail(`request key ${key} has multiple matching send records; refusing an ambiguous retry`);
+  let retry = false;
+  if (prior.length === 1) {
+    const previous = prior[0]!.env as Envelope;
+    if (previous.body !== text || previous.to?.machine !== env.to.machine || previous.to?.terminal !== env.to.terminal || previous.to?.core !== env.to.core) fail(`request key ${key} already exists with a different body or recipient`);
+    const state = messages(journal).get(previous.id);
+    if (state?.failed) retry = true;
+    else {
+      const ownCore = (await hcJson(["server", "status"])).core.id;
+      const delivery = state ? deliveryState(state, ownCore) : "unknown";
+      if (state?.delivered || delivery === "queued" || delivery.startsWith("queued on ")) {
+        console.log(previous.id);
+        process.exit(0);
+      }
+      fail(`request ${previous.id} is neither queued, delivered nor confirmed failed (${delivery}); refusing to duplicate`);
+    }
+    env.id = previous.id;
+    env.at = previous.at;
+  }
+
+  if (handoff && env.to.machine === machine) {
+    let live;
+    try { live = await hcAddress(env.to.terminal); }
+    catch (error) { fail(`request handoff recipient is unavailable: ${error instanceof Error ? error.message : String(error)}`); }
+    if (live.core !== env.to.core || live.terminal !== env.to.terminal) fail(`request handoff recipient changed: recorded ${env.to.terminal} on ${env.to.core}, live ${live.terminal} on ${live.core}`);
+  }
+  try {
+    await dropHcEnvelope(env, target!);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (!retry) appendEvent({ op: "send", env });
+    appendEvent({ op: "fail", id: env.id, at: new Date().toISOString(), note: reason });
+    fail(`request delivery not confirmed to ${env.to.terminal}; inspect ${env.id} before retrying (${reason})`);
+  }
+  if (!retry) appendEvent({ op: "send", env });
   console.log(env.id);
   process.exit(0);
 }
@@ -262,5 +400,5 @@ if (command === "pause" || command === "resume") {
   reopenMessage(id, note.join(" ").trim() || `was closed: ${view.closed.note}`, await localActor());
   console.log(`Reopened ${id} (was closed: ${view.closed.note}).`);
 } else {
-  fail(`unknown command ${command} (open, recent, thread, close, reopen, pause, resume, paused, result, exited)`);
+  fail(`unknown command ${command} (open, recent, thread, close, reopen, pause, resume, paused, request, result, exited)`);
 }
