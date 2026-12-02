@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { appendFileSync as appendProof, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync as appendProof, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, watch as watchFile, writeFileSync, type FSWatcher } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { collapseSystemMessages, getCurrentSystemPrompt, getCurrentTools, type ToolCall } from "@earendil-works/pi-ai";
@@ -24,6 +24,7 @@ type Managed = {
   closed: boolean; stream?: AssistantMessageEventStream; message?: AssistantMessage; promptCount: number; proofPath: string;
   instructions: string; toolsKey: string; bridge: PiBridge; parked: Parked[]; notices: Notice[]; awaiting: Map<string, Parked>;
   prompting?: Promise<any>; toolUseEmitted: boolean; refusalMessage?: string; notify: (message: string) => void;
+  logPath: string; retryWatcher?: FSWatcher;
 };
 
 const PROVIDER = "google-antigravity";
@@ -117,6 +118,48 @@ class PiBridge {
 }
 
 function proof(path: string, data: Record<string, unknown>): void { appendProof(path, `${JSON.stringify({ at: new Date().toISOString(), ...data })}\n`, { mode: 0o600 }); }
+function retry429(line: string): number | undefined {
+  const match = line.match(/attempt\s+(\d+)\s+failed\b/u);
+  return match && /(?:HTTP\s+429|ResourceExhausted)/u.test(line) && /\bretrying\b/u.test(line) ? Number(match[1]) : undefined;
+}
+function watchRetries(managed: Managed): { failure: Promise<never>; close(): void; drain(flush?: boolean): Error | undefined } {
+  let offset = statSync(managed.logPath).size;
+  let partial = ""; let ended = false; let rejectFailure!: (error: Error) => void;
+  const failure = new Promise<never>((_resolve, reject) => { rejectFailure = reject; });
+  const startedAt = Date.now(); let detectedError: Error | undefined; let watcher: FSWatcher;
+  const close = () => { if (ended) return; ended = true; watcher.close(); if (managed.retryWatcher === watcher) managed.retryWatcher = undefined; };
+  const drain = (flush = false): Error | undefined => {
+    if (ended) return detectedError;
+    const size = statSync(managed.logPath).size;
+    if (size < offset) offset = 0;
+    const fd = openSync(managed.logPath, "r");
+    try {
+      const bytes = Buffer.alloc(size - offset);
+      let read = 0;
+      while (read < bytes.length) { const count = readSync(fd, bytes, read, bytes.length - read, offset + read); if (!count) break; read += count; }
+      offset += read;
+      const text = partial + bytes.subarray(0, read).toString("utf8");
+      const lines = text.split("\n"); partial = lines.pop() || "";
+      if (flush && partial) { lines.push(partial); partial = ""; }
+      if (managed.awaiting.size || managed.parked.length) return;
+      for (const line of lines) {
+        const attempt = retry429(line);
+        if (attempt === undefined) continue;
+        const elapsedMs = Date.now() - startedAt;
+        detectedError = new Error(`agy was retrying after RESOURCE_EXHAUSTED (code 429) on attempt ${attempt}; stopped after ${elapsedMs} ms.`);
+        proof(managed.proofPath, { event: "retry-429-stopped", attempt, elapsedMs });
+        close();
+        if (managed.sessionId && !managed.closed) { try { send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } }); } catch {} }
+        rejectFailure(detectedError);
+        return detectedError;
+      }
+    } finally { closeSync(fd); }
+    return detectedError;
+  };
+  watcher = watchFile(managed.logPath, () => { drain(); });
+  managed.retryWatcher = watcher;
+  return { failure, close, drain };
+}
 function close(managed: Managed): void {
   if (managed.closed) return;
   managed.closed = true;
@@ -124,7 +167,7 @@ function close(managed: Managed): void {
     proof(managed.proofPath, { event: "tool-resumed", tool: call.name, ...(call.callId ? { callId: call.callId } : {}), at: Date.now(), isError: true });
     call.resolve({ content: [{ type: "text", text: "Pi cancelled this turn" }], isError: true });
   }
-  managed.awaiting.clear(); managed.bridge.close();
+  managed.awaiting.clear(); managed.retryWatcher?.close(); managed.retryWatcher = undefined; managed.bridge.close();
   for (const pending of managed.pending.values()) pending.reject(new Error("agy ACP process closed."));
   managed.pending.clear(); managed.child.kill();
 }
@@ -216,10 +259,12 @@ function launch(sessionKey: string, instructions: string, tools: any[], key: str
   const settingsPath = join(configDir, "settings.json");
   if (existsSync(settingsPath)) { const settings = JSON.parse(readFileSync(settingsPath, "utf8")); if (settings.useG1Credits !== false) throw new Error("Existing isolated Antigravity state does not disable G1 credits; use a fresh candidate directory."); }
   else writeFileSync(settingsPath, JSON.stringify({ useG1Credits: false }), { mode: 0o600 });
-  const proofPath = join(home, "candidate-proof.jsonl"); proof(proofPath, { event: "credits-disabled-before-spawn", useG1Credits: false, quota: "plan" });
+  const proofPath = join(home, "candidate-proof.jsonl"); const logPath = join(home, "acp.log");
+  if (!existsSync(logPath)) writeFileSync(logPath, "", { mode: 0o600 });
+  proof(proofPath, { event: "credits-disabled-before-spawn", useG1Credits: false, quota: "plan" });
   const bridge = new PiBridge(tools, (name, args) => park(managed, name, args));
-  const child = spawn("agy", ["acp", "--gemini-dir", home], { cwd: process.cwd(), stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" } });
-  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, instructions, toolsKey: key, bridge, parked: [], notices: [], awaiting: new Map(), toolUseEmitted: false, notify };
+  const child = spawn("agy", ["acp", "--gemini-dir", home, "--log-file", logPath], { cwd: process.cwd(), stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" } });
+  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, logPath, instructions, toolsKey: key, bridge, parked: [], notices: [], awaiting: new Map(), toolUseEmitted: false, notify };
   proof(proofPath, { event: "process-spawn-requested", pid: child.pid, piSession: sessionKey, provider: PROVIDER, model: MODEL_ID });
   child.on("spawn", () => proof(proofPath, { event: "process-started", pid: child.pid }));
   void bridge.listen().catch((error) => { proof(proofPath, { event: "bridge-error", name: error?.name }); close(managed); });
@@ -297,7 +342,9 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
   if (managed && (managed.instructions !== instructions || managed.toolsKey !== spec.key)) { proof(managed.proofPath, { event: "session-replaced", sessionId: managed.sessionId, reason: managed.instructions !== instructions ? "system-prompt-changed" : "tools-changed" }); close(managed); managed = undefined; }
   managed ??= launch(sessionKey, instructions, spec.advertised, spec.key, activePiNotify);
   managed.stream = stream; managed.message = message; managed.toolUseEmitted = false;
+  let retryMonitor: ReturnType<typeof watchRetries> | undefined;
   const abort = () => {
+    retryMonitor?.close();
     proof(managed.proofPath, { event: "turn-aborted", sessionId: managed.sessionId });
     try {
       if (managed.sessionId && !managed.closed) send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } });
@@ -316,8 +363,14 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
         const text = included ? `Pi's session instructions:\n\n${instructions}${spec.appendix}\n\nUser message:\n\n${prompt}` : prompt;
         managed.promptCount++;
         proof(managed.proofPath, { event: "prompt-sent", sessionId: managed.sessionId, promptCount: managed.promptCount, instructionsIncluded: included, instructionsBytes: Buffer.byteLength(instructions + spec.appendix, "utf8"), instructionsHash: createHash("sha256").update(instructions + spec.appendix).digest("hex").slice(0, 12), metaUsed: false });
-        managed.prompting = request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: [{ type: "text", text }] });
+        retryMonitor = watchRetries(managed);
+        managed.prompting = Promise.race([
+          request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: [{ type: "text", text }] }),
+          retryMonitor.failure,
+        ]);
         await managed.prompting;
+        const lateError = retryMonitor.drain(true);
+        if (lateError) throw lateError;
       }
       managed.prompting = undefined;
       if (managed.refusalMessage) {
@@ -333,10 +386,12 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
         message.stopReason = "stop"; stream.push({ type: "done", reason: "stop", message });
       }
     } catch (error) {
+      managed.prompting = undefined;
       message.stopReason = options.signal?.aborted ? "aborted" : "error"; message.errorMessage = managed.refusalMessage || (error instanceof Error ? error.message : String(error));
       managed.refusalMessage = undefined;
       stream.push({ type: "error", reason: message.stopReason, error: message });
     } finally {
+      retryMonitor?.close();
       if (managed.stream === stream) { managed.stream = undefined; managed.message = undefined; }
       options.signal?.removeEventListener("abort", abort); stream.end();
     }
