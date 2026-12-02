@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { collapseSystemMessages, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -13,7 +15,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Rpc = { jsonrpc: "2.0"; id?: number; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve(value: any): void; reject(error: Error): void };
-type Managed = { child: ChildProcessWithoutNullStreams; sessionId: string; nextId: number; pending: Map<number, Pending>; buffer: string; closed: boolean; stream?: AssistantMessageEventStream; message?: AssistantMessage; promptCount: number; proofPath: string };
+type Managed = { child: ChildProcessWithoutNullStreams; sessionId: string; nextId: number; pending: Map<number, Pending>; buffer: string; closed: boolean; stream?: AssistantMessageEventStream; message?: AssistantMessage; promptCount: number; proofPath: string; instructions: string };
 
 const PROVIDER = "google-antigravity";
 const MODEL_ID = "gemini-4-neon-high";
@@ -63,7 +65,7 @@ function proof(path: string, data: Record<string, unknown>): void {
   appendFileSync(path, `${JSON.stringify({ at: new Date().toISOString(), ...data })}\n`, { mode: 0o600 });
 }
 
-function launch(sessionKey: string): Managed {
+function launch(sessionKey: string, instructions: string): Managed {
   const root = process.env.PI_CODING_AGENT_DIR;
   if (!root) throw new Error("Antigravity candidate requires an isolated PI_CODING_AGENT_DIR.");
   const home = join(root, "antigravity");
@@ -84,7 +86,7 @@ function launch(sessionKey: string): Managed {
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "1" },
   });
-  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath };
+  const managed: Managed = { child, sessionId: "", nextId: 1, pending: new Map(), buffer: "", closed: false, promptCount: 0, proofPath, instructions };
   proof(proofPath, { event: "process-spawn-requested", pid: child.pid, piSession: sessionKey, provider: PROVIDER, model: MODEL_ID });
   child.on("spawn", () => proof(proofPath, { event: "process-started", pid: child.pid }));
   child.on("error", (error) => {
@@ -160,7 +162,16 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
   const sessionKey = activePiSession;
   if (!sessionKey) throw new Error("Antigravity provider has no active Pi session.");
   const prompt = textPrompt(context);
-  const managed = MANAGED.get(sessionKey) ?? launch(sessionKey);
+  const transcript = collapseSystemMessages(context);
+  const instructions = getCurrentSystemPrompt(transcript.messages);
+  if (!instructions.trim()) throw new Error("Antigravity requires Pi's non-empty system prompt.");
+  let managed = MANAGED.get(sessionKey);
+  if (managed && managed.instructions !== instructions) {
+    proof(managed.proofPath, { event: "session-replaced", sessionId: managed.sessionId, reason: "system-prompt-changed" });
+    close(managed);
+    managed = undefined;
+  }
+  managed ??= launch(sessionKey, instructions);
   const abort = () => close(managed);
   options.signal?.addEventListener("abort", abort, { once: true });
   void (async () => {
@@ -169,9 +180,23 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
       managed.stream = stream;
       managed.message = message;
       stream.push({ type: "start", partial: message });
+      const instructionsIncluded = managed.promptCount === 0;
+      const instructionBytes = Buffer.byteLength(instructions, "utf8");
+      const instructionsHash = createHash("sha256").update(instructions).digest("hex").slice(0, 12);
+      const text = instructionsIncluded
+        ? `Pi's session instructions:\n\n${instructions}\n\nUser message:\n\n${prompt}`
+        : prompt;
       managed.promptCount += 1;
-      proof(managed.proofPath, { event: "prompt-sent", sessionId: managed.sessionId, promptCount: managed.promptCount, contentType: "text" });
-      await request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: [{ type: "text", text: prompt }] });
+      proof(managed.proofPath, {
+        event: "prompt-sent",
+        sessionId: managed.sessionId,
+        promptCount: managed.promptCount,
+        instructionsIncluded,
+        instructionsBytes: instructionBytes,
+        instructionsHash,
+        metaUsed: false,
+      });
+      await request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: [{ type: "text", text }] });
       if (message.content[0]?.type === "text") stream.push({ type: "text_end", contentIndex: 0, content: message.content[0].text, partial: message });
       stream.push({ type: "done", reason: "stop", message });
     } catch (error) {
