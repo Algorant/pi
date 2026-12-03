@@ -19,6 +19,7 @@ import { registerQuota } from "./quota.ts";
 type Rpc = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve(value: any): void; reject(error: Error): void };
 type McpOutput = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+type ImageBlock = { type: "image"; mimeType: string; data: string };
 type Parked = { name: string; args: Record<string, unknown>; callId?: string; resolve(output: McpOutput): void };
 type Notice = { id: string; name: string; args: Record<string, unknown> };
 type Managed = {
@@ -46,12 +47,18 @@ function makeMessage(model: Model<any>): AssistantMessage {
     stopReason: "stop", timestamp: Date.now() };
 }
 
-function textPrompt(context: TranscriptContext): string {
+function userPrompt(context: TranscriptContext): Array<{ type: "text"; text: string } | { type: "image"; mimeType: string; data: string }> {
   const user = [...context.messages].reverse().find((message) => message.role === "user");
-  if (!user || user.role !== "user" || !Array.isArray(user.content)) throw new Error("Antigravity supports only a plain text user message.");
+  if (!user || user.role !== "user" || !Array.isArray(user.content)) throw new Error("Antigravity requires a user message with text or images.");
+  const parts: Array<{ type: "text"; text: string } | { type: "image"; mimeType: string; data: string }> = [];
   const text = user.content.filter((part) => part.type === "text").map((part) => part.text).join("");
-  if (!text || user.content.some((part) => part.type !== "text")) throw new Error("Antigravity accepts non-empty text-only prompts.");
-  return text;
+  if (text) parts.push({ type: "text", text });
+  for (const part of user.content) {
+    if (part.type === "image") parts.push({ type: "image", mimeType: part.mimeType, data: part.data });
+    else if (part.type !== "text") throw new Error("Antigravity supports only text and image user content.");
+  }
+  if (parts.length === 0) throw new Error("Antigravity requires a user message with text or images.");
+  return parts;
 }
 
 function send(managed: Managed, message: Rpc): void {
@@ -238,15 +245,30 @@ function toolPath(update: any): string {
   }
   return "(path unavailable)";
 }
-function resolvePiResult(managed: Managed, id: string, result: any): void {
+function resolvePiResult(managed: Managed, id: string, result: any): { text: string; images: ImageBlock[] } | undefined {
   const parked = managed.awaiting.get(id); if (!parked) return;
   managed.awaiting.delete(id);
   const isError = result.isError === true;
-  const content = resultText(result);
-  const images = Array.isArray(result.content) && result.content.some((part: any) => part?.type === "image");
-  proof(managed.proofPath, { event: "tool-resumed", tool: parked.name, callId: id, at: Date.now(), isError });
-  const text = [content, images ? "Pi tool returned an image; image payloads are not forwarded to agy." : ""].filter(Boolean).join("\n\n");
-  parked.resolve({ content: [{ type: "text", text: text || "Pi tool finished with no output" }], ...(isError ? { isError: true } : {}) });
+  const text = resultText(result);
+  const images: ImageBlock[] = Array.isArray(result.content) ? result.content.filter((part: any) => part?.type === "image") : [];
+  proof(managed.proofPath, { event: "tool-resumed", tool: parked.name, callId: id, at: Date.now(), isError, imageCount: images.length, images: images.map((image) => ({ mimeType: image.mimeType, bytes: Buffer.byteLength(image.data, "base64") })) });
+  const output = images.length ? [text, "Pi delivers the tool result's images in its next message"].filter(Boolean).join("\n\n") : text || "Pi tool finished with no output";
+  parked.resolve({ content: [{ type: "text", text: output }], ...(images.length ? {} : isError ? { isError: true } : {}) });
+  return { text, images };
+}
+
+function promptResultImages(managed: Managed, text: string, images: ImageBlock[], previous?: Promise<any>): Promise<any> {
+  const imagePrompt = previous ? images : [{ type: "text" as const, text: text || "Pi tool result images follow" }, ...images];
+  const answer = request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: imagePrompt });
+  if (!previous) return answer;
+  return (async () => {
+    try { return await answer; }
+    catch {
+      try { send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } }); } catch {}
+      await Promise.allSettled([previous, answer]);
+      return await request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: [{ type: "text", text: text || "Pi tool result images follow" }, ...images] });
+    }
+  })();
 }
 
 function launch(sessionKey: string, modelId: string, instructions: string, tools: any[], key: string, notify: (message: string) => void): Managed {
@@ -360,7 +382,7 @@ async function ensureSession(managed: Managed, model: Model<any>, level: string)
 function streamSimple(model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream(); const message = makeMessage(model); const sessionKey = activePiSession;
   if (!sessionKey) throw new Error("Antigravity provider has no active Pi session.");
-  const prompt = textPrompt(context); const transcript = collapseSystemMessages(context); const instructions = getCurrentSystemPrompt(transcript.messages);
+  const prompt = userPrompt(context); const transcript = collapseSystemMessages(context); const instructions = getCurrentSystemPrompt(transcript.messages);
   const thinkingLevel = getPiThinkingLevel();
   if (!instructions.trim()) throw new Error("Antigravity requires Pi's non-empty system prompt.");
   const allTools = getCurrentTools(context.messages); const spec = toolSet(allTools);
@@ -377,28 +399,42 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
     } finally { close(managed); }
   };
   options.signal?.addEventListener("abort", abort, { once: true });
+  let awaitedPrompt: Promise<any> | undefined;
   void (async () => {
     try {
       await ensureSession(managed, model, thinkingLevel);
       stream.push({ type: "start", partial: message });
-      for (const [id] of managed.awaiting) { const result = resultFor(context.messages, id); if (result) resolvePiResult(managed, id, result); }
+      for (const [id] of managed.awaiting) {
+        const result = resultFor(context.messages, id);
+        if (!result) continue;
+        const previous = managed.prompting;
+        const resolved = resolvePiResult(managed, id, result);
+        if (resolved?.images.length) managed.prompting = promptResultImages(managed, resolved.text, resolved.images, previous);
+      }
       if (managed.prompting) {
-        await managed.prompting;
+        awaitedPrompt = managed.prompting;
+        await awaitedPrompt;
+        if (managed.prompting === awaitedPrompt) managed.prompting = undefined;
       } else {
         const included = managed.promptCount === 0;
-        const text = included ? `Pi's session instructions:\n\n${instructions}${spec.appendix}\n\nUser message:\n\n${prompt}` : prompt;
+        const userText = prompt.find((part) => part.type === "text")?.text;
+        const promptContent = included
+          ? [{ type: "text" as const, text: `Pi's session instructions:\n\n${instructions}${spec.appendix}${userText ? `\n\nUser message:\n\n${userText}` : ""}` }, ...prompt.filter((part) => part.type === "image")]
+          : prompt;
         managed.promptCount++;
         proof(managed.proofPath, { event: "prompt-sent", sessionId: managed.sessionId, promptCount: managed.promptCount, instructionsIncluded: included, instructionsBytes: Buffer.byteLength(instructions + spec.appendix, "utf8"), instructionsHash: createHash("sha256").update(instructions + spec.appendix).digest("hex").slice(0, 12), metaUsed: false });
         retryMonitor = watchRetries(managed);
-        managed.prompting = Promise.race([
-          request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: [{ type: "text", text }] }),
+        const promptRequest = Promise.race([
+          request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: promptContent }),
           retryMonitor.failure,
         ]);
-        await managed.prompting;
+        awaitedPrompt = promptRequest;
+        managed.prompting = promptRequest;
+        await promptRequest;
+        if (managed.prompting === promptRequest) managed.prompting = undefined;
         const lateError = retryMonitor.drain(true);
         if (lateError) throw lateError;
       }
-      managed.prompting = undefined;
       if (managed.refusalMessage) {
         const text = message.content[0]?.type === "text" ? message.content[0].text : "";
         const explanation = `${text ? "\n\n" : ""}${managed.refusalMessage}`;
@@ -412,7 +448,7 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
         message.stopReason = "stop"; stream.push({ type: "done", reason: "stop", message });
       }
     } catch (error) {
-      managed.prompting = undefined;
+      if (managed.prompting === awaitedPrompt) managed.prompting = undefined;
       message.stopReason = options.signal?.aborted ? "aborted" : "error"; message.errorMessage = managed.refusalMessage || (error instanceof Error ? error.message : String(error));
       managed.refusalMessage = undefined;
       stream.push({ type: "error", reason: message.stopReason, error: message });

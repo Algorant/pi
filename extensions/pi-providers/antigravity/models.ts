@@ -29,7 +29,7 @@ export function familiesFromAgyModels(output: string): ProviderModelConfig[] {
 			name: entry.name,
 			reasoning: supported.size > 0,
 			thinkingLevelMap: { off: null, minimal: null, low: level("low"), medium: level("medium"), high: level("high"), xhigh: level("xhigh"), max: null },
-			input: ["text"],
+			input: ["text", "image"],
 			contextWindow: CONTEXT_WINDOW,
 			maxTokens: MAX_OUTPUT_TOKENS,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
