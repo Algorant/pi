@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { watch } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync, watch } from "node:fs";
+import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,7 +82,8 @@ async function refreshQuota(previous: PublishedLimits, signal: AbortSignal): Pro
 		const abort = () => tty.kill("SIGTERM");
 		signal.addEventListener("abort", abort, { once: true });
 		try {
-			await Promise.race([published, stopped]);
+			const completed = await Promise.race([published.then(() => true), stopped.then(() => false)]);
+			if (!completed && !existsSync(marker)) throw new Error("Antigravity statusLine refresh exited before publishing");
 		} finally {
 			signal.removeEventListener("abort", abort);
 			watcher.close();
@@ -94,6 +95,14 @@ async function refreshQuota(previous: PublishedLimits, signal: AbortSignal): Pro
 	}
 }
 
+async function recordRefreshFailure(error: unknown): Promise<void> {
+	const name = error instanceof Error ? error.name : typeof error;
+	const line = `${JSON.stringify({ at: new Date().toISOString(), event: "quota-statusline-refresh-failed", errorName: name })}\n`;
+	try {
+		await appendFile(join(getAgentDir(), "antigravity", "proof.jsonl"), line, { mode: 0o600 });
+	} catch {}
+}
+
 let lastRefreshAt = 0;
 export function registerQuota(pi: ExtensionAPI): void {
 	registerPublishedLimitsRefresher(pi.events, NAMESPACE, refreshQuota);
@@ -102,7 +111,9 @@ export function registerQuota(pi: ExtensionAPI): void {
 		lastRefreshAt = Date.now();
 		const previous = readPublishedLimits().find((entry) => entry.namespace === NAMESPACE)
 			?? { namespace: NAMESPACE, label: LABEL, data: { windows: [] }, fetchedAt: 0 };
-		void refreshQuota(previous, new AbortController().signal).then(() => pi.events.emit(PUBLISHED_LIMITS_EVENT)).catch(() => undefined);
+		void refreshQuota(previous, new AbortController().signal)
+			.then(() => pi.events.emit(PUBLISHED_LIMITS_EVENT))
+			.catch((error) => recordRefreshFailure(error));
 	});
 }
 

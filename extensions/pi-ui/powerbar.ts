@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
+import { formatAge } from "./limits.ts";
 import {
 	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, filterPowerbarWindows, getUsageFailureRetryAt,
 	getUsageProvider, isCodexLoginNeeded, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
@@ -126,13 +127,13 @@ const FOOTER_TIERS: readonly FooterTier[] = [
 ];
 const MAX_POWERBAR_WINDOWS = 2;
 
-function formatLimits(ctx: ExtensionContext, theme: Theme, state: LimitState, tier: FooterTier, separator: string, published: boolean): string | undefined {
+function formatLimits(ctx: ExtensionContext, theme: Theme, state: LimitState, tier: FooterTier, separator: string, published: boolean, now: number): string | undefined {
 	if (state.status === "loading" && state.windows.length === 0) return theme.fg("dim", "limits …");
 	if (state.status === "error" && state.windows.length === 0) return theme.fg("warning", state.error === LIMITS_LOGIN_HINT ? LIMITS_LOGIN_HINT : "limits ?");
 	const windows = prioritizeWindowsForModel(filterPowerbarWindows(state.windows), ctx.model?.id).slice(0, MAX_POWERBAR_WINDOWS);
 	if (windows.length === 0) return undefined;
 
-	return windows.map((window) => {
+	const rendered = windows.map((window) => {
 		const pct = Math.round(window.usedPercent);
 		const resetText = published ? windowResetText(window, Date.now()) : window.resetDescription;
 		const reset = tier.resets && resetText ? theme.fg("dim", resetText) : "";
@@ -143,12 +144,17 @@ function formatLimits(ctx: ExtensionContext, theme: Theme, state: LimitState, ti
 			reset,
 		].filter(Boolean).join(" ");
 	}).join(separator);
+	const age = published && state.fetchedAt !== undefined && now - state.fetchedAt >= 60_000
+		? theme.fg("dim", formatAge(state.fetchedAt, now))
+		: "";
+	return age ? `${rendered}${separator}${age}` : rendered;
 }
 
+// A footer AI-plan quota bar is never hidden because its reading is old; only an expired reset or no reading removes it. “That should never apply to my footer's quota bar things for ai plans.” CACHE_TTL_MS only throttles refreshes.
 function publishedForModel(model: ExtensionContext["model"], observations: ReturnType<typeof readPublishedLimits>, now: number): LimitState | undefined {
 	if (!model) return undefined;
 	const observation = observations.find(({ namespace, modelIdPrefix }) => namespace === model.provider && modelIdPrefix !== undefined && model.id.startsWith(modelIdPrefix));
-	if (!observation || now - observation.fetchedAt > CACHE_TTL_MS) return undefined;
+	if (!observation) return undefined;
 	const windows = observation.data.windows.filter(({ resetAt }) => resetAt === undefined || Date.parse(resetAt) > now);
 	return { status: "ready", windows, fetchedAt: observation.fetchedAt };
 }
@@ -202,7 +208,7 @@ function buildLine(
 		if (tier.cost && totals.cost > 0) tokenParts.push(`$${totals.cost.toFixed(2)}`);
 		const tokens = tokenParts.length > 0 ? theme.fg("dim", tokenParts.join(" ")) : "";
 		const left = [identity, tokens, formatContextBar(contextStats, theme, tier)].filter(Boolean).join(separator);
-		const limitsText = formatLimits(ctx, theme, activeLimits, tier, separator, Boolean(published));
+		const limitsText = formatLimits(ctx, theme, activeLimits, tier, separator, Boolean(published), Date.now());
 		const right = limitsText ? `${limitsText}${separator}${modelText}` : modelText;
 		return { left, right };
 	};
