@@ -19,7 +19,7 @@ export type TaskMoveInput = {
   task?: string;
   self?: "self";
   assignee?: string;
-  decision?: "approve" | "decide" | "look";
+  decision?: "approve" | "decide" | "look" | "final";
   question?: string;
   questionId?: string;
   answer?: "reply" | "decline" | "accept";
@@ -126,7 +126,7 @@ export function registerTaskMove(pi: ExtensionAPI): void {
       task: Type.Optional(Type.String({ pattern: taskIdPattern })),
       self: Type.Optional(Type.Literal("self")),
       assignee: Type.Optional(Type.String({ pattern: assigneePattern })),
-      decision: Type.Optional(Type.Union([Type.Literal("approve"), Type.Literal("decide"), Type.Literal("look")])),
+      decision: Type.Optional(Type.Union([Type.Literal("approve"), Type.Literal("decide"), Type.Literal("look"), Type.Literal("final")])),
       question: Type.Optional(Type.String({ minLength: 1 })),
       questionId: Type.Optional(Type.String({ minLength: 1 })),
       answer: Type.Optional(Type.Union([Type.Literal("reply"), Type.Literal("decline"), Type.Literal("accept")])),
