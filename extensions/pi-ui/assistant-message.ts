@@ -268,6 +268,8 @@ function decorateLine(theme: Theme, line: string): string {
 
 const TLDR_RE = /^ {0,3}\[\[TLDR\]\]/;
 const HEADING_RE = /^##[ \t]+(.+?)[ \t]*$/;
+// Pi underlines `#` headings itself; ordinary `##`-`######` headings get the same underline here (task-948).
+const SUBHEADING_RE = /^( {0,3}#{2,6}[ \t]+)(.+?)(?:[ \t]+#+)?[ \t]*$/;
 const MIN_RULE = 3;
 const RULE_FALLBACK: FgRole = "borderMuted";
 const BIND_LIST_RE = /^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/;
@@ -360,7 +362,8 @@ function decorateSections(markdown: string, theme: Theme, availableWidth: number
     }
     const word = settled ? headingWord(line) : undefined;
     if (!word) {
-      out.push(decorateLine(theme, line));
+      const sub = SUBHEADING_RE.exec(line);
+      out.push(sub ? `${sub[1]}${theme.underline(decorateLine(theme, sub[2]))}` : decorateLine(theme, line));
       continue;
     }
     if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
