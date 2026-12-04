@@ -96,7 +96,7 @@ const TINTS: Record<string, FgRole> = Object.fromEntries(
   (
     [
       ["warning", ["Decision", "At risk", "Unverified", "Costs money"]],
-      ["mdLink", ["Up next", "In progress", "Now", "Pending"]],
+      ["mdLink", ["Up next", "In progress", "Now"]],
       ["mdCodeBlockBorder", ["Done", "Passed", "Live", "Delivered"]],
       ["error", ["Blocked", "Failed", "Destructive"]],
     ] as [FgRole, string[]][]
@@ -116,6 +116,7 @@ const isAssistantWord = (word: string): boolean => Object.hasOwn(PILL_WORDS, wor
 const MARKS: Record<string, { mark: string; tint: FgRole }> = {
   Review: { mark: "◆", tint: "warning" },
   Working: { mark: "●", tint: "mdLink" },
+  Pending: { mark: "\u{F017}", tint: "muted" },
   Blocked: { mark: "⊘", tint: "error" },
   "Up next": { mark: "○", tint: "muted" },
   Done: { mark: "✓", tint: "accent" },
