@@ -1,7 +1,7 @@
 # pi-web-tools
 
 ## Purpose
-web search, browser use, and other web based tools extension. powered by things like [ketch](https://github.com/Algorant/ketch), [obscura](https://github.com/h4ckf0r0day/obscura), and [xurl](https://github.com/xdevplatform/xurl)
+web search, browser use, and other web based tools extension. powered by things like [ketch](https://github.com/1broseidon/ketch) (with its Chromium browser) and [xurl](https://github.com/xdevplatform/xurl)
 
 ## Dependencies
 
@@ -14,7 +14,7 @@ web search, browser use, and other web based tools extension. powered by things 
 
 | Module | Tools | Backend |
 |---|---|---|
-| `index.ts` + `ketch-support.ts` | `web_search`, `fetch_content`, `code_search`, `get_search_content` | [Ketch](#ketch-requirement) (Brave, grepapp, Obscura) |
+| `index.ts` + `ketch-support.ts` + `ketch-mcp.ts` | `web_search`, `fetch_content`, `code_search`, `get_search_content` | [Ketch](#ketch-requirement) (ordered search providers, grepapp, Chromium) |
 | `x-bookmarks/` | `x_bookmarks` | `xurl` launched through the fnox manifest, Obsidian CLI (shared `../lib/obsidian-cli.ts`) |
 
 `index.ts` is the single entry point: it registers the Ketch tools and calls `registerXBookmarks(pi)` from `x-bookmarks/index.ts`. Add a new module as a subfolder exporting a `register…(pi)` function and call it from `piWebTools`; do not create a separate top-level extension for web or X access.
@@ -24,52 +24,70 @@ Researcher Subagents load this entry point but enable only the tools on their `-
 ## Ketch tools
 
 - `index.ts` registers `web_search`, `fetch_content`, `code_search`, and `get_search_content`.
-- `fetch_content` is the single Ketch-backed scraper. Ketch owns direct HTTP, Obscura rendering, extraction, caching, and fallback behavior.
+- `fetch_content` is the single Ketch-backed scraper. Ketch owns direct HTTP, Chromium rendering, extraction, caching, and fallback behavior.
 - Raw Ketch results are stored in memory for the current Pi session and can be retrieved by id. `get_search_content` returns up to 80,000 characters of the stored result's JSON text per call (`maxChars` up to 200,000) and pages with `offset`; each truncated page ends with a notice naming the exact next call, and truncated `web_search`/`fetch_content` displays name the stored id. Offsets count characters of the stored JSON text, not the displayed markdown.
 - Ketch warnings from successful commands are preserved in tool output and details.
 
 ## Ketch requirement
 
-Ketch-backed tools require the operator-managed `ketch` command on `PATH`. Pi does not enforce a semantic version because downstream builds may use their own release identifiers. Check the active installation with:
+Ketch-backed tools require the operator-managed stock `ketch` command on `PATH`. The behavior here was verified against Ketch v0.22.0 (`mcp serve` structured search output, `search_order`); that is a verified feature baseline, not a version check, and Pi enforces no version. Check the active installation with:
 
 ```sh
 command -v ketch
 ketch --version
 ```
 
-Ketch owns compatibility with its configured Obscura renderer.
+Pi never installs, configures or selects anything in Ketch. The operator owns `~/.config/ketch/config.json`, and all three policy keys below are needed:
+
+```sh
+ketch config set backend auto            # let Ketch choose, and report which provider answered
+ketch config set search_order brave,exa  # try Brave first, then keyless Exa
+ketch config set browser chromium        # Chromium for JavaScript pages and eligible 403 retries
+```
+
+`search_order` alone is not enough: with an explicit `backend` (for example `brave`), Ketch does not report which provider answered, and `web_search` fails with an instruction to set `backend=auto`. `ketch browser install` provides the Chromium that `browser` names.
+
+## Search providers
+
+`web_search` calls the `search` tool of an internal `ketch mcp serve` process (`ketch-mcp.ts`) with only the query and limit, so Ketch follows the operator's `backend=auto` and `search_order`. Ketch tries the providers in order and returns the first that answers. A provider that answers with zero or few results counts as an answer: Ketch does not fall through to the next provider, only a provider that fails does. Each query in the output and in `details.results[]` reports:
+
+- `backend`: the provider that actually answered (required; a response without it is an error, never guessed from text);
+- `errors`: each provider that failed before it, with its (bounded) message.
+
+The tool card shows `via <provider>` (per query, `q1 brave, q2 exa`, when queries were answered by different providers), a "Providers" list for several queries, and a "Provider failures" section. Pi does not retry or choose providers.
+
+`ketch-mcp.ts` is a private client for that one tool: Pi's own MCP support can only register servers whose tools it then exposes to scripts and the system prompt, and Pi ships no client API. It spawns one short-lived `ketch mcp serve` per query, so nothing is registered in `mcp.json`, no extra tool is exposed, and there is no daemon. It requires a successful `initialize` and a structured result with a non-empty `backend` and well-formed results; stdout is decoded as UTF-8 and capped at 10 MiB (the CLI path's buffer); pipe errors, timeouts and cancellation settle the call and stop the child (SIGKILL after 2 s if it ignores SIGTERM). `fetch_content` and `code_search` still use the `ketch scrape` and `ketch code` commands.
+
 ## Rendered-page behavior
 
-`fetch_content` is the only page-fetch tool. The patched Ketch binary owns the fallback sequence:
+`fetch_content` is the only page-fetch tool. Ketch owns the fallback sequence:
 
 ```text
 Ketch direct HTTP
-  → Obscura for JavaScript shells and suitable HTTP 403 responses
+  → Chromium for JavaScript shells, and for eligible HTTP 403 responses, which Ketch retries through the browser
   → clean Markdown extraction and cache handling
 ```
 
-Install Obscura v0.1.11 or newer and keep `obscura` on `PATH`. Ketch invokes it internally. Pi does not invoke Obscura directly.
-
-Obscura has no full layout or paint engine. It does not solve CAPTCHAs, interactive Cloudflare challenges, DataDome or Akamai active challenges, authentication failures, or IP-based blocks. Chromium is not part of the Pi web-tools path.
+The operator installs and enables the browser in Ketch (`ketch browser install`, `ketch config set browser chromium`). Pi does not invoke Chromium directly. Chromium does not solve CAPTCHAs, interactive challenges, authentication failures, or IP-based blocks.
 
 ## Fetch-path policy
 
 The extension has one page-fetch path:
 
 - `fetch_content` calls `ketch scrape`.
-- Ketch owns direct HTTP, Obscura rendering, 403 retry, extraction, caching, and errors.
-- The extension does not invoke Obscura, Chromium, `curl`, a proxy, or another extraction service.
+- Ketch owns direct HTTP, Chromium rendering, the 403 browser retry, extraction, caching, and errors.
+- The extension does not invoke Chromium, `curl`, a proxy, or another extraction service.
 - Ketch remains responsible for behavior enabled in its operator-managed configuration.
 
-If Ketch cannot render a page with Obscura, Pi receives Ketch's final error.
+If Ketch cannot render a page, Pi receives Ketch's final error.
 
 ## Search and fetch are separate
 
-`web_search` asks the Brave Search API for indexed titles, URLs, and snippets. Brave does not proxy the full page body. `includeContent` and `fetchResult` make separate requests through Ketch's normal scraper and configured renderer.
+`web_search` returns titles, URLs and descriptions, plus `highlights` when the answering provider supplies an excerpt (Exa does; Brave does not). Highlights are never the page: `fetchResult` (first result) and `includeContent` (every result) always make a separate `ketch scrape` request, even when highlights are present, and put the page in `content` beside the highlights. The card labels the request (`fetch first requested`) apart from its outcome (`1/1 fetched`, failures and the warning are shown).
 
-Use `fetch_content` for a selected URL. Ketch decides whether direct HTTP or Obscura is appropriate. The extension does not launch a renderer for every search result.
+Use `fetch_content` for a selected URL. Ketch decides whether direct HTTP or Chromium is appropriate.
 
-Ketch can exit successfully while warning that one result could not be scraped. The extension preserves stderr warnings so this partial failure is visible instead of silently returning only the search snippet.
+Ketch can exit successfully while warning that one page could not be fetched. The extension preserves stderr warnings and marks the result `fetchError` so this partial failure is visible instead of silently returning only the search snippet.
 
 ## X bookmarks module
 

@@ -2,7 +2,7 @@ import type { AgentToolResult, Theme, ToolRenderResultOptions } from "@earendil-
 import { type Component, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { RenderCache, renderCached } from "../core/render-cache";
 
-type KetchSearchResult = { title?: string; url?: string; description?: string; snippet?: string; content?: string; markdown?: string; text?: string; [key: string]: unknown };
+type KetchSearchResult = { title?: string; url?: string; description?: string; snippet?: string; highlights?: string; content?: string; markdown?: string; text?: string; fetchError?: string; [key: string]: unknown };
 type KetchScrapeResult = { url?: string; title?: string; markdown?: string; content?: string; text?: string; error?: string; [key: string]: unknown };
 type KetchCodeResult = { repo?: string; path?: string; url?: string; snippet?: string; language?: string; stars?: number; source?: string; [key: string]: unknown };
 
@@ -225,7 +225,24 @@ class KetchToolCard implements Component {
 
 		const details = detailsRecord(this.state.result);
 		const groups = searchGroups(details, this.state.args);
-		const sources = groups.flatMap((group) => group.results.map((item) => ({ query: group.query, item })));
+		const multi = groups.length > 1;
+		const sources = groups.flatMap((group, g) => group.results.map((item) => ({ query: group.query, tag: multi ? `q${g + 1}` : "", item })));
+		if (multi) {
+			writer.section("Providers");
+			groups.forEach((group, g) => {
+				const failures = Object.keys(group.errors).length;
+				writer.addWrapped(`${this.theme.fg("accent", `q${g + 1}`)} ${this.theme.fg("text", compactText(group.query, 70))}${this.theme.fg("dim", ` → via ${group.backend ?? "unknown"}${failures ? ` · ${failures} provider failure${failures === 1 ? "" : "s"}` : ""}`)}`, "", 1);
+			});
+		}
+		const failed = groups.map((group, g) => ({ group, tag: multi ? `q${g + 1}` : "" })).filter(({ group }) => Object.keys(group.errors).length);
+		if (failed.length) {
+			writer.section("Provider failures");
+			for (const { group, tag } of failed) {
+				for (const [name, message] of Object.entries(group.errors)) {
+					writer.addWrapped(`${this.theme.fg("warning", name)}${tag ? this.theme.fg("dim", ` ${tag}`) : ""} ${this.theme.fg("muted", compactText(message, expanded ? 300 : 160))}`, "", expanded ? 3 : 2);
+				}
+			}
+		}
 		writer.section("Sources");
 		if (!sources.length) {
 			writer.addLine(this.theme.fg("dim", "No results."));
@@ -233,29 +250,39 @@ class KetchToolCard implements Component {
 			const shown = expanded ? sources : sources.slice(0, 4);
 			for (let i = 0; i < shown.length; i++) {
 				const source = shown[i]!;
-				this.renderSearchSource(writer, source.item, i + 1, expanded, source.query, i === 0);
+				this.renderSearchSource(writer, source.item, i + 1, expanded, source.tag, i === 0);
 			}
 			if (!expanded && sources.length > shown.length) writer.addLine(this.theme.fg("dim", `… ${sources.length - shown.length} more source(s)`));
 		}
+		const warnings = asArray<unknown>(details.warnings).map((warning) => compactText(warning, expanded ? 300 : 160)).filter(Boolean);
+		if (warnings.length) {
+			writer.section("Warnings");
+			for (const warning of warnings.slice(0, expanded ? warnings.length : 2)) writer.addWrapped(this.theme.fg("warning", warning), "", expanded ? 3 : 1);
+			if (!expanded && warnings.length > 2) writer.addLine(this.theme.fg("dim", `… ${warnings.length - 2} more warning(s)`));
+		}
 		this.renderMetadata(writer, metadataChips([
 			details.searchId ? `id ${details.searchId}` : undefined,
+			...providerChips(groups),
 			`${sources.length} source${sources.length === 1 ? "" : "s"}`,
-			groups.length > 1 ? `${groups.length} queries` : undefined,
-			this.state.args?.includeContent ? "scraped" : this.state.args?.fetchResult ? "first result fetched" : undefined,
+			multi ? `${groups.length} queries` : undefined,
+			fetchOutcome(this.state.args, groups),
 		]), expanded);
 	}
 
-	private renderSearchSource(writer: CardWriter, item: KetchSearchResult, index: number, expanded: boolean, query: string, firstShown: boolean): void {
+	private renderSearchSource(writer: CardWriter, item: KetchSearchResult, index: number, expanded: boolean, tag: string, firstShown: boolean): void {
 		const title = compactText(item.title || item.url || `Result ${index}`, 180);
 		const url = String(item.url || "");
 		const site = siteFromUrl(url);
-		const queryNote = expanded && query ? this.theme.fg("dim", ` [${query}]`) : "";
+		const queryNote = tag ? this.theme.fg("dim", ` [${tag}]`) : "";
 		writer.addWrapped(`${this.theme.fg("accent", `${index}.`)} ${this.theme.fg("text", title)}${site ? this.theme.fg("dim", ` — ${site}`) : ""}${queryNote}`, "", 2);
 		const snippet = compactText(item.description || item.snippet, expanded ? 500 : 220);
 		if (snippet) writer.addWrapped(this.theme.fg("muted", snippet), "   ", expanded ? 2 : 1);
 		if (url) writer.addWrapped(this.theme.fg("dim", url), "   ", 1);
-		const body = compactText(searchResultBody(item), expanded ? 900 : 260);
-		if (body && (expanded || firstShown)) writer.addWrapped(this.theme.fg("dim", `Preview: ${body}`), "   ", expanded ? 4 : 2);
+		const fetched = compactText(searchResultBody(item), expanded ? 900 : 260);
+		const highlights = fetched ? "" : compactText(item.highlights, expanded ? 900 : 260);
+		if (item.fetchError) writer.addWrapped(this.theme.fg("warning", `Fetch failed: ${compactText(item.fetchError, expanded ? 300 : 160)}`), "   ", expanded ? 3 : 1);
+		if (fetched && (expanded || firstShown)) writer.addWrapped(this.theme.fg("dim", `Fetched page: ${fetched}`), "   ", expanded ? 4 : 2);
+		else if (highlights && (expanded || firstShown)) writer.addWrapped(this.theme.fg("dim", `Highlights: ${highlights}`), "   ", expanded ? 4 : 2);
 	}
 
 	private renderFetchContent(writer: CardWriter, expanded: boolean, partial: boolean): void {
@@ -401,8 +428,10 @@ function headerMetadata(kind: KetchToolKind | undefined, details: Record<string,
 	if (partial || hasErrorDetails(details)) return undefined;
 	switch (kind) {
 		case "web_search": {
-			const count = searchGroups(details, args).reduce((total, group) => total + group.results.length, 0);
-			return count ? `${count} source${count === 1 ? "" : "s"}` : undefined;
+			const groups = searchGroups(details, args);
+			const count = groups.reduce((total, group) => total + group.results.length, 0);
+			const fetchFailures = groups.reduce((total, group) => total + group.results.filter((item) => item.fetchError).length, 0);
+			return metadataChips([count ? `${count} source${count === 1 ? "" : "s"}` : undefined, ...providerChips(groups), fetchFailures ? `${fetchFailures} fetch failed` : undefined]).join(" · ") || undefined;
 		}
 		case "fetch_content": {
 			const count = asArray(details.results).length || asArray(details.urls).length;
@@ -488,10 +517,9 @@ function inputChips(args: any, kind?: KetchToolKind): string[] {
 	const chips: Array<string | undefined> = [];
 	if (!args || typeof args !== "object") return [];
 	if (kind === "web_search") {
-		chips.push(args.backend || (["brave", "ddg", "searxng"].includes(String(args.provider)) ? String(args.provider) : undefined));
 		if (args.numResults) chips.push(`limit ${args.numResults}`);
-		if (args.includeContent) chips.push("scrape all");
-		else if (args.fetchResult) chips.push("fetch first");
+		if (args.includeContent) chips.push("fetch all requested");
+		else if (args.fetchResult) chips.push("fetch first requested");
 		if (args.trim) chips.push("trimmed");
 	}
 	if (kind === "fetch_content") {
@@ -527,7 +555,28 @@ function metadataChips(values: Array<string | undefined | false | null>): string
 	return values.filter((value): value is string => typeof value === "string" && value.trim().length > 0);
 }
 
-function searchGroups(details: Record<string, any>, args: any): Array<{ query: string; results: KetchSearchResult[] }> {
+type SearchGroup = { query: string; results: KetchSearchResult[]; backend?: string; errors: Record<string, string> };
+
+/** Which provider answered each query (per query when they differ), and how many earlier providers failed. */
+function providerChips(groups: SearchGroup[]): string[] {
+	const answered = groups.map((group) => group.backend ?? "unknown");
+	const failures = groups.reduce((total, group) => total + Object.keys(group.errors).length, 0);
+	const unique = [...new Set(answered)];
+	const via = !answered.length ? undefined : unique.length === 1 ? `via ${unique[0]}` : `via ${answered.map((name, i) => `q${i + 1} ${name}`).join(", ")}`;
+	return metadataChips([via, failures ? `${failures} provider failure${failures === 1 ? "" : "s"}` : undefined]);
+}
+
+/** The fetch request, then what happened to it: a requested fetch is not a fetched page. */
+function fetchOutcome(args: any, groups: SearchGroup[]): string | undefined {
+	const scope = args?.includeContent ? "all" : args?.fetchResult ? "first" : undefined;
+	if (!scope) return undefined;
+	const targets = groups.flatMap((group) => scope === "first" ? group.results.slice(0, 1) : group.results);
+	const fetched = targets.filter((item) => searchResultBody(item)).length;
+	const failed = targets.filter((item) => item.fetchError).length;
+	return `fetch ${scope} requested: ${fetched}/${targets.length} fetched${failed ? `, ${failed} failed` : ""}`;
+}
+
+function searchGroups(details: Record<string, any>, args: any): SearchGroup[] {
 	const fromDetails = asArray<any>(details.results);
 	if (fromDetails.some((item) => asRecord(item)?.data !== undefined || asRecord(item)?.query !== undefined)) {
 		return fromDetails.map((item, index) => {
@@ -535,10 +584,12 @@ function searchGroups(details: Record<string, any>, args: any): Array<{ query: s
 			return {
 				query: String(record.query ?? queryList(args)[index] ?? ""),
 				results: asArray<KetchSearchResult>(record.data),
+				backend: typeof record.backend === "string" ? record.backend : undefined,
+				errors: asRecord(record.errors) ?? {},
 			};
 		});
 	}
-	return [{ query: queryList(args)[0] ?? "", results: fromDetails as KetchSearchResult[] }];
+	return [{ query: queryList(args)[0] ?? "", results: fromDetails as KetchSearchResult[], errors: {} }];
 }
 
 function siteFromUrl(url: string): string {

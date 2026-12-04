@@ -6,52 +6,36 @@ import {
 	buildScrapeArgs,
 	classifyKetchError,
 	DEFAULT_KETCH_MAX_CHARS,
+	KetchCancelledError,
 	parseKetchWarnings,
 	isTransientCodeSearchError,
 	type ScrapeParams,
 } from "./ketch-support";
+import { ketchMcpSearch, type KetchSearchOutput } from "./ketch-mcp";
 import { Type } from "typebox";
 import { registerXBookmarks } from "./x-bookmarks/index.ts";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 
 // General-purpose web and X access. Each tool family owns its backend: the search/fetch/code tools below
-// use Ketch (installed and configured, e.g. the Brave key via `ketch config`); `x_bookmarks` lives in
-// ./x-bookmarks and uses xurl (through fnox) plus the Obsidian CLI.
+// use Ketch (installed and configured by the operator; web search follows its `search_order`);
+// `x_bookmarks` lives in ./x-bookmarks and uses xurl (through fnox) plus the Obsidian CLI.
 
 type StoredData = { id: string; type: "search" | "fetch" | "code"; timestamp: number; data: unknown };
-type KetchSearchResult = { title?: string; url?: string; description?: string; snippet?: string; content?: string; markdown?: string; text?: string; fetchError?: string; [key: string]: unknown };
+// `highlights` is the provider's own excerpt (Exa returns one); `content` is only ever a page Ketch fetched.
+type KetchSearchResult = { title?: string; url?: string; description?: string; snippet?: string; highlights?: string; content?: string; markdown?: string; text?: string; fetchError?: string; [key: string]: unknown };
 type KetchScrapeResult = { url?: string; title?: string; markdown?: string; content?: string; text?: string; error?: string; [key: string]: unknown };
 type KetchCodeResult = { repo?: string; path?: string; url?: string; snippet?: string; language?: string; stars?: number; source?: string; [key: string]: unknown };
 type KetchRunResult = { data: unknown; warnings: string[] };
 type ToolContent = { type: "text"; text: string };
-type KetchCredential = "brave";
 
 const store = new Map<string, StoredData>();
 
-class KetchCancelledError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = "AbortError";
-	}
-}
-
 const SEARCH_CONTENT_PREVIEW_CHARS = 8_000;
+const SEARCH_HIGHLIGHTS_PREVIEW_CHARS = 2_000;
 const STORED_PAGE_DEFAULT_CHARS = 80_000;
 const STORED_PAGE_MAX_CHARS = 200_000;
 const CODE_SEARCH_MAX_ATTEMPTS = 3;
 const CODE_SEARCH_RETRY_DELAY_MS = 300;
-
-const KETCH_CREDENTIALS: Record<KetchCredential, { label: string; configKey: string; env: string[]; setCommand: string }> = {
-	brave: {
-		label: "Brave Search API key",
-		configKey: "brave_api_key",
-		env: ["BRAVE_API_KEY", "KETCH_BRAVE_API_KEY"],
-		setCommand: "ketch config set brave_api_key <key>",
-	},
-};
 
 function id(): string {
 	return Math.random().toString(36).slice(2, 10);
@@ -60,37 +44,6 @@ function id(): string {
 function normalizeError(err: unknown): string {
 	if (err instanceof Error) return err.message;
 	return String(err);
-}
-
-function readKetchConfig(): Record<string, unknown> {
-	const configPath = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "ketch", "config.json");
-	try {
-		if (!existsSync(configPath)) return {};
-		const parsed = JSON.parse(readFileSync(configPath, "utf8"));
-		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
-	} catch {
-		return {};
-	}
-}
-
-function credentialSource(name: KetchCredential): string | undefined {
-	const spec = KETCH_CREDENTIALS[name];
-	const envName = spec.env.find((key) => Boolean(process.env[key]?.trim()));
-	if (envName) return `environment variable ${envName}`;
-	const value = readKetchConfig()[spec.configKey];
-	return typeof value === "string" && value.trim() ? "ketch config file" : undefined;
-}
-
-function credentialDiagnostic(names: KetchCredential[]): string {
-	const lines = ["Ketch credential check:"];
-	for (const name of names) {
-		const spec = KETCH_CREDENTIALS[name];
-		const source = credentialSource(name);
-		lines.push(source
-			? `- ${spec.label}: configured via ${source}.`
-			: `- ${spec.label}: missing. Set it with: ${spec.setCommand}`);
-	}
-	return lines.join("\n");
 }
 
 function fetchContentParameters() {
@@ -220,14 +173,20 @@ function pageStoredText(item: StoredData, offset: number, maxChars: number): { t
 	return { text, details: { id: item.id, type: item.type, timestamp: item.timestamp, offset, end, total, ...(nextOffset !== undefined ? { nextOffset } : {}) } };
 }
 
-function previewText(text: string, maxChars = SEARCH_CONTENT_PREVIEW_CHARS): string {
+function previewText(text: string, maxChars = SEARCH_CONTENT_PREVIEW_CHARS, label = "content"): string {
 	const trimmed = text.trim();
 	if (trimmed.length <= maxChars) return trimmed;
-	return `${trimmed.slice(0, maxChars)}\n\n[content preview truncated at ${maxChars} of ${trimmed.length} characters; the stored result id is in the "Stored as" line; read it with get_search_content responseId, offset and maxChars]`;
+	return `${trimmed.slice(0, maxChars)}\n\n[${label} preview truncated at ${maxChars} of ${trimmed.length} characters; the stored result id is in the "Stored as" line; read it with get_search_content responseId, offset and maxChars]`;
 }
 
 function searchResultBody(r: KetchSearchResult): string {
 	return String(r.content || r.markdown || r.text || "");
+}
+
+// Ketch's search tool puts a provider excerpt in `content`; the page text Pi fetches later also lands in
+// `content`, so the excerpt is renamed up front to keep the two apart.
+function normalizeSearchResults(raw: Array<Record<string, unknown>>): KetchSearchResult[] {
+	return raw.map(({ content, ...rest }) => ({ ...rest, ...(typeof content === "string" && content ? { highlights: content } : {}) }));
 }
 
 function withKetchWarnings(text: string, warnings: string[]): string {
@@ -239,9 +198,13 @@ function scrapeResultBody(item: KetchScrapeResult): string {
 	return String(item.markdown || item.content || item.text || item.error || "");
 }
 
-function formatSearch(query: string, data: unknown): string {
+type SearchProvider = { backend: string; errors: Record<string, string> };
+
+function formatSearch(query: string, data: unknown, provider: SearchProvider): string {
 	const results = asArray<KetchSearchResult>(data);
-	let out = `## Query: ${JSON.stringify(query)} (ketch)\n`;
+	let out = `## Query: ${JSON.stringify(query)} (ketch via ${provider.backend})\n`;
+	const failures = Object.entries(provider.errors);
+	if (failures.length) out += `\nPrior provider failures:\n${failures.map(([name, message]) => `- ${name}: ${message}`).join("\n")}\n`;
 	if (!results.length) return `${out}\nNo results.`;
 	out += results.map((r, i) => {
 		const title = r.title || r.url || `Result ${i + 1}`;
@@ -250,6 +213,7 @@ function formatSearch(query: string, data: unknown): string {
 		const body = searchResultBody(r);
 		let text = `${i + 1}. ${title}\n   ${url}`;
 		if (snippet) text += `\n   ${snippet}`;
+		if (r.highlights) text += `\n   highlights:\n${previewText(r.highlights, SEARCH_HIGHLIGHTS_PREVIEW_CHARS, "highlights")}`;
 		if (r.fetchError) text += `\n   fetch warning: ${r.fetchError}`;
 		if (body) text += `\n   content:\n${previewText(body)}`;
 		return text.trimEnd();
@@ -276,19 +240,34 @@ function formatCode(query: string, data: unknown): string {
 	return out;
 }
 
-async function attachFirstSearchResultContent(data: unknown, params: ScrapeParams, signal?: AbortSignal): Promise<string[]> {
-	const first = asArray<KetchSearchResult>(data)[0];
-	if (!first?.url || searchResultBody(first)) return [];
+function sameUrl(a: unknown, b: unknown): boolean {
 	try {
-		const result = await runKetch(buildScrapeArgs([first.url], params), signal);
-		const item = asArray<KetchScrapeResult>(result.data)[0];
-		const body = item ? scrapeResultBody(item) : "";
-		if (body) first.content = body;
-		return result.warnings;
+		return new URL(String(a)).href === new URL(String(b)).href;
+	} catch {
+		return a === b;
+	}
+}
+
+// Fetches the pages with Ketch's scraper, whatever the search provider already returned as highlights.
+// Ketch omits a page it could not fetch and names it on stderr, so a missing page becomes `fetchError`.
+async function attachFetchedContent(results: KetchSearchResult[], scope: "first" | "all", params: ScrapeParams, signal?: AbortSignal): Promise<string[]> {
+	const targets = (scope === "first" ? results.slice(0, 1) : results).filter(result => result.url);
+	if (!targets.length) return [];
+	try {
+		const fetched = await runKetch(buildScrapeArgs(targets.map(result => String(result.url)), params), signal, scope === "all" ? 120_000 : 45_000);
+		const items = asArray<KetchScrapeResult>(fetched.data);
+		for (const target of targets) {
+			const item = items.find(candidate => sameUrl(candidate.url, target.url));
+			const body = item ? String(item.markdown || item.content || item.text || "") : "";
+			if (body) target.content = body;
+			else target.fetchError = item?.error || "Ketch returned no page for this URL";
+		}
+		return fetched.warnings;
 	} catch (err) {
 		if (isCancellation(err)) throw err;
-		first.fetchError = normalizeError(err);
-		return [`Failed to fetch ${first.url}: ${first.fetchError}`];
+		const message = normalizeError(err);
+		for (const target of targets) target.fetchError = message;
+		return [`Failed to fetch ${targets.length} result page(s): ${message}`];
 	}
 }
 
@@ -305,16 +284,15 @@ function ketchCancellationResult(toolName: string, err: unknown): { content: Too
 	};
 }
 
-function ketchFailureResult(toolName: string, err: unknown, credentials: KetchCredential[] = []): never {
+function ketchFailureResult(toolName: string, err: unknown): never {
 	const error = normalizeError(err);
-	const diagnostic = credentials.length ? `${credentialDiagnostic(credentials)}\n\n` : "";
 	const category = classifyKetchError(error);
-	throw new Error(`${diagnostic}${toolName} failed.\n${category}\n\nError: ${error}`);
+	throw new Error(`${toolName} failed.\n${category}\n\nError: ${error}`);
 }
 
-function ketchErrorResult(toolName: string, err: unknown, credentials: KetchCredential[] = []): { content: ToolContent[]; details: Record<string, unknown>; cancelled: true } {
+function ketchErrorResult(toolName: string, err: unknown): { content: ToolContent[]; details: Record<string, unknown>; cancelled: true } {
 	if (isCancellation(err)) return ketchCancellationResult(toolName, err);
-	return ketchFailureResult(toolName, err, credentials);
+	return ketchFailureResult(toolName, err);
 }
 
 export default function piWebTools(pi: ExtensionAPI) {
@@ -322,8 +300,8 @@ export default function piWebTools(pi: ExtensionAPI) {
 		name: "web_search",
 		exposure: "codemode",
 		label: "Web Search",
-		description: "Search the web through local ketch using Brave. Default: one query and 5 results. Returns source citations.",
-		promptSnippet: "Use web_search for current web research or source discovery. Start with one query and the default 5 results. Do not set includeContent for a lookup: it scrapes every result page and can be slow and large. Use fetchResult for one page, or fetch_content for a known URL. Use queries:[...] only for genuinely independent searches. For extensive multi-angle research, use one background Pi research Subagent; keep one-shot searches direct.",
+		description: "Search the web through local ketch, which tries its operator-configured search providers in order. Each query reports the provider that answered and any earlier provider failures. Default: one query and 5 results. Returns source citations.",
+		promptSnippet: "Use web_search for current web research or source discovery. Start with one query and the default 5 results. Do not set includeContent for a lookup: it scrapes every result page and can be slow and large. Use fetchResult for one page, or fetch_content for a known URL. A result's highlights are the provider's excerpt, not the fetched page. Use queries:[...] only for genuinely independent searches. For extensive multi-angle research, use one background Pi research Subagent; keep one-shot searches direct.",
 
 		parameters: Type.Object({
 			query: Type.Optional(Type.String()),
@@ -341,24 +319,19 @@ export default function piWebTools(pi: ExtensionAPI) {
 			try {
 				const limit = Math.max(1, Math.min(20, Number(params.numResults || 5)));
 				const outputs: string[] = [];
-				const details: Array<{ query: string; data: unknown; warnings: string[] }> = [];
+				const details: Array<{ query: string; data: KetchSearchResult[]; warnings: string[]; backend: string; errors: Record<string, string> }> = [];
 				for (let i = 0; i < queryList.length; i++) {
 					onUpdate?.({ content: [{ type: "text", text: `ketch search ${i + 1}/${queryList.length}: ${queryList[i]}` }], details: { progress: i / queryList.length } });
-					const args = ["search", queryList[i], "--backend", "brave", "--limit", String(limit), "--max-chars", String(DEFAULT_KETCH_MAX_CHARS)];
-					if (params.includeContent) args.push("--scrape");
-					if (params.trim) args.push("--trim");
-					const result = await runKetch(args, signal);
-					const data = result.data;
-					const warnings = [...result.warnings];
-					if (params.fetchResult && !params.includeContent) {
-						onUpdate?.({ content: [{ type: "text", text: `ketch scrape first result for: ${queryList[i]}` }], details: { progress: (i + 0.5) / queryList.length } });
-						warnings.push(...await attachFirstSearchResultContent(data, {
-							maxChars: DEFAULT_KETCH_MAX_CHARS,
-							trim: params.trim,
-						}, signal));
+					const search: KetchSearchOutput = await ketchMcpSearch(queryList[i], limit, signal);
+					const data = normalizeSearchResults(search.results);
+					const warnings = [...search.warnings];
+					const scope = params.includeContent ? "all" : params.fetchResult ? "first" : undefined;
+					if (scope) {
+						onUpdate?.({ content: [{ type: "text", text: `ketch scrape ${scope === "all" ? "results" : "first result"} for: ${queryList[i]}` }], details: { progress: (i + 0.5) / queryList.length } });
+						warnings.push(...await attachFetchedContent(data, scope, { maxChars: DEFAULT_KETCH_MAX_CHARS, trim: params.trim }, signal));
 					}
-					details.push({ query: queryList[i], data, warnings });
-					outputs.push(withKetchWarnings(formatSearch(queryList[i], data), warnings));
+					details.push({ query: queryList[i], data, warnings, backend: search.backend, errors: search.errors });
+					outputs.push(withKetchWarnings(formatSearch(queryList[i], data, search), warnings));
 				}
 				const searchId = id();
 				const warnings = details.flatMap(item => item.warnings);
@@ -366,7 +339,7 @@ export default function piWebTools(pi: ExtensionAPI) {
 				const text = `${outputs.join("\n\n---\n\n")}\n\n---\nStored as [${searchId}].`;
 				return { content: [{ type: "text", text: resultText(text, 80_000, { id: searchId, data: details }) }], details: { searchId, queries: queryList, results: details, warnings } };
 			} catch (err) {
-				return ketchErrorResult("web_search", err, ["brave"]);
+				return ketchErrorResult("web_search", err);
 			}
 		},
 	});
@@ -375,7 +348,7 @@ export default function piWebTools(pi: ExtensionAPI) {
 		name: "fetch_content",
 		exposure: "codemode",
 		label: "Fetch Content",
-		description: "Fetch URL(s) and extract clean markdown using the local ketch scrape command. Ketch manages direct HTTP and its configured Obscura renderer.",
+		description: "Fetch URL(s) and extract clean markdown using the local ketch scrape command. Ketch manages direct HTTP and its configured Chromium browser for JavaScript pages.",
 		promptSnippet: "Use fetch_content to retrieve readable markdown/text from URL(s) via ketch scrape.",
 		promptGuidelines: [
 			"Prefer fetch_content over bash/curl for web pages; it returns cleaned markdown for agent context.",

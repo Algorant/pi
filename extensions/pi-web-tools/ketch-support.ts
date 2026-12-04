@@ -11,6 +11,13 @@ export type ScrapeParams = {
 
 export const DEFAULT_KETCH_MAX_CHARS = 30_000;
 
+export class KetchCancelledError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "AbortError";
+	}
+}
+
 function clampNumber(value: unknown, defaultValue: number, min: number, max: number): number {
 	const n = Number(value ?? defaultValue);
 	if (!Number.isFinite(n)) return defaultValue;
@@ -33,15 +40,17 @@ export function isTransientCodeSearchError(error: unknown): boolean {
 
 export function classifyKetchError(error: string): string {
 	if (/^pi-web-tools requires (?:a recognized )?ketch/i.test(error)) return error;
+	if (/ENOENT|executable not found|spawn ketch/i.test(error)) return "The ketch command is not installed or not on PATH.";
+	if (/returned no `backend`/.test(error)) return "Ketch did not report which search provider answered; the operator must set backend=auto in the Ketch config.";
 	if (/api key not set|token not found|no token found/i.test(error)) return "A selected ketch backend is missing credentials on this machine.";
 	if (/--force-browser requires a configured browser/i.test(error)) return "The Chromium retry requires a browser configured in Ketch. Run: ketch config set browser /path/to/chromium";
-	if (/rate limited|\b429\b|connection reset/i.test(error)) return "The selected ketch backend was rate-limited or reset the connection; retry later or use the approved default backend.";
+	if (/rate limited|\b429\b|connection reset/i.test(error)) return "The selected ketch backend was rate-limited or reset the connection; retry later.";
 	if (/no elements matched selector/i.test(error)) return "The requested CSS selector matched no elements; retry without select or with a selector that exists on the page.";
 	if (/HTTP\s*403|403 Forbidden/i.test(error)) {
-		return "The site rejected Ketch's configured renderer path with HTTP 403. No further automatic retry is available.";
+		return "The site rejected Ketch's direct HTTP and Chromium fetch path with HTTP 403. No further automatic retry is available.";
 	}
 	if (/aborted/i.test(error)) return "The ketch command was aborted before it completed.";
-	return "ketch returned a non-zero exit for this request.";
+	return "ketch reported a failure for this request.";
 }
 
 export function buildScrapeArgs(urls: string[], params: ScrapeParams): string[] {
