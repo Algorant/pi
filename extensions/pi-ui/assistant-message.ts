@@ -19,7 +19,7 @@ import { decorateDecisionBoxes } from "./decision-box";
  *   the closing TLDR paragraph of a settled reply sits under one faint rule.
  * - The task-state words in `MARKS` (task-889) are drawn instead as a tinted
  *   mark and bold label, with no dot; see `MARKS`.
- * - Ordinary `**bold**` keeps its asterisks and is drawn in the theme text
+ * - Ordinary `**bold**` keeps its asterisks and is drawn in the theme `mdLink`
  *   color; on a line that leads with `[[Decision]]` it is ochre at normal weight.
  *   Approved-word lead-ins (`**Git state:**`) are muted and not bold.
  * - A line that is exactly `## Word` (approved word) is drawn as the bold tinted
@@ -215,7 +215,7 @@ function decorateText(theme: Theme, text: string, decisionLine: boolean): string
   const out = text.replace(BOLD_RE, (_match, inner: string) => {
     if (isAssistantWord(inner.replace(/:$/, "").trim())) return theme.fg("muted", inner);
     if (decisionLine) return theme.fg("warning", inner);
-    return `**${theme.fg("text", inner)}**`;
+    return `**${theme.fg("mdLink", inner)}**`;
   });
   return replaceAssistantPills(theme, out.replace(/✓|✗/g, (mark) => theme.fg(mark === "✓" ? "accent" : "error", mark)));
 }
