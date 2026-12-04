@@ -1,0 +1,9 @@
+{
+  "name": "omarchy",
+  "private": true,
+  "type": "module",
+  "description": "Omarchy Pi extensions blocked until explicitly approved",
+  "pi": {
+    "extensions": []
+  }
+}

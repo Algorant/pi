@@ -1,0 +1,13 @@
+{
+  "package": "omarchy-settings-dev 4.6.0.r8843.gcb2febc-1",
+  "files": {
+    "extensions/backdrop.ts": "b47f20cedd17e4922aac0580d5fbe2ec32ef0c951ce36a8495aca1c5b9ff0e98",
+    "extensions/footer.ts": "c223f37175563e3d848b202331edad3991044fc0441e1ceefb2ff949b803dfb0",
+    "extensions/web-fetch.ts": "3fef132d6391674abcea4418bad2f35eee56e3910d1e3a9050fcb2901d9f67d4",
+    "extensions/web-search.ts": "cf17954ab7a3788caa9310bde51fdbbb601ff20c4ecb4ce737233b7b9cd8d903",
+    "lib/html-to-markdown.ts": "6f56786cd8066b512ad20d05b3f976ddf0438e8ec4ca90fb160076cfe684de00",
+    "lib/web-search.ts": "8d79fa0c9bc3cc4adb22c05a3457ef82a63fff43020ffb5b2383fb881f70f47c",
+    "package.json": "16676c8fc43cc13be6d87a38ac40ec9567a1bf49ca6851d6e58586969698c569"
+  },
+  "approved": []
+}

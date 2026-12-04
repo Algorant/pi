@@ -42,6 +42,7 @@ It's a showroom, not an installer.
 - **[pi-ask-me](extensions/pi-ask-me/README.md)** — my custom 'decisions' style dialog pop-up for pi
 - **[pi-ui](extensions/pi-ui/README.md)** — my various custom ui tweaks. custom header, footer, toolcall renders, etc
 - **[pi-web-tools](extensions/pi-web-tools/README.md)** — web search, browser use, and other web based tools extension. powered by things like [ketch](https://github.com/Algorant/ketch), [obscura](https://github.com/h4ckf0r0day/obscura), and [xurl](https://github.com/xdevplatform/xurl)
+- **[omarchy](extensions/omarchy/README.md)** — blocks Omarchy's Pi extensions until each is approved
 
 ## Skills
 

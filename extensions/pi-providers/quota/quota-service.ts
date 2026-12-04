@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MissingCodexLoginError, isCodexLoginNeeded, resolveCodexUsageToken } from "./codex-auth.ts";
 
 export type RateWindow = {
@@ -42,30 +42,36 @@ export function parseOpenAIPlanType(value: unknown): OpenAIPlanType | undefined 
 /** Everything `/limits` renders for one provider. */
 export type ProviderLimits = { windows: RateWindow[]; money?: MoneyLine[]; balance?: BalanceInfo; planType?: OpenAIPlanType };
 
-export type UsageProvider = "openai" | "anthropic" | "xai";
+export type UsageProvider = "openai" | "anthropic" | "xai" | "google-antigravity";
 
 const CACHE_PATHS: Record<string, string> = {
 	openai: join(homedir(), ".pi", "cache", "powerbar-openai-usage.json"),
 	anthropic: join(homedir(), ".pi", "cache", "powerbar-anthropic-usage.json"),
 	xai: join(homedir(), ".pi", "cache", "powerbar-xai-usage.json"),
+	"google-antigravity": join(homedir(), ".pi", "cache", "powerbar-google-antigravity-usage.json"),
 	"opencode-go": join(homedir(), ".pi", "cache", "limits-opencode-go-usage.json"),
 	openrouter: join(homedir(), ".pi", "cache", "limits-openrouter-usage.json"),
 	baseten: join(homedir(), ".pi", "cache", "limits-baseten-usage.json"),
 };
 export const CACHE_TTL_MS = 60_000;
-const PUBLISHED_NAMESPACE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const PUBLISHED_RESERVED = new Set(Object.keys(CACHE_PATHS));
 
-export const PUBLISHED_LIMITS_EVENT = "pi-providers:published-limits";
+function migrateAntigravityCache(): void {
+	const oldPath = join(homedir(), ".pi", "cache", "limits-published-google-antigravity.json");
+	const newPath = CACHE_PATHS["google-antigravity"]!;
+	if (existsSync(oldPath) && !existsSync(newPath)) {
+		try {
+			const old = JSON.parse(readFileSync(oldPath, "utf8"));
+			if (Array.isArray(old.windows) && typeof old.fetchedAt === "number") {
+				writeCachePath(newPath, { windows: old.windows, fetchedAt: old.fetchedAt });
+			}
+		} finally {
+			rmSync(oldPath, { force: true });
+		}
+	} else if (existsSync(oldPath)) {
+		rmSync(oldPath, { force: true });
+	}
+}
 
-export type PublishedLimits = {
-	namespace: string;
-	label: string;
-	data: ProviderLimits;
-	fetchedAt: number;
-	/** Optional footer scope: exact provider namespace plus this model ID prefix. */
-	modelIdPrefix?: string;
-};
 const FAILURE_BACKOFF_MS = 5 * 60_000;
 const RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
 const API_TIMEOUT_MS = 10_000;
@@ -74,6 +80,7 @@ export const POWERBAR_METER_WIDTH = 12;
 
 /** The plan meter for the active model's provider, or undefined when it has none. */
 export function getUsageProvider(ctx: Pick<ExtensionContext, "model">): UsageProvider | undefined {
+	if (ctx.model?.provider === "google-antigravity") return "google-antigravity";
 	// The active OpenAI route (`openai/*`) draws on the ChatGPT plan and shows the
 	// limits-owned Codex-plan meter. The dormant `openai-codex` built-in is no
 	// longer an inference route; saved legacy sessions simply show no meter.
@@ -236,10 +243,21 @@ function loadXaiCredentials(): { accessToken?: string } {
  * false for `openai`.
  */
 export function hasUsageCredentials(provider: UsageProvider): boolean {
+	if (provider === "google-antigravity") return hasAgyBinary();
 	if (provider === "anthropic") return !!loadAnthropicCredentials().accessToken;
 	if (provider === "xai") return !!loadXaiCredentials().accessToken;
 	return false;
 }
+
+function hasAgyBinary(): boolean {
+	for (const directory of (process.env.PATH ?? "").split(":")) {
+		if (!directory) continue;
+		try { accessSync(join(directory, "agy"), fsConstants.X_OK); return true; } catch {}
+	}
+	return false;
+}
+
+migrateAntigravityCache();
 
 /**
  * One window by exact label ("Week": Anthropic seven_day, Codex secondary
@@ -289,122 +307,6 @@ function writeCacheFile(provider: string, content: object): void {
 	const path = CACHE_PATHS[provider];
 	if (!path) throw new Error(`unknown limits cache provider: ${provider}`);
 	writeCachePath(path, content);
-}
-
-function publishedCachePath(namespace: string): string {
-	if (!PUBLISHED_NAMESPACE.test(namespace) || PUBLISHED_RESERVED.has(namespace)) {
-		throw new Error("invalid published limits namespace");
-	}
-	return join(homedir(), ".pi", "cache", `limits-published-${namespace}.json`);
-}
-
-type PublishedRefresher = (observation: PublishedLimits, signal: AbortSignal) => Promise<void>;
-const COLLECT_REFRESHERS = "pi-providers:collect-limits-refreshers";
-const pendingRefreshes = new Map<string, Promise<void>>();
-
-/** Install a source's on-demand reader for the lifetime of this Pi session. */
-export function registerPublishedLimitsRefresher(events: ExtensionAPI["events"], namespace: string, refresh: PublishedRefresher): void {
-	publishedCachePath(namespace); // same namespace contract as publication
-	// Separately loaded Pi extensions do not share module instances. The event bus
-	// collects this runtime's registered sources, and Pi owns listener disposal.
-	events.on(COLLECT_REFRESHERS, registry => {
-		if (registry instanceof Map) registry.set(namespace, refresh);
-	});
-}
-
-/** Missing (not opted in) and fresh observations do no work. Concurrent opens share one attempt. */
-export async function refreshStalePublishedLimits(events: ExtensionAPI["events"]): Promise<void> {
-	const publishedRefreshers = new Map<string, PublishedRefresher>();
-	try { events.emit(COLLECT_REFRESHERS, publishedRefreshers); }
-	catch { return; } // A disposed runtime must not break the cached view.
-	await Promise.allSettled(readPublishedLimits().filter(entry => entry.stale).map(observation => {
-		const { namespace } = observation;
-		const refresh = publishedRefreshers.get(namespace);
-		if (!refresh) return;
-		const pending = pendingRefreshes.get(namespace);
-		if (pending) return pending;
-		const controller = new AbortController();
-		let timer: NodeJS.Timeout;
-		const deadline = new Promise<void>(resolve => {
-			timer = setTimeout(() => { controller.abort(); resolve(); }, 5_000);
-		});
-		const attempt = Promise.resolve().then(() => refresh(observation, controller.signal))
-			.finally(() => { clearTimeout(timer); pendingRefreshes.delete(namespace); });
-		const bounded = Promise.race([attempt, deadline]);
-		pendingRefreshes.set(namespace, bounded);
-		return bounded;
-	}));
-}
-
-function validTerminalText(value: unknown): value is string {
-	return typeof value === "string" && value.length > 0 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value);
-}
-
-function validatePublished(data: ProviderLimits, label: string, fetchedAt: number, now = Date.now()): void {
-	if (!validTerminalText(label) || label.length > 120 || !Number.isFinite(fetchedAt) || fetchedAt <= 0
-		|| !Number.isFinite(new Date(fetchedAt).getTime()) || fetchedAt > now || !Array.isArray(data?.windows)) {
-		throw new Error("invalid published limits observation");
-	}
-	if ((data.money !== undefined && (!Array.isArray(data.money) || data.money.some((line) => !validTerminalText(line.label) || line.label.length > 120 || !validTerminalText(line.text) || line.text.length > 120)))
-		|| (data.balance !== undefined && (!Number.isFinite(data.balance.usedPercent) || data.balance.usedPercent < 0 || data.balance.usedPercent > 100 || !validTerminalText(data.balance.detail) || data.balance.detail.length > 120))) {
-		throw new Error("invalid published limits detail");
-	}
-	for (const window of data.windows) {
-		if (!window || typeof window !== "object" || !validTerminalText(window.label) || window.label.length > 120 || !Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100
-			|| (window.resetDescription !== undefined && (!validTerminalText(window.resetDescription) || window.resetDescription.length > 120))
-			|| (window.resetAt !== undefined && (!validTerminalText(window.resetAt) || !Number.isFinite(Date.parse(window.resetAt))))) {
-			throw new Error("invalid published limits window");
-		}
-	}
-}
-
-/** Publish an outside observation to the shared limits cache without refreshing its as-of time. */
-export function publishLimits(namespace: string, label: string, data: ProviderLimits, fetchedAt: number, modelIdPrefix?: string): void {
-	const path = publishedCachePath(namespace);
-	validatePublished(data, label, fetchedAt);
-	if (modelIdPrefix !== undefined && !validModelIdPrefix(modelIdPrefix)) throw new Error("invalid published meter model prefix");
-	writeCachePath(path, { namespace, label, windows: data.windows, money: data.money, balance: data.balance, fetchedAt, modelIdPrefix });
-}
-
-function validModelIdPrefix(value: unknown): value is string {
-	return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(value);
-}
-
-/** Remove one publisher's shared observation. */
-export function clearPublishedLimits(namespace: string): void {
-	rmSync(publishedCachePath(namespace), { force: true });
-}
-
-/** Read validated outside observations, preserving each publisher's original as-of time. */
-export function readPublishedLimits(now = Date.now()): Array<PublishedLimits & { stale: boolean }> {
-	const cacheDir = join(homedir(), ".pi", "cache");
-	if (!existsSync(cacheDir)) return [];
-	const observations: Array<PublishedLimits & { stale: boolean }> = [];
-	let names: string[];
-	try {
-		names = readdirSync(cacheDir);
-	} catch {
-		return [];
-	}
-	for (const name of names) {
-		const match = /^limits-published-([a-z0-9][a-z0-9_-]{0,63})\.json$/.exec(name);
-		if (!match) continue;
-		try {
-			const path = join(cacheDir, name);
-			if (!lstatSync(path).isFile()) continue;
-			const parsed = JSON.parse(readFileSync(path, "utf8"));
-			const namespace = match[1]!;
-			if (parsed.namespace !== namespace || PUBLISHED_RESERVED.has(namespace) || !validTerminalText(parsed.label)
-				|| !Number.isFinite(parsed.fetchedAt) || parsed.fetchedAt <= 0 || parsed.fetchedAt > now || !Array.isArray(parsed.windows)) continue;
-			const data: ProviderLimits = { windows: parsed.windows, money: Array.isArray(parsed.money) ? parsed.money : undefined, balance: parsed.balance };
-			validatePublished(data, parsed.label, parsed.fetchedAt, now);
-			observations.push({ namespace, label: parsed.label, data, fetchedAt: parsed.fetchedAt, stale: now - parsed.fetchedAt > CACHE_TTL_MS,
-				...(validModelIdPrefix(parsed.modelIdPrefix) ? { modelIdPrefix: parsed.modelIdPrefix } : {}) });
-		} catch {
-			// Invalid or partially written observations are unavailable, never meters.
-		}
-	}
-	return observations.sort((a, b) => a.namespace.localeCompare(b.namespace));
 }
 
 export function writeCachedLimits(provider: string, data: ProviderLimits): void {

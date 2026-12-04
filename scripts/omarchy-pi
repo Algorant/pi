@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const dest = join(root, "agent/extensions/omarchy");
+const source = "/usr/share/omarchy/default/agents/pi";
+const reviewedPath = join(dest, "reviewed.json");
+const packagePath = join(dest, "package.json");
+const reviewed = JSON.parse(readFileSync(reviewedPath, "utf8"));
+const version = execFileSync("pacman", ["-Q", "omarchy-settings-dev"], { encoding: "utf8" }).trim();
+
+function files(dir, prefix = "") {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name), name = prefix ? `${prefix}/${entry.name}` : entry.name;
+    return entry.isDirectory() ? files(path, name) : [name];
+  });
+}
+function hash(path) { return createHash("sha256").update(readFileSync(path)).digest("hex"); }
+function current() { return Object.fromEntries(files(source).map((name) => [name, hash(join(source, name))])); }
+function changes(now) {
+  const out = [];
+  for (const name of [...new Set([...Object.keys(reviewed.files), ...Object.keys(now)])].sort()) {
+    if (!(name in now)) out.push(`removed ${name}`);
+    else if (!(name in reviewed.files)) out.push(`new ${name}`);
+    else if (reviewed.files[name] !== now[name]) out.push(`changed ${name}`);
+  }
+  return out;
+}
+function commit(message, paths) {
+  execFileSync("git", ["add", ...paths], { cwd: root, stdio: "inherit" });
+  execFileSync("git", ["commit", "-m", message], { cwd: root, stdio: "inherit" });
+}
+const [action, arg] = process.argv.slice(2);
+if (action === "diff") {
+  const delta = changes(current());
+  console.log(`${version}: ${delta.length ? delta.join("\n") : "no changes"}`);
+} else if (action === "review") {
+  reviewed.package = version;
+  reviewed.files = current();
+  writeFileSync(reviewedPath, `${JSON.stringify(reviewed, null, 2)}\n`);
+  commit(`Review Omarchy Pi extensions ${version}`, [relative(root, reviewedPath)]);
+} else if (action === "approve") {
+  if (!arg || !/^extensions\/[\w.-]+\.ts$/.test(arg)) throw new Error("Usage: omarchy-pi approve extensions/<name>.ts");
+  const target = resolve(source, arg);
+  if (!target.startsWith(`${resolve(source)}${sep}`) || !existsSync(target)) throw new Error(`No upstream extension: ${arg}`);
+  const copied = new Set();
+  function copy(name) {
+    if (copied.has(name)) return;
+    copied.add(name);
+    const from = resolve(source, name);
+    if (!from.startsWith(`${resolve(source)}${sep}`) || !existsSync(from)) throw new Error(`Missing imported Omarchy file: ${name}`);
+    const to = join(dest, name);
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(from, to);
+    const text = readFileSync(from, "utf8");
+    for (const match of text.matchAll(/(?:from\s*|import\s*)["'](\.\/[^"']+|\.\.\/[^"']+)["']/g)) {
+      let dep = resolve(dirname(from), match[1]);
+      if (!/\.tsx?$/.test(dep)) dep += ".ts";
+      copy(relative(source, dep).split(sep).join("/"));
+    }
+  }
+  copy(arg);
+  const pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+  const entry = `./${arg}`;
+  if (!pkg.pi.extensions.includes(entry)) pkg.pi.extensions.push(entry);
+  writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
+  reviewed.package = version;
+  reviewed.files = current();
+  reviewed.approved = [...new Set([...reviewed.approved, arg])].sort();
+  writeFileSync(reviewedPath, `${JSON.stringify(reviewed, null, 2)}\n`);
+  commit(`Approve Omarchy Pi extension ${arg.split("/").at(-1)}`, [relative(root, dest)]);
+} else {
+  console.error("Usage: omarchy-pi diff | review | approve extensions/<name>.ts");
+  process.exitCode = 2;
+}

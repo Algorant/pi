@@ -14,7 +14,6 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { discoverModels } from "./models.ts";
-import { registerQuota } from "./quota.ts";
 
 type Rpc = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve(value: any): void; reject(error: Error): void };
@@ -500,7 +499,6 @@ export default async function registerAntigravity(pi: ExtensionAPI): Promise<voi
     return models;
   };
   pi.registerProvider(PROVIDER, { name: "Google Antigravity (Neon)", baseUrl: "agy-acp://local", apiKey: "agy-acp", api: API, models, refreshModels, streamSimple });
-  registerQuota(pi);
   getPiThinkingLevel = () => pi.getThinkingLevel();
   pi.on("session_start", (_event, ctx) => {
     activePiSession = ctx.sessionManager.getSessionId();

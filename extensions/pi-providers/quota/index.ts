@@ -1,13 +1,15 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { BalanceInfo, MoneyLine, ProviderLimits, RateWindow, UsageProvider } from "./quota-service.ts";
-import { CACHE_TTL_MS, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, readCachedLimits, readPublishedLimits, writeCachedLimits } from "./quota-service.ts";
+import { CACHE_TTL_MS, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, readCachedLimits, writeCachedLimits } from "./quota-service.ts";
 import { isCodexLoginNeeded } from "./codex-auth.ts";
+import { fetchAntigravityLimits } from "../antigravity/quota.ts";
+export { fetchAntigravityLimits };
 
 export { CACHE_TTL_MS };
 export * from "./quota-service.ts";
 export { CodexLoginCancelledError, LIMITS_AUTH_PATH, LIMITS_LOGIN_HINT, LIMITS_LOGIN_PROVIDER, MissingCodexLoginError, hasCodexLimitsLogin, isCodexLoginCancelled, isCodexLoginNeeded, loginCodexLimits } from "./codex-auth.ts";
 
-export const PLAN_PROVIDERS = ["openai", "xai", "anthropic"] as const;
+export const PLAN_PROVIDERS = ["openai", "xai", "anthropic", "google-antigravity"] as const;
 export const API_PROVIDERS = ["opencode-go", "openrouter", "baseten"] as const;
 export type LimitsProvider = (typeof PLAN_PROVIDERS)[number] | (typeof API_PROVIDERS)[number];
 export const LIMITS_PROVIDERS: readonly LimitsProvider[] = [...PLAN_PROVIDERS, ...API_PROVIDERS];
@@ -16,6 +18,7 @@ const planSet = new Set<string>(PLAN_PROVIDERS);
 
 export const LABELS: Record<LimitsProvider, string> = {
   anthropic: "Anthropic Claude",
+  "google-antigravity": "Google Antigravity",
   openai: "OpenAI Codex plan",
   xai: "xAI Grok",
   "opencode-go": "OpenCode Go",
@@ -35,6 +38,7 @@ export type ProviderView = {
   fetchedAt?: number;
   /** The fetch failed because the limits-owned OpenAI sign-in is missing. */
   loginNeeded?: boolean;
+  error?: string;
 };
 
 /** The credential source differs by provider kind: plan tokens vs registry API keys. */
@@ -52,6 +56,7 @@ export function buildFetchers(ctx: ExtensionCommandContext): Partial<Record<Limi
     anthropic: fetchAnthropicLimits,
     openai: (signal) => fetchCodexPlanLimits(signal),
     xai: fetchXaiLimits,
+    "google-antigravity": fetchAntigravityLimits,
     "opencode-go": (signal) => fetchOpenCodeGoLimits(ctx, signal),
     openrouter: (signal) => fetchOpenRouterLimits(ctx, signal),
     baseten: (signal) => fetchBasetenLimits(ctx, signal),
@@ -66,7 +71,6 @@ export class LimitsController {
   private readonly views = new Map<LimitsProvider, ProviderView>();
   private readonly controllers = new Map<LimitsProvider, AbortController>();
   readonly configured: LimitsProvider[];
-  private published = readPublishedLimits();
 
   constructor(
     private readonly onChange: () => void,
@@ -97,21 +101,7 @@ export class LimitsController {
 
   snapshot(): ProviderView[] {
     const configured = this.configured.map((provider) => this.views.get(provider)!);
-    const published = this.published.map(({ namespace, label, data, fetchedAt }) => ({
-      provider: namespace,
-      label,
-      status: "cached" as const,
-      windows: data.windows,
-      money: data.money ?? [],
-      balance: data.balance,
-      fetchedAt,
-    }));
-    return [...configured, ...published];
-  }
-
-  rereadPublished(): void {
-    this.published = readPublishedLimits();
-    this.onChange();
+    return configured;
   }
 
   abort(): void {
@@ -122,7 +112,6 @@ export class LimitsController {
   /** Every provider is independent: one failure or hang never blocks another. */
   async refresh(): Promise<void> {
     this.abort();
-    this.rereadPublished();
     const writeCache = this.deps.writeCache ?? writeCachedLimits;
     const now = this.deps.now ?? Date.now;
     await Promise.all(this.configured.map(async (provider) => {
@@ -149,7 +138,7 @@ export class LimitsController {
           const base = loginNeeded
             ? { provider, windows: [], money: [], fetchedAt: undefined, balance: undefined }
             : previous;
-          this.views.set(provider, { ...base, provider, status: "error", loginNeeded });
+          this.views.set(provider, { ...base, provider, status: "error", loginNeeded, error: error instanceof Error ? error.message : "usage unavailable" });
         }
       } finally {
         this.controllers.delete(provider);

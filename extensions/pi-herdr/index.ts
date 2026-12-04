@@ -11,6 +11,7 @@ import { registerDispatch } from "./dispatch.ts";
 import { registerPiReload } from "./reload.ts";
 import { registerHcTurnLabels } from "./turn-label.ts";
 import { registerManusHanded } from "./handed.ts";
+import { registerOmarchyPiNotice } from "./omarchy-pi.ts";
 
 /** HC owns terminal identity/lifetime/status; Pi already emits OSC 7501. */
 export default function piHc(pi: ExtensionAPI): void {
@@ -21,6 +22,7 @@ export default function piHc(pi: ExtensionAPI): void {
   const inherited = process.env.PI_HC_INBOX_OWNER;
   if (inherited?.startsWith(prefix) && inherited !== owner) return;
   process.env.PI_HC_INBOX_OWNER = owner;
+  registerOmarchyPiNotice(pi);
   registerAgencyProfileRecovery(pi);
   const child = registerHcReport(pi);
   registerAgencyProfile(pi, child.startupFailed);

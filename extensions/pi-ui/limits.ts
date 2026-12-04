@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
-import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, PUBLISHED_LIMITS_EVENT, LimitsController, buildFetchers, providerConfigured, refreshStalePublishedLimits, windowResetText, type LimitsProvider, type ProviderView } from "../pi-providers/quota/index.ts";
+import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetchers, providerConfigured, windowResetText, type LimitsProvider, type ProviderView } from "../pi-providers/quota/index.ts";
 
 export { LimitsController } from "../pi-providers/quota/index.ts";
 
@@ -127,7 +127,7 @@ export function renderLimitsView(views: ProviderView[], width: number, theme: Th
 class LimitsOverlay implements Component {
   private readonly controller: LimitsController;
 
-  constructor(private readonly tui: TUI, private readonly theme: Theme, private readonly done: () => void, ctx: ExtensionCommandContext, private readonly events: ExtensionAPI["events"]) {
+  constructor(private readonly tui: TUI, private readonly theme: Theme, private readonly done: () => void, ctx: ExtensionCommandContext) {
     this.controller = new LimitsController(() => this.tui.requestRender(), {
       hasCredentials: (provider) => providerConfigured(provider, ctx),
       fetchers: buildFetchers(ctx),
@@ -137,10 +137,6 @@ class LimitsOverlay implements Component {
 
   private refresh(): void {
     void this.controller.refresh();
-    void refreshStalePublishedLimits(this.events).then(() => {
-      this.controller.rereadPublished();
-      this.events.emit(PUBLISHED_LIMITS_EVENT, undefined); // The publishing subprocess cannot notify the footer itself.
-    });
   }
 
   handleInput(data: string): void {
@@ -168,7 +164,7 @@ export function registerLimits(pi: ExtensionAPI): void {
         return;
       }
       await ctx.ui.custom<void>(
-        (tui: TUI, theme: Theme, _keybindings: unknown, done: () => void) => new LimitsOverlay(tui, theme, done, ctx, pi.events),
+        (tui: TUI, theme: Theme, _keybindings: unknown, done: () => void) => new LimitsOverlay(tui, theme, done, ctx),
         OVERLAY_OPTIONS,
       );
     },
