@@ -16,8 +16,9 @@
  *   inbox resume <terminal>   resume delivery and wake its inbox
  *   inbox paused              list paused terminals on this machine
  *   inbox request --task <board>:task-N --key start:<board>:task-N --to <route> <body>
+ *   inbox request --task <board>:task-N --key answer:<board>:task-N:<questionId> --to <route> <body>
  *   inbox request --task <board>:task-N --key answer:<board>:task-N:<questionId> --handoff <m-id> <body>
- *                           send a keyed handoff request or answer it at its recorded recipient
+ *                           send a keyed request to a resolved route or answer at its recorded recipient
  *   inbox result <HC recipient> <outcome> queue a native program result (t7, a name, or machine/t7)
  *   inbox result --herdra-window-answer <board>:task-N <self> <answer>
  *                           Herdra's own window answer: a result to its own terminal carrying env.task
@@ -36,7 +37,7 @@ import { readdirSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFile
 import { fileURLToPath } from "node:url";
 import { relative, isAbsolute } from "node:path";
 import { isManusRecord, listHcWorkerOutcomes, listHcWorkerRecords } from "../extensions/pi-agency/workers/hc-record.ts";
-import { dropHcEnvelope, dropLocalEnvelope, statusText, targetStatus, type TargetStatus } from "../extensions/pi-agency/inbox/send.ts";
+import { dropHcEnvelope, dropLocalEnvelope, resolveRecipient, statusText, targetStatus, type TargetStatus } from "../extensions/pi-agency/inbox/send.ts";
 import {
   ageText, appendEvent, closeMessage, deliveryState, ID_PATTERN, KINDS, localActor, localMachine, messages, messageView, newId,
   openMessages, readEvents, reopenMessage, thread, inboxDir, inboxKey, inboxPausePath, INBOX_ROOT, LOG_PATH,
@@ -126,8 +127,10 @@ if (command === "request") {
   if (!isHc()) fail("request needs a native HC terminal");
   if (!task || !/^[^:\s]+:task-[0-9]+$/.test(task) || !key || !text) fail("request needs --task <board>:task-N, --key and a non-empty body");
   if (Boolean(route) === Boolean(handoff)) fail("request needs exactly one of --to <route> or --handoff <m-id>");
-  if (route && key !== `start:${task}`) fail(`start request key must be start:${task}`);
-  if (handoff && (!key.startsWith(`answer:${task}:`) || !key.slice(`answer:${task}:`.length))) fail(`answer request key must be answer:${task}:<questionId>`);
+  const answerKey = `answer:${task}:`;
+  const isAnswerKey = key.startsWith(answerKey) && Boolean(key.slice(answerKey.length));
+  if (route && key !== `start:${task}` && !isAnswerKey) fail(`request key must be start:${task} or answer:${task}:<questionId>`);
+  if (handoff && !isAnswerKey) fail(`answer request key must be answer:${task}:<questionId>`);
   if (handoff && !ID_PATTERN.test(handoff)) fail("request --handoff needs a message id like m4f1a2c9");
 
   let journal: LogEvent[];
@@ -167,7 +170,8 @@ if (command === "request") {
       await verifyRemoteTerminal(peer.name, original.to.terminal);
     }
   } else {
-    target = route!;
+    try { target = await resolveRecipient(route!); }
+    catch (error) { fail(`request recipient cannot be resolved: ${error instanceof Error ? error.message : String(error)}`); }
   }
 
   const env: Envelope = original ? {
@@ -183,6 +187,7 @@ if (command === "request") {
       const peer = await hcMachine(target.slice(0, slash));
       const terminal = target.slice(slash + 1);
       await verifyRemoteTerminal(peer.name, terminal);
+      target = `${peer.name}/${terminal}`;
       env.to = { machine: peer.name, terminal, core: peer.id, label: "" };
     } else {
       const resolved = await hcAddress(target);
