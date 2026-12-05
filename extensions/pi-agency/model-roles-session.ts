@@ -12,22 +12,30 @@ import { registerProvider429Recovery } from "./provider-rate-limit.ts";
 
 /**
  * Apply the role entry of agent/model-roles.json to a fresh interactive main
- * session: `herdra` for the native HC terminal named herdra once the machine
- * opts into named sets, `manus` for a terminal labelled kind=manus, and
- * `orchestrator` for every other session. Sets the session model and its
- * configured thinking level. This startup application is skipped for Workers,
- * resumed sessions, reloads and forks, and whenever the command line names a
- * model or thinking level, which still win (a launched manus or Ceph passes its
- * resolved `--model`). A session launched with an explicit per-launch pair
+ * session: `manus` for a terminal labelled kind=manus, and `orchestrator` for
+ * every other session. Sets the session model and its configured thinking
+ * level. This startup application is skipped for Workers, resumed sessions,
+ * reloads and forks, and whenever the command line names a model or thinking
+ * level, which still win (a launched manus or Ceph passes its resolved
+ * `--model`). A session launched with an explicit per-launch pair
  * (`--agency-explicit-model`, launch-model.ts) is never managed: it keeps that exact pair.
  *
- * Without named sets the legacy behavior is unchanged: a terminal named herdra
- * uses the declared orchestrator list, because the herdra row exists only in
- * sets. A manus always uses its own independent role. If the named-set, herdra
- * or manus resolution fails, the session never runs on its unchecked startup
- * model: every turn is refused until a model is chosen explicitly (/model or a
- * cutover request), which fires model_select. The legacy orchestrator path
- * keeps its notify-only behavior.
+ * Herdra's brain — the native HC terminal named herdra — is exempt outright
+ * (task-956), with named sets or without. Its native name is read from the terminal
+ * itself before any label/kind interpretation and before any settings read, so a
+ * label, an odd kind or a malformed "pi-agency" section can never put it back under
+ * automatic management: no role row is applied to it at startup or resume, no healthy
+ * reconciliation or quota cutover moves it, and a provider 429 never switches it. Its
+ * model, thinking and Fast are Algorant's alone; nothing here re-pins an earlier choice,
+ * so a later move away from Neon simply stands. This is the brain only: a Ceph, manus,
+ * Worker or helper it launches is a separate session with its own identity and stays
+ * managed.
+ *
+ * A manus always uses its own independent role. If the named-set or manus
+ * resolution fails, the session never runs on its unchecked startup model: every
+ * turn is refused until a model is chosen explicitly (/model or a cutover
+ * request), which fires model_select. The legacy orchestrator path keeps its
+ * notify-only behavior.
  *
  * Session start vs an ordinary turn (task-745). A session start — `startup`, `new`,
  * `resume`, `reload`, `fork` — is the moment this module re-reads the role and the
@@ -44,7 +52,7 @@ import { registerProvider429Recovery } from "./provider-rate-limit.ts";
  * baseline is still reset to the carried model, but healthy reconciliation is not armed.
  *
  * Pre-turn gate (task-745), independent of that startup application: every managed
- * long-lived session (herdra, Ceph, manus) — including one resumed, reloaded or
+ * long-lived session (Ceph, manus) — including one resumed, reloaded or
  * started with an explicit `--model` — checks its own role before each run. One
  * resolution answers both cases. A usable set never writes the map. When the selected
  * set is blocked by quota ALONE and the session is still on that cell's model, the gate
@@ -59,7 +67,8 @@ import { registerProvider429Recovery } from "./provider-rate-limit.ts";
  * it started on (a human /model, or another deliberate pin) is left alone. When no
  * column has room, or the command fails or answers stale, the session shows ONE notice
  * and the run continues normally on its current model — never an abort, an in-turn retry,
- * or permission for a new launch on a blocked selection.
+ * or permission for a new launch on a blocked selection. Both the application and this
+ * gate key off the session's managed actor, which an exempt brain never has.
  */
 const EXPLICIT_MODEL_ARGS = /^--(model|models|provider|thinking)(=|$)/;
 type Role = "herdra" | "manus" | "orchestrator";
@@ -77,21 +86,26 @@ function formatHoldUntil(until: string, now = new Date()): string {
 
 /**
  * The session's role and whether this machine's model policy manages it. Only a native
- * long-lived actor does — Herdra, a Ceph or a manus — so a plain interactive Pi, a
+ * long-lived actor does — a Ceph or a manus — so a plain interactive Pi, a
  * short-lived child, a Worker or a hand-started `pi --model` session is never chased, while
  * it keeps the startup row it always had. The role is whois's terminal rule, the one naming
  * system: an explicit `kind` (or label) wins, and a Pi with neither that sits in its space's
  * main tab is that space's Ceph. That location is the terminal's own label written when the
  * space/tab was created, so it is already readable when a resume or revive evaluates identity,
  * and no durable marker is needed for a Ceph started without its creation labels.
+ *
+ * The one exempt identity is Herdra's brain: the native HC terminal named herdra, with named
+ * sets or without. Its native name is authoritative and is read before any `kind`/label
+ * interpretation, so a label or an odd kind can never put the brain back under management; it is
+ * then left unmanaged and every automatic path below skips it — no legacy orchestrator fallback,
+ * no startup application, no reconciliation, no quota cutover, no 429 switch.
  */
-async function identity(named: boolean): Promise<{ role: Role; managed: boolean }> {
+async function identity(): Promise<{ role: Role; managed: boolean; exempt?: boolean }> {
   if (!process.env.HC_TERMINAL_ID) return { role: "orchestrator", managed: false };
   const terminal = await hcJson(["get", process.env.HC_TERMINAL_ID]);
+  if (terminal.name === "herdra") return { role: "herdra", managed: false, exempt: true };
   const kind = terminal.labels?.[KIND_KEY] ?? terminalWho(terminal).kind;
   if (kind === "manus") return { role: "manus", managed: true };
-  // The herdra row exists only in named sets; legacy Herdra keeps the declared orchestrator list.
-  if (terminal.name === "herdra" && named) return { role: "herdra", managed: true };
   return { role: "orchestrator", managed: kind === "ceph" };
 }
 
@@ -160,15 +174,30 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
     }
     if (workerContextRequested()) return;
     let named = false;
+    let exempt = false;
+    // Identity is read first, and it reads only the terminal: the authoritative native name, no
+    // label/kind interpretation and no settings file. A malformed "pi-agency" section therefore
+    // cannot turn into a startup refusal or a model change for the brain.
     try {
-      named = localAgencySettings().modelSets !== undefined;
-      const who = await identity(named);
+      const who = await identity();
       // Identity is read on every start (startup, new, resume, reload), so a long-lived Pi
       // that was already running when this shipped still gets the gate.
+      exempt = who.exempt === true;
       actor = who.managed ? { role: who.role } : undefined;
     } catch {
       // An unreadable role fact leaves this session unmanaged; the startup application below
       // reports the same failure once, as before.
+    }
+    // An exempt brain (Herdra's) owns its model outright and is done here: `refusal`, `actor`,
+    // `baseline`, the reconciliation and the notices were just cleared above on this same start,
+    // so a reload, resume or revive of a session that was managed before carries nothing forward.
+    if (exempt) return;
+    try {
+      named = localAgencySettings().modelSets !== undefined;
+    } catch {
+      // A malformed "pi-agency" section keeps the behaviour it had when this read came first: the
+      // session stays unmanaged and the startup application below reports the same failure once.
+      actor = undefined;
     }
     // The model this session starts on: a launch default or a resumed model, never an in-session choice.
     baseline = modelId(ctx);
