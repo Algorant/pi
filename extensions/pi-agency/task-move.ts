@@ -19,11 +19,12 @@ export type TaskMoveInput = {
   task?: string;
   self?: "self";
   assignee?: string;
-  decision?: "approve" | "decide" | "look" | "final";
+  decision?: "approve" | "decide" | "look" | "final" | "action";
   question?: string;
   questionId?: string;
   answer?: "reply" | "decline" | "accept";
   note?: string;
+  feedback?: string;
   reason?: string;
   checkedResult?: string;
 };
@@ -65,7 +66,8 @@ export function taskMoveArgs(input: TaskMoveInput): string[] {
   const task = required(input.task, "task");
   assertRootTaskId(task);
   if (input.action === "review") return ["--json", "tasks", "review", board, task, required(input.decision, "decision"), required(input.question, "question")];
-  if (input.action === "answer") return ["--json", "tasks", "answer", board, task, required(input.questionId, "questionId"), required(input.answer, "answer"), required(input.note, "note")];
+  if (input.action === "withdraw") return ["--json", "tasks", "withdraw", board, task, required(input.questionId, "questionId"), required(input.reason, "reason")];
+  if (input.action === "answer") return ["--json", "tasks", "answer", board, task, required(input.questionId, "questionId"), required(input.answer, "answer"), required(input.note, "note"), ...(input.feedback === undefined ? [] : [required(input.feedback, "feedback")])];
   if (input.action === "hold") return ["--json", "tasks", "hold", board, task, required(input.reason, "reason")];
   if (input.action === "resume") return ["--json", "tasks", "resume", board, task];
   return ["--json", "tasks", "complete", board, task, required(input.checkedResult, "checkedResult")];
@@ -114,11 +116,11 @@ export function registerTaskMove(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "task_move",
     label: "Task Move",
-    description: "Move a root task through Herdra's task lifecycle. Calls the Herdra CLI only; it does not write Tandem. start creates with board+route+title+body, routes an existing task with board+task+route (route self needs no assignee), or claims a Worker/manus task with board+task+self+assignee pi:<slug>. review uses board+task+decision+question; answer uses board+task+questionId+answer+note; hold uses board+task+reason; resume uses board+task; complete uses board+task+checkedResult. Root task ids only; subtasks fail. Hold/resume do not send inbox requests. Nonzero CLI exits are reported without retry. Inherits HC_TERMINAL_ID; cwd is not authority.",
+    description: "Move a root task through Herdra's task lifecycle. Calls the Herdra CLI only; it does not write Tandem. start creates with board+route+title+body, routes an existing task with board+task+route (route self needs no assignee), or claims a Worker/manus task with board+task+self+assignee pi:<slug>. review uses board+task+decision+question (decision includes action); withdraw uses board+task+questionId+reason; answer uses board+task+questionId+answer+note and optional trailing feedback; hold uses board+task+reason; resume uses board+task; complete uses board+task+checkedResult. Root task ids only; subtasks fail. Hold/resume do not send inbox requests. Nonzero CLI exits are reported without retry. Inherits HC_TERMINAL_ID; cwd is not authority.",
     promptSnippet: "Move a root task through Herdra's task lifecycle without writing Tandem directly.",
     promptGuidelines: ["Use task_move for Herdra-owned task lifecycle operations; do not write Tandem directly for these transitions."],
     parameters: Type.Object({
-      action: Type.Union([Type.Literal("start"), Type.Literal("review"), Type.Literal("answer"), Type.Literal("hold"), Type.Literal("resume"), Type.Literal("complete")]),
+      action: Type.Union([Type.Literal("start"), Type.Literal("review"), Type.Literal("withdraw"), Type.Literal("answer"), Type.Literal("hold"), Type.Literal("resume"), Type.Literal("complete")]),
       board: Type.String({ minLength: 1 }),
       route: Type.Optional(Type.String({ minLength: 1, description: "Existing-task route for start (including self), or the route for a new task." })),
       title: Type.Optional(Type.String({ minLength: 1 })),
@@ -126,11 +128,12 @@ export function registerTaskMove(pi: ExtensionAPI): void {
       task: Type.Optional(Type.String({ pattern: taskIdPattern })),
       self: Type.Optional(Type.Literal("self")),
       assignee: Type.Optional(Type.String({ pattern: assigneePattern })),
-      decision: Type.Optional(Type.Union([Type.Literal("approve"), Type.Literal("decide"), Type.Literal("look"), Type.Literal("final")])),
+      decision: Type.Optional(Type.Union([Type.Literal("approve"), Type.Literal("decide"), Type.Literal("look"), Type.Literal("final"), Type.Literal("action")])),
       question: Type.Optional(Type.String({ minLength: 1 })),
       questionId: Type.Optional(Type.String({ minLength: 1 })),
       answer: Type.Optional(Type.Union([Type.Literal("reply"), Type.Literal("decline"), Type.Literal("accept")])),
       note: Type.Optional(Type.String({ minLength: 1 })),
+      feedback: Type.Optional(Type.String({ minLength: 1 })),
       reason: Type.Optional(Type.String({ minLength: 1 })),
       checkedResult: Type.Optional(Type.String({ minLength: 1 })),
     }, { additionalProperties: false }),
