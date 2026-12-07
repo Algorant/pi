@@ -309,8 +309,9 @@ export function registerPiReload(pi: ExtensionAPI): {
         const direct = request.control.authority === "direct";
         if (direct) pi.events.emit(EXPLICIT_PAIR_CONTROL_EVENT, { active: true });
         try {
-          pi.setThinkingLevel(request.control.thinking as ReturnType<typeof pi.getThinkingLevel>);
+          // Thinking goes after the model: a model change restores/clamps the level to its own default.
           if (!await pi.setModel(target)) throw new Error(`no authentication for ${request.control.model}`);
+          pi.setThinkingLevel(request.control.thinking as ReturnType<typeof pi.getThinkingLevel>);
         } finally { if (direct) pi.events.emit(EXPLICIT_PAIR_CONTROL_EVENT, { active: false }); }
         state.fast = true;
         pi.events.emit(OPENAI_FAST_SET_EVENT, { enabled: request.control.fast });
