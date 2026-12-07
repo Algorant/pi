@@ -297,8 +297,13 @@ export async function openCutover(targets: CutoverTarget[], options: { completio
   if (invalid) throw new Error(`Invalid cutover operation: ${invalid}`);
   const authority = options.authority ?? "set";
   const caller = await cutoverEndpoint(process.env.HC_TERMINAL_ID!, "caller", undefined, "direct");
+  const machines = targets.some((target) => target.core !== caller.core) ? await hcMachines() : [];
   for (const target of targets) {
-    const actual = await cutoverEndpoint(target.terminal, `planned target ${target.label}`, target.requested, authority);
+    // A target's terminal id is its own core's; a remote one is re-checked through its machine route.
+    const machine = target.core === caller.core ? undefined : machines.find((m) => m.id === target.core);
+    if (target.core !== caller.core && !machine) throw new Error(`planned target ${target.label} is on core ${target.core}, which is not a known hc machine.`);
+    const route = machine ? `${machine.name}/${target.terminal}` : target.terminal;
+    const actual = await cutoverEndpoint(route, `planned target ${target.label}`, target.requested, authority);
     if (actual.core !== target.core) throw new Error(`planned target ${target.label} ${target.terminal} is on core ${actual.core}, not the planned ${target.core}.`);
   }
   const env: Envelope = {
