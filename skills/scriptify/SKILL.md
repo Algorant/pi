@@ -105,7 +105,7 @@ Every script opens with a `banner`: a title plus one line per thing it will crea
 3. `danger "what" "exact target and size"` immediately before a destructive `confirm`
 4. one `summary ok|warn|fail "title" "detail…"` at the end, followed by the matching `exit` (`0` for ok/warn, `1` for fail)
 
-The summary box is the only closing output: no raw `echo "Done …"` lines before or after it. The helper ends every box with "You can close this pane." Never ask the user to tell the agent the script finished: the native outcome reports the exit itself. Only a result the agent cannot observe (for example, a value shown on another machine during a bring-up) is a reason to ask for a relay. A multi-host result goes inside it, e.g. `summary fail "2 of 4 hosts failed" "failed: laptop old-laptop" "ok: homelab-server workstation"; exit 1`. When the script stops early, `on_prompt_rc` and the EXIT trap supply the box.
+The summary box is the only closing output: no raw `echo "Done …"` lines before or after it. The helper ends every box with "You can close this pane." Never ask the user to tell the agent the script finished: the native outcome reports the exit itself. Do not request a Herdra Action Review just to attend this runner or confirm it finished; reserve Action for a separate step outside the runner. Only a result the agent cannot observe (for example, a value shown on another machine during a bring-up) is a reason to ask for a relay. A multi-host result goes inside it, e.g. `summary fail "2 of 4 hosts failed" "failed: laptop old-laptop" "ok: homelab-server workstation"; exit 1`. When the script stops early, `on_prompt_rc` and the EXIT trap supply the box.
 
 Use these glyph helpers, not `gum log`: `--level.foreground` recolors every level the same.
 
