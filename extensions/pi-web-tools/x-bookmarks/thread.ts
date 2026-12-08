@@ -30,9 +30,10 @@ export async function readThread(exec: XurlExec, headId: string, conversationId:
 	try {
 		const page = await conversationPage(exec, conversationId, handle, signal);
 		const followUps = selectChain(headId, (page.data as ApiTweet[]).filter((t) => t && /^\d+$/.test(String(t.id))));
-		if (!followUps.length && !page.nextToken) return { thread: NO_THREAD };
+		const failure = page.errors?.length ? `X returned ${page.errors.length} thread item-level error(s); valid partial data was retained.` : undefined;
+		if (!followUps.length && !page.nextToken) return { thread: NO_THREAD, failure };
 		const media = (page.includes.media ?? []) as ApiMedia[];
-		return { thread: { state: page.nextToken ? "partial" : "complete", followUps, media } };
+		return { thread: { state: page.nextToken ? "partial" : "complete", followUps, media }, failure };
 	} catch (error) {
 		if (error instanceof XurlError && error.kind === "aborted") throw error;
 		return { thread: { state: "unavailable", followUps: [], media: [] }, failure: error instanceof Error ? error.message : String(error) };

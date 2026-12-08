@@ -7,7 +7,7 @@ import { describePost, NO_THREAD, provisionalTitle, renderAuthor, renderPost, ty
 import { authorPath, cardPath, postPath, statusIdOf, TITLE_RULE, type Layout } from "./paths.ts";
 import { MAX_NOTES_PER_CALL, MAX_TAGS_PER_NOTE, parseTagCounts, preferredTags, TAG_RULE } from "./tags.ts";
 import { readThread } from "./thread.ts";
-import { bookmarksPage, whoami, type XurlExec } from "./xurl.ts";
+import { bookmarksPage, whoami, XurlError, type XurlExec } from "./xurl.ts";
 
 // Sync: page X bookmarks newest first, skip posts already saved, and write one note per new post (plus the
 // author note on the first sighting of a handle). Read-only toward X. The vault is the only record of progress.
@@ -120,7 +120,7 @@ async function saveOne(run: Run, tweet: ApiTweet, includes: Includes, savedOn: D
 	if (parts.threadable) {
 		const read = await readThread(run.exec, parts.tweetId, parts.conversationId, parts.handle, run.signal);
 		thread = read.thread;
-		if (read.failure) run.warnings.push(`Thread read failed for ${parts.source}: ${read.failure}`);
+		if (read.failure) run.warnings.push(`Thread lookup warning for ${parts.source}: ${read.failure}`);
 	}
 
 	const cover = await coverFor(run, resolveCover(tweet, includes), parts);
@@ -184,11 +184,13 @@ export async function runSync(options: { client: ObsidianClient; exec: XurlExec;
 	let laterPagesUnread = false;
 	let stop: StopReason = "error";
 	let failure: string | undefined;
+	let failureSource: "X" | "Obsidian/vault" | undefined;
 	let token: string | undefined;
 
 	try {
 		for (;;) {
 			const page = await bookmarksPage(exec, user.id, pageSize, token, signal);
+			if (page.errors?.length) run.warnings.push(`Bookmarks page returned ${page.errors.length} item-level error(s); valid partial data was retained.`);
 			pages++;
 			read += page.data.length;
 			const fresh = (page.data as ApiTweet[]).filter((tweet) => tweet?.id && !saved.has(String(tweet.id)));
@@ -220,6 +222,7 @@ export async function runSync(options: { client: ObsidianClient; exec: XurlExec;
 	} catch (error) {
 		if (!created.length && !baseCreated && !run.authorsCreated.length) throw error;
 		failure = message(error);
+		failureSource = error instanceof XurlError ? "X" : "Obsidian/vault";
 	}
 
 	// Task-362: a failed tag lookup after the writes is a warning; it never discards the sync result.
@@ -239,7 +242,8 @@ export async function runSync(options: { client: ObsidianClient; exec: XurlExec;
 	const threadUnavailable = created.filter((n) => n.thread === "unavailable" || n.thread === "partial");
 	const mode = deep ? "deep sweep" : "sync";
 	// Written notes now sit above whatever is left, so a normal run would stop at them before reaching it.
-	const continueWithDeep = stop === "cap" || (failure !== undefined && created.length > 0);
+	const recoveryMayBeNeeded = stop === "cap" || (failure !== undefined && created.length > 0);
+	const failureSourceLabel = failureSource ?? "sync";
 	const stopText: Record<StopReason, string> = {
 		"saved-page": `reached the saved frontier: page ${pages} held only saved posts`,
 		end: "reached the end of the bookmarks X serves (at most the 800 most recent); every post read is saved",
@@ -249,28 +253,26 @@ export async function runSync(options: { client: ObsidianClient; exec: XurlExec;
 	};
 	const lines: string[] = [
 		failure
-			? `X bookmarks ${mode} STOPPED by an error after ${created.length} new note(s): ${failure}`
+			? `${failureSourceLabel} bookmarks ${mode} STOPPED after ${created.length} new note(s): ${failure}`
 			: `X bookmarks ${mode}: ${created.length} new note(s) in ${layout.posts}/ — ${stopText[stop]} (${pages} page(s) of up to ${pageSize}, ${read} bookmark(s) read).`,
 	];
 	if (failure) {
 		lines.push(
-			continueWithDeep
-				? 'Notes already written are complete; nothing was retried. Continue with x_bookmarks sync deep:true: a normal run stops at the first fully saved page, which may now be above the posts this run did not reach.'
-				: `No post note was written and nothing was retried; run the same ${mode} again once the cause is fixed.`,
+			recoveryMayBeNeeded
+				? `First curate every note already written above in this turn, then resolve the ${failureSourceLabel} blocker. While this sync request remains active, automatically continue gap recovery with x_bookmarks sync deep:true; report the extra X usage in one line. Never revive a closed task.`
+				: `No post note was written. Resolve the ${failureSourceLabel} failure, then resume this sync only while its task remains active; unknown failures are not retried automatically.`,
 		);
 	}
 	if (stop === "cap") {
 		const later = laterPagesUnread ? "later pages were not read, so more may remain there" : "it is the last page X serves";
 		lines.push(
 			`${pendingOnPage} more unsaved post(s) known on page ${pages}; ${later}.`,
-			deep
-				? "Run x_bookmarks sync deep:true again to continue; it skips saved posts."
-				: "Continue with x_bookmarks sync deep:true: a normal run stops at the first fully saved page, which is now above this gap, so it will not resume it.",
+			"First curate every note already written above and clear blockers. While this sync request remains active, automatically continue with x_bookmarks sync deep:true; report the extra X usage in one line. Never revive a closed task.",
 		);
 	}
 	if (stop === "saved-page") {
 		lines.push(
-			"This is normal incremental completion only while no gap exists below the saved frontier (a deep sweep establishes that baseline); it does not prove older bookmarks are saved. After a safety cap or an error with notes written, deleted notes, or never-synced history, recover those gaps with deep:true (reads the whole accessible list; X bills per resource read).",
+			"This is normal incremental completion only while no gap exists below the saved frontier (a deep sweep establishes that baseline); it does not prove older bookmarks are saved. If an active sync request has a known gap after a cap, an error with notes written, deleted notes, or never-synced history, curate written notes and clear blockers, then automatically continue recovery with deep:true without a separate request; report extra X usage in one line. Never revive a closed task.",
 		);
 	}
 	if (baseState !== "current") lines.push(`${baseState === "created" ? "Created" : "Updated"} ${layout.base}.`);
@@ -331,7 +333,7 @@ export async function runSync(options: { client: ObsidianClient; exec: XurlExec;
 			stop,
 			pendingOnPage,
 			laterPagesUnread,
-			continueWithDeep,
+			recoveryMayBeNeeded,
 			baseCreated,
 			baseUpdated: baseState === "updated",
 			preferredCount: preferred.length,
