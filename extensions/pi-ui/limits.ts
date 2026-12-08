@@ -6,6 +6,7 @@ import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetcher
 export { LimitsController } from "../pi-providers/quota/index.ts";
 
 const METER_WIDTH = 18;
+const PROVIDER_DISPLAY_ORDER = ["google-antigravity", "anthropic", "openai", "opencode-go", "xai"];
 
 export const OVERLAY_OPTIONS = {
   overlay: true,
@@ -102,8 +103,17 @@ export function renderProviderSection(view: ProviderView, width: number, theme: 
 export function renderLimitsView(views: ProviderView[], width: number, theme: Theme, now: number): string[] {
   const border = new DynamicBorder((value: string) => theme.fg("accent", value)).render(width)[0] ?? "";
   const labelWidth = labelColumnWidth(views);
-  const body = views.length
-    ? views.flatMap((view, index) => [
+  const orderedViews = views
+    .map((view, index) => ({ view, index }))
+    .sort((a, b) => {
+      const aRank = PROVIDER_DISPLAY_ORDER.indexOf(a.view.provider);
+      const bRank = PROVIDER_DISPLAY_ORDER.indexOf(b.view.provider);
+      return (aRank < 0 ? PROVIDER_DISPLAY_ORDER.length : aRank)
+        - (bRank < 0 ? PROVIDER_DISPLAY_ORDER.length : bRank) || a.index - b.index;
+    })
+    .map(({ view }) => view);
+  const body = orderedViews.length
+    ? orderedViews.flatMap((view, index) => [
       ...(index ? [""] : []),
       ...renderProviderSection(view, width, theme, now, labelWidth),
     ])
