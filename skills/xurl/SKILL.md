@@ -7,6 +7,16 @@ description: Read X/Twitter through the installed xurl CLI. Use for recent or de
 
 Use the installed `xurl` for deliberate, read-only X API access. It is a primary-source channel, not a web-search/Ketch backend. Keep one Pi skill for public research and account reads; do not add a Pi extension or another X client.
 
+## Check X developer credits on demand
+
+On desktop, follow the auth preflight below. First confirm the local registered app belongs to the intended payer; for the Slack unfurler, check its deployed app, not just the local default. If the mapping is unknown, stop without making a request. With `XURL_APP` set to the confirmed local app name, run once in a private terminal:
+
+```bash
+fnox --non-interactive -c ~/.config/fnox/manifests/xurl.toml exec -- xurl --app "${XURL_APP:?confirm the payer app first}" --auth oauth2 /2/usage/credits
+```
+
+[X reports payer-level USD](https://docs.x.com/x-api/usage/get-usage-credits): `data.prepaid_balance` is paid credit and may be negative; `data.total_balance` is available credit, including free grants, floored at zero. A missing balance or failed read is **unknown**, not zero. Keep the output private: do not paste it into Pi, Slack or logs, or save it as history. This is a manual check, not an alert.
+
 ## Auth boundary and preflight
 
 Check availability and **presence only** before an account request. Raw `xurl auth status` includes a truncated client ID, so do not put its unfiltered output in agent context:
