@@ -31,6 +31,7 @@ function parseUsage(input: string): ProviderLimits {
 		windows.push({ label, usedPercent: Math.round((1 - remaining) * 100), ...(resetAt ? { resetAt } : {}) });
 	}
 	if (windows.length === 0) throw new Error("no Gemini quota buckets");
+	windows.sort((left, right) => left.label === "5h" ? -1 : right.label === "5h" ? 1 : 0);
 	return { windows };
 }
 
