@@ -302,11 +302,11 @@ export const PROVIDER_COMPANY: Readonly<Record<string, string>> = Object.freeze(
   anthropic: "anthropic",
   openai: "openai",
   "openai-codex": "openai",
-  // Approved 2026-11-13: review uses direct xai/grok-4.7 (xhigh), the verified selectable version; never Go unless Algorant explicitly asks.
+  // xAI remains mapped for company-exclusion checks; it is not a configured reviewer candidate.
   xai: "xai",
 });
 const AGGREGATOR_PROVIDERS: ReadonlySet<string> = new Set(["github-copilot", "opencode-go"]);
-const MODEL_FAMILY_COMPANY: Readonly<Record<string, string>> = Object.freeze({ claude: "anthropic", gpt: "openai", grok: "xai", deepseek: "deepseek", gemini: "google" });
+const MODEL_FAMILY_COMPANY: Readonly<Record<string, string>> = Object.freeze({ claude: "anthropic", gpt: "openai", grok: "xai", deepseek: "deepseek", gemini: "google", glm: "zhipu" });
 /** Companies whose models never go through opencode-go (AGENTS.md; Algorant 2026-11-13). */
 const MAJOR_COMPANIES: ReadonlySet<string> = new Set(["anthropic", "openai", "xai"]);
 
@@ -436,9 +436,9 @@ export function resolveBenchmarkWorkerModel(model: string, registry: RoleRegistr
  * is disabled by roles, paused by the temporary machine policy, either company is
  * unmapped, or no opposite-company entry is available.
  * Named claude/openai review selections route by author company before checking
- * candidates: Anthropic -> claude.review (Astra, then Grok), OpenAI -> openai.review
- * (Fable, then Grok). Other companies and explicit grok/custom selections keep
- * their configured row. Validate the original complete map before routing.
+ * candidates: Anthropic -> claude.review (Astra), OpenAI -> openai.review
+ * (Fable). Other companies and custom selections keep their configured row.
+ * Validate the original complete map before routing.
  */
 export function resolveReviewEntry(callerModel: string, registry: RoleRegistry, path = modelRolesPath()): ResolvedRoleEntry {
   if (temporaryAgencySettings().review === "paused") throw new Error(`Reviews are paused by "pi-agency-temporary".review in ${localSettingsPath()}; remove that key to restore review routing.`);
