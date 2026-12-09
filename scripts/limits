@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * limits --json [--max-age <seconds>] [--refresh google-antigravity] — `/limits` readings as JSON.
+ * limits --json [--provider <name>] [--max-age <seconds>] [--refresh <name>] — `/limits` readings as JSON.
  * limits login                        — fresh OpenAI Codex-plan sign-in for that meter.
  *
  * Reuses `/limits`' own provider set, fetchers and controller
@@ -11,8 +11,9 @@
  * (~/.local/state/pi-limits/codex-auth.json) through the public SDK; it never
  * reads or copies Pi's own credentials and has no ambient fallback.
  *
- * Without --max-age (or with 0) every configured provider is fetched fresh.
- * Like `/limits`, a successful fetch rewrites the provider's ~/.pi/cache file.
+ * Without --max-age (or with 0), every configured provider is fetched unless
+ * a shared retry-not-before deadline is active. Successful fetches rewrite the
+ * provider's existing ~/.pi/cache file.
  * With --max-age N a provider is not fetched on this call when its cached
  * reading is younger than N seconds (status "cached", fresh:false, the original
  * fetchedAt) or when an unsuccessful attempt newer than its last success is
@@ -23,19 +24,19 @@
  * call", not ineligible: the consumer judges age and window resets itself.
  *
  * Google Antigravity is a built-in plan provider when the `agy` binary exists.
- * Plain CLI reads always report its cached reading and never run agy, regardless
- * of --max-age. `--refresh google-antigravity` opts into one live read through
- * the same LimitsController/cache pipeline. Failure reports status "error",
- * fresh:false, the short error reason, and the previous windows/fetchedAt; exit
- * 1 when any listed provider is in error.
+ * Plain CLI reads always report Antigravity's cached reading and never run agy,
+ * regardless of --max-age. The scoped invocation
+ * `--provider google-antigravity --refresh google-antigravity` opts into one
+ * live read through the same controller/cache pipeline. Retry deadlines apply
+ * to CLI, overlay and powerbar refreshes alike.
  *
  * A missing OpenAI sign-in is a failure of only that provider: its entry carries
  * the exact login hint in `error` and the hint is printed once on stderr.
  */
 import { ModelRegistry, ModelRuntime, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { LABELS, LIMITS_LOGIN_HINT, LIMITS_PROVIDERS, LimitsController, buildFetchers, hasCodexLimitsLogin, isCodexLoginCancelled, loginCodexLimits, providerConfigured, readCachedLimits, reserveLimitsAttempt, type LimitsProvider } from "../extensions/pi-providers/quota/index.ts";
+import { API_PROVIDERS, LABELS, LIMITS_LOGIN_HINT, LIMITS_PROVIDERS, LimitsController, buildFetchers, hasCodexLimitsLogin, isCodexLoginCancelled, loginCodexLimits, providerConfigured, readCachedLimits, type LimitsProvider } from "../extensions/pi-providers/quota/index.ts";
 
-const USAGE = "Usage: limits --json [--max-age <seconds>] [--refresh google-antigravity] | limits login";
+const USAGE = "Usage: limits --json [--provider <name>] [--max-age <seconds>] [--refresh <name>] | limits login";
 
 function fail(message: string): never {
   console.error(`limits: ${message}\n${USAGE}`);
@@ -76,6 +77,7 @@ if (args[0] === "login") {
 }
 let json = false;
 let maxAgeSeconds: number | undefined;
+let selectedProvider: string | undefined;
 let refreshProvider: string | undefined;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
@@ -85,22 +87,30 @@ for (let i = 0; i < args.length; i++) {
   } else if (arg === "--max-age" || arg.startsWith("--max-age=")) {
     if (maxAgeSeconds !== undefined) fail("--max-age given twice");
     maxAgeSeconds = parseMaxAge(arg === "--max-age" ? args[++i] : arg.slice("--max-age=".length));
+  } else if (arg === "--provider" || arg.startsWith("--provider=")) {
+    if (selectedProvider !== undefined) fail("--provider given twice");
+    selectedProvider = arg === "--provider" ? args[++i] : arg.slice("--provider=".length);
+    if (!selectedProvider || selectedProvider.startsWith("--")) fail("--provider needs a provider name");
   } else if (arg === "--refresh" || arg.startsWith("--refresh=")) {
     if (refreshProvider !== undefined) fail("--refresh given twice");
     refreshProvider = arg === "--refresh" ? args[++i] : arg.slice("--refresh=".length);
     if (!refreshProvider || refreshProvider.startsWith("--")) fail("--refresh needs a provider name");
-    if (refreshProvider !== "google-antigravity") fail(`unsupported refresh provider ${JSON.stringify(refreshProvider)}`);
   } else {
     fail(`unknown argument ${JSON.stringify(arg)}`);
   }
 }
 if (!json) fail("--json is required");
+if (selectedProvider !== undefined && !LIMITS_PROVIDERS.includes(selectedProvider as LimitsProvider)) fail(`unknown provider ${JSON.stringify(selectedProvider)}`);
+if (refreshProvider !== undefined && !LIMITS_PROVIDERS.includes(refreshProvider as LimitsProvider)) fail(`unsupported refresh provider ${JSON.stringify(refreshProvider)}`);
+if (refreshProvider !== undefined && selectedProvider !== undefined && refreshProvider !== selectedProvider) fail("--refresh provider must match --provider");
+if (refreshProvider !== undefined && selectedProvider === undefined && refreshProvider !== "google-antigravity") fail("unscoped --refresh only supports google-antigravity");
 const budgetMs = (maxAgeSeconds ?? 0) * 1000;
 
-const runtime = await ModelRuntime.create();
-const ctx = { modelRegistry: new ModelRegistry(runtime) } as unknown as ExtensionCommandContext;
+const candidates = selectedProvider ? [selectedProvider as LimitsProvider] : [...LIMITS_PROVIDERS];
+const runtime = selectedProvider && !API_PROVIDERS.includes(selectedProvider as typeof API_PROVIDERS[number]) ? undefined : await ModelRuntime.create();
+const ctx = { modelRegistry: runtime ? new ModelRegistry(runtime) : undefined } as unknown as ExtensionCommandContext;
 const started = Date.now();
-const configured = LIMITS_PROVIDERS.filter((provider) => providerConfigured(provider, ctx));
+const configured = candidates.filter((provider) => providerConfigured(provider, ctx));
 // The OpenAI meter is served only from a real limits-owned sign-in; without one,
 // no cache may present it as ready or keep old numbers authoritative.
 const openaiSignedIn = configured.includes("openai") ? await hasCodexLimitsLogin() : true;
@@ -108,7 +118,6 @@ const openaiSignedIn = configured.includes("openai") ? await hasCodexLimitsLogin
 // Decide per provider, from its own cache file, what this call must not fetch.
 type Held = { kind: "cached" | "suppressed"; cache: NonNullable<ReturnType<typeof readCachedLimits>> };
 const held = new Map<LimitsProvider, Held>();
-const attemptedAt = new Map<LimitsProvider, number>();
 if (refreshProvider !== "google-antigravity" && configured.includes("google-antigravity")) {
   held.set("google-antigravity", {
     kind: "cached",
@@ -125,19 +134,17 @@ if (budgetMs > 0) {
     const attemptAge = age(cache?.attemptedAt);
     if (cache && readingAge !== undefined && readingAge < budgetMs) held.set(provider, { kind: "cached", cache });
     else if (cache && attemptAge !== undefined && attemptAge < budgetMs && (cache.fetchedAt === undefined || cache.attemptedAt! > cache.fetchedAt)) held.set(provider, { kind: "suppressed", cache });
-    else {
-      reserveLimitsAttempt(provider, started);
-      attemptedAt.set(provider, started);
-    }
   }
 }
 
 const controller = new LimitsController(() => {}, {
   hasCredentials: (provider) => configured.includes(provider) && !held.has(provider),
   fetchers: buildFetchers(ctx),
+  ...(budgetMs > 0 ? { maxAgeMs: budgetMs } : {}),
+  ...(refreshProvider ? { forceProvider: refreshProvider as LimitsProvider } : {}),
 });
 await controller.refresh();
-await runtime.settleCredentialWrites();
+await runtime?.settleCredentialWrites();
 const now = Date.now();
 const fetched = new Map(controller.snapshot().map((view) => [view.provider, view]));
 
@@ -146,7 +153,7 @@ const ageOf = (at: number | undefined) => (at === undefined ? null : Math.max(0,
 
 type LimitsProviderReading = {
   provider: string;
-  status: "cached" | "ready" | "error";
+  status: "cached" | "ready" | "error" | "unconfigured";
   windows: Array<{ label: string; usedPercent: number; resetAt: string | null }>;
   planType?: string;
   error?: string;
@@ -161,7 +168,7 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
     ? (hold.kind === "cached" ? "cached" : "error")
     : view!.status as LimitsProviderReading["status"];
   const loginNeeded = provider === "openai" && status === "error" && (view?.loginNeeded === true || !openaiSignedIn);
-  const attempt = hold?.kind === "suppressed" ? hold.cache.attemptedAt : status === "error" ? attemptedAt.get(provider) : undefined;
+  const attempt = hold?.kind === "suppressed" ? hold.cache.attemptedAt : status === "error" ? source.attemptedAt : undefined;
   return {
     provider,
     label: LABELS[provider],
@@ -170,6 +177,11 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
     fetchedAt: iso(source.fetchedAt),
     ageSeconds: ageOf(source.fetchedAt),
     ...(attempt === undefined ? {} : { attemptedAt: iso(attempt), attemptAgeSeconds: ageOf(attempt) }),
+    failureAt: iso((source as typeof source & { failureAt?: number }).failureAt),
+    retryNotBefore: iso((source as typeof source & { retryAt?: number }).retryAt),
+    retryActive: ((source as typeof source & { retryAt?: number }).retryAt ?? 0) > now,
+    retrySource: (source as typeof source & { retrySource?: "retry-after" | "local-backoff" }).retrySource ?? null,
+    ...(view?.contention ? { contention: true } : {}),
     windows: source.windows.map((window) => ({
       label: window.label,
       usedPercent: window.usedPercent,
@@ -178,9 +190,26 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
     ...(provider === "openai" && source.planType ? { planType: source.planType } : {}),
     ...(source.money?.length ? { money: source.money } : {}),
     ...(source.balance ? { balance: source.balance } : {}),
-    ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : status === "error" && provider === "google-antigravity" && view?.error ? { error: view.error } : {}),
+    ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : status === "error" && view?.error ? { error: view.error } : {}),
   };
 });
+if (selectedProvider && !configured.includes(selectedProvider as LimitsProvider)) {
+  const provider = selectedProvider as LimitsProvider;
+  const cache = readCachedLimits(provider);
+  providers.push({
+    provider,
+    label: LABELS[provider],
+    status: "unconfigured",
+    fresh: false,
+    fetchedAt: iso(cache?.fetchedAt),
+    ageSeconds: ageOf(cache?.fetchedAt),
+    failureAt: iso(cache?.failureAt),
+    retryNotBefore: iso(cache?.retryAt),
+    retryActive: (cache?.retryAt ?? 0) > now,
+    retrySource: cache?.retrySource ?? null,
+    windows: cache?.windows.map((window) => ({ label: window.label, usedPercent: window.usedPercent, resetAt: window.resetAt ?? null })) ?? [],
+  });
+}
 
 const loginNeeded = providers.find((provider) => provider.error === LIMITS_LOGIN_HINT);
 if (loginNeeded) console.error(LIMITS_LOGIN_HINT);
@@ -190,4 +219,4 @@ console.log(JSON.stringify({
   ...(maxAgeSeconds === undefined ? {} : { maxAgeSeconds }),
   providers,
 }, null, 2));
-process.exit(providers.some((provider) => provider.status === "error") ? 1 : 0);
+process.exit(providers.some((provider) => provider.status === "error" || provider.status === "unconfigured") ? 1 : 0);

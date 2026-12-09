@@ -4,9 +4,9 @@ import { basename } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
 import {
-	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, fetchAntigravityLimits, filterPowerbarWindows, getUsageFailureRetryAt,
+	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, fetchAntigravityLimits, filterPowerbarWindows, getUsageFailureDeadline, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError,
 	getUsageProvider, isCodexLoginNeeded, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
-	readCachedLimits, writeCachedLimits, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, windowResetText,
+	readCachedLimits, refreshLimitsProvider, writeCachedLimits, LimitsRefreshLockError, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, windowResetText,
 	type LimitState, type ProviderLimits, type RateWindow, type UsageProvider,
 } from "../pi-providers/quota/index.ts";
 
@@ -301,26 +301,44 @@ export function registerPowerbar(pi: ExtensionAPI) {
 		const fetcher = PLAN_FETCHERS[provider];
 		const controller = new AbortController();
 		refreshControllers.set(provider, controller);
-		const refreshPromise = fetcher(ctx, controller.signal)
-			.then((raw) => {
+		const refreshPromise = refreshLimitsProvider(
+			provider,
+			() => fetcher(ctx, controller.signal),
+			(raw, fetchedAt) => {
 				const windows = Array.isArray(raw) ? raw : raw.windows;
 				const planType = provider === "openai" && !Array.isArray(raw) ? raw.planType : undefined;
-				const limits: LimitState = { status: "ready", windows, ...(planType ? { planType } : {}), fetchedAt: Date.now() };
+				const limits: LimitState = { status: "ready", windows, ...(planType ? { planType } : {}), fetchedAt };
 				limitsByProvider.set(provider, limits);
 				writeCachedLimits(provider, { windows, ...(planType ? { planType } : {}) });
-			})
+			},
+			{ signal: controller.signal },
+		)
 			.catch((err) => {
-				const failureAt = Date.now();
-				const retryAt = getUsageFailureRetryAt(err, failureAt);
+				if (err instanceof LimitsRefreshLockError) {
+					limitsByProvider.set(provider, { ...(readCachedLimits(provider) ?? loadingState), status: "error", error: err.message });
+					return;
+				}
+				const deadline = getUsageFailureDeadline(err);
+				const cached = readCachedLimits(provider);
+				if (err instanceof LimitsRefreshBlockedError || err instanceof LimitsRefreshCachedError) {
+					const state = err.cache ?? cached ?? loadingState;
+					limitsByProvider.set(provider, { ...state, status: err instanceof LimitsRefreshCachedError ? "ready" : "error", error: err instanceof LimitsRefreshCachedError ? undefined : "retry-not-before is active" });
+					return;
+				}
+				if (err instanceof LimitsRefreshContentionError) {
+					limitsByProvider.set(provider, { ...(cached ?? loadingState), status: "error", error: "refresh contention", contention: true });
+					return;
+				}
 				// An auth-invalid reading is unknown: do not keep painting its old numbers.
 				limitsByProvider.set(provider, isCodexLoginNeeded(err)
 					? { status: "error", windows: [], error: LIMITS_LOGIN_HINT }
 					: {
 						...loadingState,
 						status: "error",
-						failureAt: retryAt === undefined ? undefined : failureAt,
-						retryAt,
-						error: "usage unavailable",
+						failureAt: cached?.failureAt ?? (deadline.retryAt === undefined ? undefined : Date.now()),
+						retryAt: cached?.retryAt ?? deadline.retryAt,
+						retrySource: cached?.retrySource ?? deadline.retrySource,
+						error: err instanceof Error ? err.message : "usage unavailable",
 					});
 			})
 			.finally(() => {

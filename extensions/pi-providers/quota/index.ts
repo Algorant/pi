@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { BalanceInfo, MoneyLine, ProviderLimits, RateWindow, UsageProvider } from "./quota-service.ts";
-import { CACHE_TTL_MS, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, readCachedLimits, writeCachedLimits } from "./quota-service.ts";
+import { CACHE_TTL_MS, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, readCachedLimits, refreshLimitsProvider, writeCachedLimits } from "./quota-service.ts";
 import { isCodexLoginNeeded } from "./codex-auth.ts";
 import { fetchAntigravityLimits } from "../antigravity/quota.ts";
 export { fetchAntigravityLimits };
@@ -39,6 +39,10 @@ export type ProviderView = {
   /** The fetch failed because the limits-owned OpenAI sign-in is missing. */
   loginNeeded?: boolean;
   error?: string;
+  retryAt?: number;
+  retrySource?: "retry-after" | "local-backoff";
+  failureAt?: number;
+  contention?: boolean;
 };
 
 /** The credential source differs by provider kind: plan tokens vs registry API keys. */
@@ -80,6 +84,8 @@ export class LimitsController {
       writeCache?: (provider: LimitsProvider, data: ProviderLimits) => void;
       fetchers?: Partial<Record<LimitsProvider, (signal?: AbortSignal) => Promise<ProviderLimits | RateWindow[]>>>;
       now?: () => number;
+      maxAgeMs?: number;
+      forceProvider?: LimitsProvider;
     } = {},
   ) {
     const hasCredentials = deps.hasCredentials ?? ((provider: LimitsProvider) => provider === "openai" || hasUsageCredentials(provider as UsageProvider));
@@ -95,6 +101,9 @@ export class LimitsController {
         money: cached?.money ?? [],
         balance: cached?.balance,
         fetchedAt: cached?.fetchedAt,
+        retryAt: (cached as ReturnType<typeof readCachedLimits>)?.retryAt,
+        retrySource: (cached as ReturnType<typeof readCachedLimits>)?.retrySource,
+        failureAt: (cached as ReturnType<typeof readCachedLimits>)?.failureAt,
       });
     }
   }
@@ -123,22 +132,42 @@ export class LimitsController {
       try {
         const fetcher = this.deps.fetchers?.[provider];
         if (!fetcher) throw new Error(`no fetcher for ${provider}`);
-        // Codex Spark windows are omitted for the same reason as in the powerbar.
-        const raw = await fetcher(controller.signal);
-        const { windows, money, balance, planType } = Array.isArray(raw)
-          ? { windows: filterPowerbarWindows(raw), money: [], balance: undefined, planType: undefined }
-          : { windows: filterPowerbarWindows(raw.windows), money: raw.money ?? [], balance: raw.balance, planType: provider === "openai" ? raw.planType : undefined };
-        if (controller.signal.aborted) return;
-        this.views.set(provider, { provider, status: "ready", windows, money, balance, ...(planType ? { planType } : {}), fetchedAt: now() });
-        writeCache(provider, { windows, money, balance, ...(planType ? { planType } : {}) });
+        await refreshLimitsProvider(
+          provider,
+          () => fetcher(controller.signal),
+          (raw, fetchedAt) => {
+            // Codex Spark windows are omitted for the same reason as in the powerbar.
+            const { windows, money, balance, planType } = Array.isArray(raw)
+              ? { windows: filterPowerbarWindows(raw), money: [], balance: undefined, planType: undefined }
+              : { windows: filterPowerbarWindows(raw.windows), money: raw.money ?? [], balance: raw.balance, planType: provider === "openai" ? raw.planType : undefined };
+            if (controller.signal.aborted) return;
+            this.views.set(provider, { provider, status: "ready", windows, money, balance, ...(planType ? { planType } : {}), fetchedAt });
+            writeCache(provider, { windows, money, balance, ...(planType ? { planType } : {}) });
+          },
+          { maxAgeMs: this.deps.maxAgeMs, force: provider === this.deps.forceProvider, now, signal: controller.signal },
+        );
       } catch (error) {
         if (!controller.signal.aborted) {
           // An auth-invalid reading is unknown, not a stale reading: drop its numbers.
           const loginNeeded = isCodexLoginNeeded(error);
+          const blocked = error instanceof LimitsRefreshBlockedError;
+          const cached = error instanceof LimitsRefreshCachedError;
+          const contention = error instanceof LimitsRefreshContentionError;
+          const cache = blocked || cached ? error.cache : readCachedLimits(provider);
           const base = loginNeeded
             ? { provider, windows: [], money: [], fetchedAt: undefined, balance: undefined }
-            : previous;
-          this.views.set(provider, { ...base, provider, status: "error", loginNeeded, error: error instanceof Error ? error.message : "usage unavailable" });
+            : cache ? { ...previous, windows: cache.windows, fetchedAt: cache.fetchedAt, money: cache.money ?? [], balance: cache.balance } : previous;
+          this.views.set(provider, {
+            ...base,
+            provider,
+            status: cached ? "cached" : "error",
+            loginNeeded,
+            error: loginNeeded ? undefined : blocked ? "retry-not-before is active" : contention ? "refresh contention" : cached ? undefined : error instanceof Error ? error.message : "usage unavailable",
+            retryAt: cache?.retryAt,
+            retrySource: cache?.retrySource,
+            failureAt: cache?.failureAt,
+            contention,
+          });
         }
       } finally {
         this.controllers.delete(provider);

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -18,11 +18,13 @@ export type LimitState = {
 	status: "idle" | "loading" | "ready" | "error";
 	windows: RateWindow[];
 	fetchedAt?: number;
-	/** Last fetch attempt reserved by `limits --max-age`; cleared by the next success write. */
+	/** Last fetch attempt reserved before the fetch; cleared by the next success write. */
 	attemptedAt?: number;
+	/** Absolute retry deadline in epoch milliseconds, shared by CLI, overlay and powerbar. */
+	retryAt?: number;
+	retrySource?: "retry-after" | "local-backoff";
 	planType?: OpenAIPlanType;
 	failureAt?: number;
-	retryAt?: number;
 	error?: string;
 };
 
@@ -74,6 +76,7 @@ function migrateAntigravityCache(): void {
 
 const FAILURE_BACKOFF_MS = 5 * 60_000;
 const RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
+const LIMITS_LOCK_WAIT_SECONDS = 2;
 const API_TIMEOUT_MS = 10_000;
 const execFileAsync = promisify(execFile);
 export const POWERBAR_METER_WIDTH = 12;
@@ -289,6 +292,9 @@ export function readCachedLimits(provider: string): (LimitState & Pick<ProviderL
 			...(planType ? { planType } : {}),
 			fetchedAt: typeof parsed.fetchedAt === "number" ? parsed.fetchedAt : undefined,
 			attemptedAt: typeof parsed.attemptedAt === "number" ? parsed.attemptedAt : undefined,
+			failureAt: typeof parsed.failureAt === "number" ? parsed.failureAt : undefined,
+			retryAt: typeof parsed.retryAt === "number" ? parsed.retryAt : undefined,
+			retrySource: parsed.retrySource === "retry-after" || parsed.retrySource === "local-backoff" ? parsed.retrySource : undefined,
 		};
 	} catch {
 		return undefined;
@@ -311,9 +317,13 @@ function writeCacheFile(provider: string, content: object): void {
 
 export function writeCachedLimits(provider: string, data: ProviderLimits): void {
 	try {
+		const current = readCachedLimits(provider);
+		const deadline = current?.retryAt !== undefined && current.retryAt > Date.now()
+			? { retryAt: current.retryAt, retrySource: current.retrySource }
+			: {};
 		const { windows, money, balance } = data;
 		const planType = provider === "openai" ? parseOpenAIPlanType(data.planType) : undefined;
-		writeCacheFile(provider, { fetchedAt: Date.now(), windows, money, balance, ...(planType ? { planType } : {}) });
+		writeCacheFile(provider, { fetchedAt: Date.now(), windows, money, balance, ...(planType ? { planType } : {}), ...deadline });
 	} catch {
 		// Cache failures should not affect the UI.
 	}
@@ -335,7 +345,27 @@ export function reserveLimitsAttempt(provider: string, attemptedAt = Date.now())
 		money: current?.money,
 		balance: current?.balance,
 		...(provider === "openai" && current?.planType ? { planType: current.planType } : {}),
-		attemptedAt,
+		attemptedAt: Math.max(current?.attemptedAt ?? 0, attemptedAt),
+		...(current?.failureAt !== undefined ? { failureAt: current.failureAt } : {}),
+		...(current?.retryAt !== undefined ? { retryAt: current.retryAt, retrySource: current.retrySource } : {}),
+	});
+}
+
+function recordLimitsFailure(provider: string, failedAt: number, deadline: { retryAt?: number; retrySource?: "retry-after" | "local-backoff" }): void {
+	const current = readCachedLimits(provider);
+	const keepCurrentDeadline = current?.retryAt !== undefined && (deadline.retryAt === undefined || current.retryAt >= deadline.retryAt);
+	const retry = keepCurrentDeadline
+		? { retryAt: current.retryAt, retrySource: current.retrySource }
+		: deadline.retryAt === undefined ? {} : { retryAt: deadline.retryAt, retrySource: deadline.retrySource };
+	writeCacheFile(provider, {
+		fetchedAt: current?.fetchedAt,
+		windows: current?.windows ?? [],
+		money: current?.money,
+		balance: current?.balance,
+		...(provider === "openai" && current?.planType ? { planType: current.planType } : {}),
+		attemptedAt: Math.max(current?.attemptedAt ?? 0, failedAt),
+		failureAt: Math.max(current?.failureAt ?? 0, failedAt),
+		...retry,
 	});
 }
 
@@ -370,14 +400,111 @@ function createUsageHttpError(response: Response): UsageHttpError {
 	return new UsageHttpError(response.status, parseRetryAfter(response.headers.get("Retry-After")));
 }
 
-export function getUsageFailureRetryAt(error: unknown, failedAt = Date.now()): number | undefined {
+export function getUsageFailureDeadline(error: unknown, failedAt = Date.now()): { retryAt?: number; retrySource?: "retry-after" | "local-backoff" } {
 	// Missing or non-limits credentials resolve locally; a sign-in can appear at
 	// any later event, so it is retried rather than backed off.
-	if (error instanceof MissingUsageCredentialsError || error instanceof MissingCodexLoginError) return undefined;
-	if (error instanceof UsageHttpError && error.status === 429) {
-		return failedAt + Math.max(RATE_LIMIT_BACKOFF_MS, error.retryAfterMs ?? 0);
+	if (error instanceof MissingUsageCredentialsError || error instanceof MissingCodexLoginError) return {};
+	const localDeadline = failedAt + (error instanceof UsageHttpError && error.status === 429 ? RATE_LIMIT_BACKOFF_MS : FAILURE_BACKOFF_MS);
+	if (error instanceof UsageHttpError && error.status === 429 && error.retryAfterMs !== undefined) {
+		const observedDeadline = failedAt + error.retryAfterMs;
+		return observedDeadline > localDeadline
+			? { retryAt: observedDeadline, retrySource: "retry-after" }
+			: { retryAt: localDeadline, retrySource: "local-backoff" };
 	}
-	return failedAt + FAILURE_BACKOFF_MS;
+	return { retryAt: localDeadline, retrySource: "local-backoff" };
+}
+
+export function getUsageFailureRetryAt(error: unknown, failedAt = Date.now()): number | undefined {
+	return getUsageFailureDeadline(error, failedAt).retryAt;
+}
+
+export class LimitsRefreshBlockedError extends Error {
+	constructor(readonly cache: ReturnType<typeof readCachedLimits>) {
+		super("provider refresh is before retry-not-before");
+		this.name = "LimitsRefreshBlockedError";
+	}
+}
+
+export class LimitsRefreshContentionError extends Error {
+	constructor() {
+		super("provider refresh contention");
+		this.name = "LimitsRefreshContentionError";
+	}
+}
+
+export class LimitsRefreshLockError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "LimitsRefreshLockError";
+	}
+}
+
+export class LimitsRefreshCachedError extends Error {
+	constructor(readonly cache: ReturnType<typeof readCachedLimits>) {
+		super("provider cache is within max-age");
+		this.name = "LimitsRefreshCachedError";
+	}
+}
+
+/** A flock on the existing cache-directory inode; no lock file or durable state is created. */
+async function withLimitsCacheLock<T>(task: () => T | Promise<T>): Promise<T> {
+	const directory = join(homedir(), ".pi", "cache");
+	try {
+		mkdirSync(directory, { recursive: true });
+	} catch (error) {
+		throw new LimitsRefreshLockError(`Cannot prepare quota cache directory ${directory}: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	const release = await new Promise<() => void>((resolve, reject) => {
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn("flock", ["-x", "-w", String(LIMITS_LOCK_WAIT_SECONDS), "-E", "75", directory, "sh", "-c", "echo locked; exec cat"], { stdio: ["pipe", "pipe", "pipe"] });
+		} catch (error) {
+			reject(new LimitsRefreshLockError(`Cannot start flock for quota cache transaction: ${error instanceof Error ? error.message : String(error)}`));
+			return;
+		}
+		let settled = false;
+		let stderr = "";
+		const finish = (fn: () => void) => { if (settled) return; settled = true; fn(); };
+		child.stdout?.on("data", (chunk) => { if (String(chunk).includes("locked")) finish(() => resolve(() => child.stdin?.end())); });
+		child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+		child.on("error", (error) => finish(() => reject(new LimitsRefreshLockError(`Cannot start flock for quota cache transaction: ${error.message}`))));
+		child.on("close", (code, signal) => finish(() => reject(code === 75
+			? new LimitsRefreshContentionError()
+			: new LimitsRefreshLockError(`flock could not acquire quota cache transaction (${signal ?? code}): ${stderr.trim() || "no diagnostic output"}`))));
+	});
+	try { return await task(); } finally { release(); }
+}
+
+/** Eligibility plus reservation, provider I/O, and result merge are distinct phases. */
+export async function refreshLimitsProvider<T>(
+	provider: string,
+	fetch: () => Promise<T>,
+	onSuccess: (result: T, fetchedAt: number) => void,
+	options: { maxAgeMs?: number; force?: boolean; now?: () => number; signal?: AbortSignal } = {},
+): Promise<T> {
+	const now = options.now ?? Date.now;
+	if (options.signal?.aborted) throw options.signal.reason ?? new Error("provider refresh aborted");
+	await withLimitsCacheLock(() => {
+		if (options.signal?.aborted) throw options.signal.reason ?? new Error("provider refresh aborted");
+		const cache = readCachedLimits(provider);
+		if (cache?.retryAt !== undefined && cache.retryAt > now()) throw new LimitsRefreshBlockedError(cache);
+		if (options.maxAgeMs && !options.force && cache?.fetchedAt !== undefined && cache.fetchedAt <= now() && now() - cache.fetchedAt < options.maxAgeMs) {
+			throw new LimitsRefreshCachedError(cache);
+		}
+		reserveLimitsAttempt(provider, now());
+	});
+	if (options.signal?.aborted) throw options.signal.reason ?? new Error("provider refresh aborted");
+	let result: T;
+	try {
+		result = await fetch();
+	} catch (error) {
+		if (!options.signal?.aborted && !isCodexLoginNeeded(error)) {
+			await withLimitsCacheLock(() => recordLimitsFailure(provider, now(), getUsageFailureDeadline(error, now())));
+		}
+		throw error;
+	}
+	if (!options.signal?.aborted) await withLimitsCacheLock(() => onSuccess(result, now()));
+	return result;
 }
 
 /**
@@ -385,11 +512,11 @@ export function getUsageFailureRetryAt(error: unknown, failedAt = Date.now()): n
  * a failed sign-in or a 401/403 removes only the `openai` cache. Other providers
  * keep their caches and stale-high policy.
  */
-function clearCachedLimits(provider: string): void {
+async function clearCachedLimits(provider: string): Promise<void> {
 	const cachePath = CACHE_PATHS[provider];
 	if (!cachePath) return;
 	try {
-		rmSync(cachePath, { force: true });
+		await withLimitsCacheLock(() => rmSync(cachePath, { force: true }));
 	} catch {
 		// A cache that cannot be removed is still never treated as authority here.
 	}
@@ -399,7 +526,7 @@ export async function fetchCodexPlanLimits(signal?: AbortSignal): Promise<Provid
 	try {
 		return await fetchCodexLimitsOnce(signal);
 	} catch (error) {
-		if (isCodexLoginNeeded(error)) clearCachedLimits("openai");
+		if (isCodexLoginNeeded(error)) await clearCachedLimits("openai");
 		throw error;
 	}
 }
