@@ -89,7 +89,7 @@ export type TemporaryAgencySettings = { review?: "paused" };
 export type QuotaHoldRole = ModelSetRole;
 export type QuotaHolds = Readonly<Partial<Record<QuotaHoldRole, string>>>;
 
-function validHoldExpiry(value: unknown): value is string {
+function validUtcTimestamp(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value)) return false;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 19) === value.slice(0, 19);
@@ -127,7 +127,7 @@ export function quotaHolds(): QuotaHolds {
   for (const key of Object.keys(values)) {
     if (!(MODEL_SET_ROLES as readonly string[]).includes(key)) throw new Error(`${path}: "pi-agency-holds" has unknown role "${key}".`);
     const until = values[key];
-    if (!validHoldExpiry(until)) {
+    if (!validUtcTimestamp(until)) {
       throw new Error(`${path}: "pi-agency-holds".${key}.until must be an ISO UTC timestamp.`);
     }
   }
@@ -138,4 +138,64 @@ export function quotaHolds(): QuotaHolds {
 export function holdActive(role: QuotaHoldRole, now: number, holds: QuotaHolds): boolean {
   const until = holds[role];
   return typeof until === "string" && Date.parse(until) > now;
+}
+
+/**
+ * A temporary per-window quota limit: a number in (0, 1] replaces the fixed limit
+ * (1 allows everything below 100%), `null` bypasses that window, and `until` is the
+ * ISO UTC instant it stops applying.
+ */
+export type QuotaLimitOverride = { limit: number | null; until: string };
+export type QuotaOverrides = Readonly<Record<string, Readonly<Record<string, QuotaLimitOverride>>>>;
+
+/** The limits meters a cache reading can name; an override key is one of these. */
+const QUOTA_METERS = ["anthropic", "openai", "xai", "opencode-go", "google-antigravity"] as const;
+/** The provider-wide window labels setQuota knows; an override window is one of these. */
+const QUOTA_WINDOW_LABELS = ["5h", "Day", "Week", "Month"] as const;
+
+/**
+ * The optional machine-local `"pi-agency-quota-overrides"` section of the same
+ * settings.json, an independent top-level key so older readers (which reject
+ * unknown keys under `"pi-agency"`) keep working. Shape:
+ * `{ <limits meter>: { <window label>: { limit: number in (0,1] | null, until: ISO UTC } } }`.
+ * Every malformed entry fails here, naming its path, never silently; expired
+ * entries stay valid and are ignored by activeQuotaOverride().
+ */
+export function quotaOverrides(): QuotaOverrides {
+  const path = localSettingsPath();
+  const text = settingsText(path);
+  if (text === undefined) return {};
+  const settings: unknown = JSON.parse(text);
+  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) throw new Error(`${path}: settings must be an object.`);
+  const section = (settings as Record<string, unknown>)["pi-agency-quota-overrides"];
+  if (section === undefined) return {};
+  if (typeof section !== "object" || section === null || Array.isArray(section)) throw new Error(`${path}: "pi-agency-quota-overrides" must be an object.`);
+  const overrides: Record<string, Record<string, QuotaLimitOverride>> = {};
+  for (const [meter, windows] of Object.entries(section as Record<string, unknown>)) {
+    if (!(QUOTA_METERS as readonly string[]).includes(meter)) throw new Error(`${path}: "pi-agency-quota-overrides" has unknown meter "${meter}" (known: ${QUOTA_METERS.join(", ")}).`);
+    if (typeof windows !== "object" || windows === null || Array.isArray(windows)) throw new Error(`${path}: "pi-agency-quota-overrides".${meter} must be an object.`);
+    const entries: Record<string, QuotaLimitOverride> = {};
+    for (const [label, value] of Object.entries(windows as Record<string, unknown>)) {
+      const at = `"pi-agency-quota-overrides".${meter}.${label}`;
+      if (!(QUOTA_WINDOW_LABELS as readonly string[]).includes(label)) throw new Error(`${path}: ${at} has unknown window (known: ${QUOTA_WINDOW_LABELS.join(", ")}).`);
+      if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${path}: ${at} must be an object with limit and until.`);
+      for (const key of Object.keys(value)) {
+        if (key !== "limit" && key !== "until") throw new Error(`${path}: ${at} has unknown key "${key}" (known: limit, until).`);
+      }
+      const { limit, until } = value as Record<string, unknown>;
+      if (limit !== null && !(typeof limit === "number" && Number.isFinite(limit) && limit > 0 && limit <= 1)) {
+        throw new Error(`${path}: ${at}.limit must be a number in (0, 1] or null.`);
+      }
+      if (!validUtcTimestamp(until)) throw new Error(`${path}: ${at}.until must be an ISO UTC timestamp.`);
+      entries[label] = { limit: limit as number | null, until };
+    }
+    overrides[meter] = entries;
+  }
+  return overrides;
+}
+
+/** Pure expiry check: malformed overrides are rejected by quotaOverrides() before reaching this function. */
+export function activeQuotaOverride(meter: string, label: string, now: number, overrides: QuotaOverrides): QuotaLimitOverride | undefined {
+  const entry = overrides[meter]?.[label];
+  return entry !== undefined && Date.parse(entry.until) > now ? entry : undefined;
 }

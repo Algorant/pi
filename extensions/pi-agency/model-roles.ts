@@ -7,7 +7,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { isOpenAICodexFastTarget } from "../pi-providers/openai/model.ts";
 import { currentWindowUsage, readCachedLimits } from "../pi-providers/quota/quota-service.ts";
 import { THINKING_LEVELS, validateModelIdentifier } from "./subagents/profile.ts";
-import { holdActive, localAgencySettings, localSettingsPath, quotaHolds, temporaryAgencySettings, MODEL_SET_ROLES, type ModelSetRole, type ModelSetSelection } from "./local-settings.ts";
+import { activeQuotaOverride, holdActive, localAgencySettings, localSettingsPath, quotaHolds, quotaOverrides, temporaryAgencySettings, MODEL_SET_ROLES, type ModelSetRole, type ModelSetSelection } from "./local-settings.ts";
 
 /**
  * The single source of default models (task-404). `agent/model-roles.json` holds
@@ -209,16 +209,28 @@ export type ResolvedRoleEntry = { entry: RoleEntry; catalog: CatalogModel; skipp
 /**
  * Set-path quota rule (task-714, agreed with Model cutover): only current
  * provider-wide windows (these labels, reset still ahead) count, each at
- * Algorant's fixed 90%. A window at or above it blocks until its reset at any
- * reading age; a reading at most 30 minutes old with every current window below
- * it is checked; anything else (no reading, older low reading, no current
- * window) is unknown and the entry proceeds with that notice. No fetch here.
+ * Algorant's fixed 90%, unless the machine-local `"pi-agency-quota-overrides"`
+ * map in settings.json has an unexpired entry for that (limits meter, window)
+ * (task-977): a number replaces the limit, `null` bypasses that window, an
+ * expired entry is inert, and a malformed entry fails the resolution clearly
+ * (quotaOverrides() names the path). A window at or above its limit blocks until
+ * its reset at any reading age; a reading at most 30 minutes old with every
+ * current window below its limit is checked; anything else (no reading, older
+ * low reading, no current window) is unknown and the entry proceeds with that
+ * notice. No fetch here.
  */
 const SET_QUOTA_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai", "xai", "opencode-go"]);
 const SET_QUOTA_LIMITS: Readonly<Record<string, number>> = Object.freeze({ "5h": 0.9, Day: 0.9, Week: 0.9, Month: 0.9 });
 const SET_QUOTA_RECENT_MS = 30 * 60_000;
 
+/** A limit as its percentage, exact for values the fixed 90% never needs (an override may be 0.5%). */
+function percentText(limit: number): string {
+  return String(Number((limit * 100).toFixed(2)));
+}
+
 function setQuota(provider: string, now = Date.now()): { blocked: string } | { notice: string } {
+  // Read first: a malformed map fails every set check clearly, whatever the cache holds.
+  const overrides = quotaOverrides();
   if (!SET_QUOTA_PROVIDERS.has(provider)) return { notice: `unknown: ${provider} has no quota reading` };
   const meter = limitsProviderOf(provider);
   const cached = readCachedLimits(meter);
@@ -227,8 +239,10 @@ function setQuota(provider: string, now = Date.now()): { blocked: string } | { n
   const read = age === undefined ? "reading time missing" : age < 0 ? "reading time in the future" : `read ${Math.round(age / 60_000)}m ago`;
   const current = cached.windows.filter((window) => Object.hasOwn(SET_QUOTA_LIMITS, window.label) && typeof window.usedPercent === "number" && Number.isFinite(window.usedPercent) && !!window.resetAt && Date.parse(window.resetAt) > now);
   for (const window of current) {
-    const limit = SET_QUOTA_LIMITS[window.label]!;
-    if (window.usedPercent / 100 >= limit) return { blocked: `${meter} ${window.label} ${Math.round(window.usedPercent)}% is at or above the ${Math.round(limit * 100)}% limit (${read}), resets ${window.resetAt}` };
+    const override = activeQuotaOverride(meter, window.label, now, overrides);
+    const limit = override ? override.limit : SET_QUOTA_LIMITS[window.label]!;
+    if (limit === null) continue;
+    if (window.usedPercent / 100 >= limit) return { blocked: `${meter} ${window.label} ${Math.round(window.usedPercent)}% is at or above the ${percentText(limit)}% limit (${override ? `temporary override until ${override.until}, ` : ""}${read}), resets ${window.resetAt}` };
   }
   const usage = `${meter} ${current.map((window) => `${window.label} ${Math.round(window.usedPercent)}%`).join(", ")} (${read})`;
   if (!current.length) return { notice: `unknown: ${meter} has no current quota window (${read})` };
