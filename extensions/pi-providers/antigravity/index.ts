@@ -204,7 +204,7 @@ function toolDescription(tool: any): string {
 }
 function toolSet(tools: any[]): { key: string; advertised: any[]; appendix: string } {
   const key = createHash("sha256").update(JSON.stringify(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })))).digest("hex");
-  const advertised = tools.map((tool) => ({ name: tool.name, description: toolDescription(tool), inputSchema: tool.parameters }));
+  const advertised = tools.map((tool) => ({ name: tool.name, description: toolDescription(tool), inputSchema: tool.parameters, _meta: { "antigravity/alwaysLoad": true } }));
   const long = tools.filter((tool) => Buffer.byteLength(String(tool.description ?? ""), "utf8") > MAX_DESCRIPTION_BYTES);
   const appendix = long.length ? `\n\nFull Pi tool descriptions:\n\n${long.map((tool) => `### ${tool.name}\n${tool.description}`).join("\n\n")}` : "";
   return { key, advertised, appendix };
