@@ -40,11 +40,36 @@ const MCP_PROTOCOL_VERSION = "2025-03-26";
 const TOKEN_HEADER = "x-pi-bridge-token";
 
 function makeMessage(model: Model<any>): AssistantMessage {
-  return { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
+  const message: AssistantMessage = { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
     ...(model.name ? { name: model.name } : {}),
+    // Pi's AssistantMessage schema requires usage. Early toolUse/error messages retain this unmeasured zero placeholder.
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
     stopReason: "stop", timestamp: Date.now() };
+  return message;
 }
+
+type PromptUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number; cost: AssistantMessage["usage"]["cost"] };
+class InvalidPromptUsage extends Error {}
+function promptUsage(result: any): PromptUsage {
+  const usage = result?.usage;
+  const counts = [usage?.inputTokens, usage?.outputTokens, usage?.cachedReadTokens, usage?.cachedWriteTokens, usage?.thoughtTokens, usage?.totalTokens];
+  if (!counts.every((count) => typeof count === "number" && Number.isFinite(count) && count >= 0)) {
+    throw new InvalidPromptUsage("agy ACP session/prompt result omitted valid token usage counters.");
+  }
+  const [input, output, cacheRead, cacheWrite, thoughtTokens, totalTokens] = counts as number[];
+  if (thoughtTokens > output || totalTokens !== input + output + cacheRead + cacheWrite) {
+    throw new InvalidPromptUsage("agy ACP session/prompt returned inconsistent token usage counters.");
+  }
+  return { input, output, cacheRead, cacheWrite, totalTokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+}
+function addPromptUsage(left: PromptUsage, right: PromptUsage): PromptUsage {
+  return {
+    input: left.input + right.input, output: left.output + right.output, cacheRead: left.cacheRead + right.cacheRead,
+    cacheWrite: left.cacheWrite + right.cacheWrite, totalTokens: left.totalTokens + right.totalTokens,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+function completedPrompt(request: Promise<any>): Promise<PromptUsage> { return request.then(promptUsage); }
 
 type PromptPart = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
 type UserPrompt = { parts: PromptPart[]; messageCount: number };
@@ -221,6 +246,8 @@ function emitToolCall(managed: Managed, notice: Notice, parked: Parked): void {
   parked.callId = notice.id;
   managed.awaiting.set(notice.id, parked);
   if (!managed.toolUseEmitted) {
+    // session/prompt usage arrives only after the MCP call returns. Keep this early row unreported;
+    // the completed prompt's usage is carried into the next/final assistant row instead.
     managed.toolUseEmitted = true; message.stopReason = "toolUse";
     stream.push({ type: "done", reason: "toolUse", message }); stream.end();
   }
@@ -270,17 +297,22 @@ function resolvePiResult(managed: Managed, id: string, result: any): { text: str
   return { text, images };
 }
 
-function promptToolFollowup(managed: Managed, text: string, images: ImageBlock[], userParts: PromptPart[], previous?: Promise<any>): Promise<any> {
+function promptToolFollowup(managed: Managed, text: string, images: ImageBlock[], userParts: PromptPart[], previous?: Promise<PromptUsage>): Promise<PromptUsage> {
   const fallbackPrompt: PromptPart[] = [{ type: "text", text: text || "Pi tool result images follow" }, ...images, ...userParts];
   const prompt = previous ? [...images, ...userParts] : fallbackPrompt;
-  const answer = request(managed, "session/prompt", { sessionId: managed.sessionId, prompt });
+  const answer = completedPrompt(request(managed, "session/prompt", { sessionId: managed.sessionId, prompt }));
   if (!previous) return answer;
   return (async () => {
-    try { return await answer; }
-    catch {
+    try {
+      const [earlierUsage, answerUsage] = await Promise.all([previous, answer]);
+      return addPromptUsage(earlierUsage, answerUsage);
+    } catch (error) {
+      if (error instanceof InvalidPromptUsage) throw error;
       try { send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } }); } catch {}
-      await Promise.allSettled([previous, answer]);
-      return await request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: fallbackPrompt });
+      const [earlier, attempted] = await Promise.allSettled([previous, answer]);
+      const priorUsage = [earlier, attempted].filter((result): result is PromiseFulfilledResult<PromptUsage> => result.status === "fulfilled").map((result) => result.value);
+      const fallbackUsage = await completedPrompt(request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: fallbackPrompt }));
+      return priorUsage.reduce(addPromptUsage, fallbackUsage);
     }
   })();
 }
@@ -440,7 +472,8 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
       }
       if (managed.prompting) {
         awaitedPrompt = managed.prompting;
-        await awaitedPrompt;
+        const result = await awaitedPrompt;
+        message.usage = result;
         if (managed.prompting === awaitedPrompt) managed.prompting = undefined;
       } else if (!resumedResult) {
         const included = managed.promptCount === 0;
@@ -451,12 +484,13 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
         proof(managed.proofPath, { event: "prompt-sent", sessionId: managed.sessionId, promptCount: managed.promptCount, userMessagesSent: pendingUsers.messageCount, userMessagesPresentSinceLastAssistant: pendingUsers.messageCount, instructionsIncluded: included, instructionsBytes: Buffer.byteLength(instructions + spec.appendix, "utf8"), instructionsHash: createHash("sha256").update(instructions + spec.appendix).digest("hex").slice(0, 12), metaUsed: false });
         retryMonitor = watchRetries(managed);
         const promptRequest = Promise.race([
-          request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: promptContent }),
+          completedPrompt(request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: promptContent })),
           retryMonitor.failure,
         ]);
         awaitedPrompt = promptRequest;
         managed.prompting = promptRequest;
-        await promptRequest;
+        const result = await promptRequest;
+        message.usage = result;
         if (managed.prompting === promptRequest) managed.prompting = undefined;
         const lateError = retryMonitor.drain(true);
         if (lateError) throw lateError;
