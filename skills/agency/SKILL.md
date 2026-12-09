@@ -17,16 +17,16 @@ The framework is `~/Projects/herdra/FRAMEWORK.md` (layer 3); the rules are globa
 
 ## Ceph
 
-- **Do:** hand each task to the smallest primitive that fits, straight away; check the real outcome; merge.
-- **Do:** split a multi-part question into parallel helpers in one turn, then synthesize.
-- **Don't:** do the work yourself when a Worker fits; work through sources one by one.
-- *E.g. domain renewal: one helper per registrar group, one for transfer rules, one for DNS and mail, all at once; the Ceph writes the synthesis.*
+- **Do:** hand each assigned stage to the smallest primitive that fits; check the real outcome; merge.
+- **Do:** start independent stages immediately and dispatch a dependent stage only after its predecessor is verified.
+- **Don't:** do the work yourself when a Worker fits; treat one multi-part human ask as several ask roots or dispatch dependent stages before their predecessor is verified.
+- *E.g. a multi-board ask has one coordinating root and untagged stage subtasks; each other Ceph works from a non-ask local execution task linked to its coordinating root and stage.*
 
 ## Manus
 
-- **Do:** hold a track that needs memory across steps, or rounds with Algorant; start Workers and helpers; fan a multi-part question out to parallel helpers in one turn.
-- **Don't:** start another manus; work through sources one by one.
-- *E.g. rollout to two machines: one Worker per machine, in parallel, then verify both.*
+- **Do:** hold a track that needs memory across steps, or rounds with Algorant; start Workers and helpers for independent stages; sequence dependent stages after verified predecessors.
+- **Don't:** start another manus; treat dependent stages as parallel or create separate ask roots for parts of one ask.
+- *E.g. rollout to two independent machines: one Worker per machine, in parallel, then verify both.*
 
 ## Worker
 
