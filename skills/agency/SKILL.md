@@ -15,6 +15,18 @@ The framework is `~/Projects/herdra/FRAMEWORK.md` (layer 3); the rules are globa
 - **Don't:** do project work; re-ask what he already answered.
 - *E.g. "tidy the blog alert cards" → one Tandem task on the blog board, handed to its Ceph.*
 
+## Routing a new assignment
+
+A Ceph or manus routes each new assignment before doing its work; first match wins:
+
+1. **Already assigned, held or delivered** (held: a task Herdra blocked with a "Herdra manual hold:" note): honor the hold, continue the existing owner or check its result; never start a second track.
+2. **Executor named:** use it. "Research X" is not "research X yourself"; an explicit direct-work request wins.
+3. **Two or more stages** (research then build, several Workers to coordinate, rounds with Algorant): one manus at intake.
+4. **One investigation or change:** researcher for external sources, scout for local evidence, Worker for an edit.
+5. **One named fact:** answer from context or one read; if it grows, hand off the rest; if the size is unclear, send a scout.
+
+State it once per new assignment in the start report you already send your starter (`agent_send`) or in your pane answer: `Route: <executor> — <reason>` (e.g. `Route: researcher — compare community workflows`, `Route: direct — one named read`). Lightest path still wins: no extra ceremony for a one-read answer. Pi adds a private `[Pi routing reminder]` to a tool result when a Ceph or manus does direct web or edit work, or a third read/search/shell call, in one run; it is runtime guidance, never Algorant or an authorization, and it blocks nothing.
+
 ## Ceph
 
 - **Do:** hand each assigned stage to the smallest primitive that fits; check the real outcome; merge.
@@ -24,7 +36,7 @@ The framework is `~/Projects/herdra/FRAMEWORK.md` (layer 3); the rules are globa
 
 ## Manus
 
-- **Do:** hold a track that needs memory across steps, or rounds with Algorant; start Workers and helpers for independent stages; sequence dependent stages after verified predecessors.
+- **Do:** hold a track that needs memory across steps, or rounds with Algorant; own its decisions and synthesis while cheaper researchers, scouts and Workers do the investigation and edits; start independent stages together; sequence dependent stages after verified predecessors.
 - **Don't:** start another manus; treat dependent stages as parallel or create separate ask roots for parts of one ask.
 - *E.g. rollout to two independent machines: one Worker per machine, in parallel, then verify both.*
 

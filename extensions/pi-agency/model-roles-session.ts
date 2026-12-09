@@ -100,14 +100,25 @@ function formatHoldUntil(until: string, now = new Date()): string {
  * then left unmanaged and every automatic path below skips it — no legacy orchestrator fallback,
  * no startup application, no reconciliation, no quota cutover, no 429 switch.
  */
-async function identity(): Promise<{ role: Role; managed: boolean; exempt?: boolean }> {
+type Identity = { role: Role; managed: boolean; exempt?: boolean; delegator?: Delegator };
+async function identity(): Promise<Identity> {
   if (!process.env.HC_TERMINAL_ID) return { role: "orchestrator", managed: false };
   const terminal = await hcJson(["get", process.env.HC_TERMINAL_ID]);
   if (terminal.name === "herdra") return { role: "herdra", managed: false, exempt: true };
   const kind = terminal.labels?.[KIND_KEY] ?? terminalWho(terminal).kind;
-  if (kind === "manus") return { role: "manus", managed: true };
-  return { role: "orchestrator", managed: kind === "ceph" };
+  const starter = typeof terminal.labels?.starter === "string" ? terminal.labels.starter : undefined;
+  if (kind === "manus") return { role: "manus", managed: true, delegator: { kind: "manus", starter } };
+  return { role: "orchestrator", managed: kind === "ceph", delegator: kind === "ceph" ? { kind: "ceph", starter } : undefined };
 }
+
+/**
+ * The delegating long-lived actor of this session (a Ceph or a manus), read from the one native
+ * identity lookup each session start makes, explicit-model launches included. Herdra, Workers,
+ * helpers and plain Pis have none. delegation.ts reads it; it never affects model handling.
+ */
+export type Delegator = { kind: "ceph" | "manus"; starter?: string };
+let delegator: Delegator | undefined;
+export const sessionDelegator = (): Delegator | undefined => delegator;
 
 export function registerOrchestratorModel(pi: ExtensionAPI): void {
   let refusal: string | undefined;
@@ -148,8 +159,17 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
     baseline = undefined;
     reconciliationOwed = false;
     notices.clear();
+    delegator = undefined;
     if (ctx.mode !== "tui") return;
     if (hcProfileRequested()) return;
+    // One awaited native identity lookup per session start, before the explicit-model branch so an
+    // explicit-pair Ceph or manus still gets delegation routing; that branch's model handling is
+    // unchanged. A Worker has no delegator. An unreadable identity leaves the session unmanaged.
+    let who: Identity | undefined;
+    if (!workerContextRequested()) {
+      try { who = await identity(); } catch { who = undefined; }
+      delegator = who?.delegator;
+    }
     // An explicit per-launch pair (task-851) is exact: this session is never role-managed, so no
     // startup replacement, pre-turn quota move or 429 switch can change it. A start that did not
     // retain it refuses every run instead of continuing on another model.
@@ -178,15 +198,12 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
     // Identity is read first, and it reads only the terminal: the authoritative native name, no
     // label/kind interpretation and no settings file. A malformed "pi-agency" section therefore
     // cannot turn into a startup refusal or a model change for the brain.
-    try {
-      const who = await identity();
-      // Identity is read on every start (startup, new, resume, reload), so a long-lived Pi
-      // that was already running when this shipped still gets the gate.
+    // Identity is read on every start (startup, new, resume, reload), so a long-lived Pi
+    // that was already running when this shipped still gets the gate. An unreadable role fact
+    // leaves this session unmanaged; the startup application below reports the same failure once.
+    if (who) {
       exempt = who.exempt === true;
       actor = who.managed ? { role: who.role } : undefined;
-    } catch {
-      // An unreadable role fact leaves this session unmanaged; the startup application below
-      // reports the same failure once, as before.
     }
     // An exempt brain (Herdra's) owns its model outright and is done here: `refusal`, `actor`,
     // `baseline`, the reconciliation and the notices were just cleared above on this same start,

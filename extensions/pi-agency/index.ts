@@ -3,6 +3,7 @@ import { registerNstarHistory } from "./nstar-history.ts";
 import { registerNstar } from "./nstar.ts";
 import { registerOrchestratorModel } from "./model-roles-session.ts";
 import { registerExplicitModelFlag } from "./launch-model.ts";
+import { registerDelegation } from "./delegation.ts";
 import registerNoSleep from "./conduct.ts";
 import { registerTaskMove } from "./task-move.ts";
 
@@ -16,6 +17,7 @@ export default function piAgency(pi: ExtensionAPI): void {
   registerNstar(pi);
   registerNstarHistory(pi);
   registerOrchestratorModel(pi);
+  registerDelegation(pi);
   registerNoSleep(pi);
   registerTaskMove(pi);
 }
