@@ -77,7 +77,10 @@ app space (Herdra, a Ceph or a manus; `hc get` shows no parent and a
 its window calls `ctx.compact()`. It adds no instructions and injects nothing:
 pi-agency's nstar is the only post-compaction injector (its block plus this
 terminal's open inbox items). The inbox holds delivery during any compaction;
-a failed attempt is retried only after the context grows. Pi's native
+a failed attempt is retried only after the context grows. On Neon
+(`google-antigravity`) the meter is chars/4 over the rebuilt Pi tree, since Pi's
+usage rows there are summed spend; the summary comes from a non-Neon model
+(`pi-providers/antigravity/index.ts`). Pi's native
 auto-compaction remains the backstop. No working-token cap or model/window
 setting is introduced.
 

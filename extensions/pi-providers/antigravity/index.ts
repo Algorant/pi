@@ -12,7 +12,8 @@ import {
   type SimpleStreamOptions,
   type TranscriptContext,
 } from "@earendil-works/pi-ai/compat";
-import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { compact, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { resolveRoleEntry } from "../../pi-agency/model-roles.ts";
 import { discoverModels } from "./models.ts";
 
 type Rpc = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: any; result?: any; error?: any };
@@ -538,6 +539,25 @@ export default async function registerAntigravity(pi: ExtensionAPI): Promise<voi
     activePiSession = ctx.sessionManager.getSessionId();
     activePiNotify = (message) => ctx.ui.notify(message, "warning");
     if (discoveryError) activePiNotify(discoveryError);
+  });
+  // task-976: a Neon session's Pi tree is summarised by the subagent role's direct model, never through
+  // streamSimple (that would replace the live agy session). Any failure cancels; Pi's default path is Neon itself.
+  pi.on("session_before_compact", async (event, ctx) => {
+    if (ctx.model?.provider !== PROVIDER) return undefined;
+    const cancel = (reason: string) => {
+      if (!event.signal.aborted && ctx.hasUI) ctx.ui.notify(`Neon compaction cancelled: ${reason}`, "error");
+      return { cancel: true as const };
+    };
+    try {
+      const { entry, catalog } = resolveRoleEntry("subagent", ctx.modelRegistry);
+      const auth = await ctx.modelRegistry.getApiKeyAndHeaders(catalog);
+      if (!auth.ok || !auth.apiKey) return cancel(`no credentials for ${catalog.provider}`);
+      const model = auth.baseUrl ? { ...catalog, baseUrl: auth.baseUrl } : catalog;
+      const compaction = await compact(event.preparation, model, auth.apiKey, auth.headers as Record<string, string> | undefined, event.customInstructions, event.signal, entry.thinking, undefined, auth.env);
+      return { compaction };
+    } catch (error) {
+      return cancel(error instanceof Error ? error.message.split("\n")[0]! : String(error));
+    }
   });
   pi.on("session_shutdown", () => { for (const managed of MANAGED.values()) { proof(managed.proofPath, { event: "teardown-requested", sessionId: managed.sessionId, promptCount: managed.promptCount }); close(managed); } MANAGED.clear(); activePiSession = undefined; });
 }
