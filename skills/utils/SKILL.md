@@ -153,14 +153,36 @@ PAT renewal go through one reviewed temporary script per job (load the
   helper on `PATH`.
 - For credential operations requiring a genuine operator handoff, take values
   only through hidden prompts and create items from an in-memory JSON template
-  on stdin. Never `pass-cli item update --field password=…` (the value lands in
-  process arguments).
+  on stdin. Before writing, distinguish a new item from an update: if the
+  target already exists, do not create a duplicate or overwrite it by
+  assumption. Update only when Algorant has authorized that exact replacement
+  and the installed CLI is confirmed to support a secret-safe stdin update
+  path. Otherwise stop and report the unsupported operation without values;
+  never fall back to manual UI entry, argv, or delete-and-recreate. Never
+  `pass-cli item update --field password=…` (the value lands in process
+  arguments).
 - Confirm before the first change and before anything destructive (default
   No); check what is already done so a rerun is safe.
 - For credential operations requiring a genuine operator handoff, under
   `HC_TERMINAL_ID` hand it to native `scriptify`; the exit code returns through
   the inbox. Verify the effect value-free, then delete the credential handoff
-  script.
+  script. Never tell Algorant to create or edit an item manually in Proton Pass
+  UI.
+- **Cross-host personal Pass handoff:** a remote agent that needs an item
+  written with Algorant's personal `pass-cli` session must not try to use that
+  session on its host, copy/sign in there, or substitute the read-only agent
+  PAT. It sends Herdra the nonsecret purpose, approved destination metadata
+  (vault, item title, fields and requested operation), and source instructions
+  telling Algorant where to obtain the value. Herdra routes this to an
+  authorized Pi on workstation, which prepares and reviews the script in its own
+  desktop work tab and launches the native Scriptify runner there. The runner
+  tells Algorant where to obtain the value, reads it through a hidden prompt,
+  and writes an in-memory JSON item template on stdin to the authenticated
+  personal `pass-cli`. No secret may appear in arguments, chat, script files,
+  logs or receipts. Verify success without revealing the value and return the
+  outcome to the requesting agent. Preserve the approved vault/item layout;
+  pause for Algorant if the requested layout or an overwrite requires a
+  reserved decision.
 
 ### Agent delegation
 
