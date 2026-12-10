@@ -22,7 +22,8 @@ function buildTaskMoveBox({ args, result, options, theme, text, pending, error, 
   const failed = Boolean(error) || details.ok === false;
   const status = pending ? "running" : failed ? "failed" : "done";
   const action = stringValue(args.action) || "task";
-  const actionLabel = action === "review" && args.decision === "action" ? "review · Action" : action;
+  const decision = stringValue(args.decision);
+  const actionLabel = action === "review" && decision ? `review · ${decision.charAt(0).toUpperCase()}${decision.slice(1)}` : action;
   const task = stringValue(args.task);
   const sections = [];
   if (!pending && (failed || options.expanded)) {

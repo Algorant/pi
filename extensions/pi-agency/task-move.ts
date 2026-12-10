@@ -19,7 +19,7 @@ export type TaskMoveInput = {
   task?: string;
   self?: "self";
   assignee?: string;
-  decision?: "approve" | "decide" | "look" | "final" | "action";
+  decision?: "approve" | "decide" | "look" | "final" | "action" | "plan";
   question?: string;
   questionId?: string;
   answer?: "reply" | "decline" | "accept";
@@ -116,7 +116,7 @@ export function registerTaskMove(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "task_move",
     label: "Task Move",
-    description: "Move a root task through Herdra's task lifecycle. Calls the Herdra CLI only; it does not write Tandem. start creates with board+route+title+body, routes an existing task with board+task+route (route self needs no assignee), or claims a Worker/manus task with board+task+self+assignee pi:<slug>. review uses board+task+decision+question (decision includes action); withdraw uses board+task+questionId+reason; answer uses board+task+questionId+answer+note and optional trailing feedback; hold uses board+task+reason; resume uses board+task; complete uses board+task+checkedResult. Root task ids only; subtasks fail. Hold/resume do not send inbox requests. Nonzero CLI exits are reported without retry. Inherits HC_TERMINAL_ID; cwd is not authority.",
+    description: "Move a root task through Herdra's task lifecycle. Calls the Herdra CLI only; it does not write Tandem. start creates with board+route+title+body, routes an existing task with board+task+route (route self needs no assignee), or claims a Worker/manus task with board+task+self+assignee pi:<slug>. review uses board+task+decision+question (decision is approve, decide, look, final, action or plan); withdraw uses board+task+questionId+reason; answer uses board+task+questionId+answer+note and optional trailing feedback; hold uses board+task+reason; resume uses board+task; complete uses board+task+checkedResult. Root task ids only; subtasks fail. Hold/resume do not send inbox requests. Nonzero CLI exits are reported without retry. Inherits HC_TERMINAL_ID; cwd is not authority.",
     promptSnippet: "Move a root task through Herdra's task lifecycle without writing Tandem directly.",
     promptGuidelines: ["Use task_move for Herdra-owned task lifecycle operations; do not write Tandem directly for these transitions."],
     parameters: Type.Object({
@@ -128,7 +128,7 @@ export function registerTaskMove(pi: ExtensionAPI): void {
       task: Type.Optional(Type.String({ pattern: taskIdPattern })),
       self: Type.Optional(Type.Literal("self")),
       assignee: Type.Optional(Type.String({ pattern: assigneePattern })),
-      decision: Type.Optional(Type.Union([Type.Literal("approve"), Type.Literal("decide"), Type.Literal("look"), Type.Literal("final"), Type.Literal("action")])),
+      decision: Type.Optional(Type.Union([Type.Literal("approve"), Type.Literal("decide"), Type.Literal("look"), Type.Literal("final"), Type.Literal("action"), Type.Literal("plan")])),
       question: Type.Optional(Type.String({ minLength: 1 })),
       questionId: Type.Optional(Type.String({ minLength: 1 })),
       answer: Type.Optional(Type.Union([Type.Literal("reply"), Type.Literal("decline"), Type.Literal("accept")])),
