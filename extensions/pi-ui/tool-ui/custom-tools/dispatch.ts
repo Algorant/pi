@@ -140,7 +140,6 @@ function build(tool: DispatchTool, { args, result, options, theme, pending, erro
       tool === "manus_start" && text(d.appHost) ? fieldLine(theme, "app host", text(d.appHost), "muted") : undefined,
       d.tab !== undefined ? fieldLine(theme, "tab", d.tab === "pending" ? "adoption pending · the brief tells it to name its tab" : joinTitleParts([text(d.tabName), text(d.tab)]), d.tab === "pending" ? "warning" : "muted") : undefined,
       text(d.tabError) ? fieldLine(theme, "tab rename", text(d.tabError), "warning") : undefined,
-      text(d.tandemTab) ? fieldLine(theme, "tandem tab", text(d.tandemTab), "muted") : undefined,
       d.firstMessage !== undefined ? fieldLine(theme, "first message", d.firstMessage ? "sent" : "not sent", d.firstMessage ? "muted" : "warning") : undefined,
       text(d.route) ? fieldLine(theme, "reports to", text(d.route), "muted") : undefined,
       text(d.requestClosed) ? fieldLine(theme, "request", `${text(d.requestClosed)} closed: dispatched to ${labelOf(tool, args, d)}${idsOf({ name: d.name })}`, "muted") : undefined,

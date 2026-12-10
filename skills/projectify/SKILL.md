@@ -1,6 +1,6 @@
 ---
 name: projectify
-description: "Create or open a project in Algorant's standard setup: a ~/Projects directory, optional git/GitHub, a Tandem workspace, and a native Herdr app space with `tandem` and `main` (pi) tabs, then hand agreed context to the new project's Ceph and have it report back. Use when Algorant asks to start, set up, or open a project, or work is clearly about a project that may lack this plumbing."
+description: "Create or open a project in Algorant's standard setup: a ~/Projects directory, optional git/GitHub, a Tandem workspace, and a native Herdr app space with a `main` (pi) tab, then hand agreed context to the new project's Ceph and have it report back. Use when Algorant asks to start, set up, or open a project, or work is clearly about a project that may lack this plumbing."
 metadata:
   short-description: Create or open a project with the standard setup
 ---
@@ -51,7 +51,7 @@ Check with `tandem_status cwd=<dir>`. If there is no workspace and the project w
 
 Requires `HC_TERMINAL_ID`. Read the `herdr` skill, `hc --skill` and `herdr-app --skill`. `herdr-app ls` and app changes require the running Herdr window; `herdr-app commands` works without it. Without HC, give Algorant the directory and stop here; never create an old Herdr TUI workspace (retired).
 
-**Detect.** Inspect `herdr-app ls`. `ceph_start` is local-machine only; it has no machine counterpart, so match local spaces only. Check the canonical project path against the existing `main` terminal's `hc get <terminal>` current `foreground.cwd` (or `cwd` when current cwd is unavailable), not just the space's initial `folder`: that can belong to another terminal or be stale. Reuse the matching space and add only missing tabs. Ambiguity is a clarification, not permission to duplicate or overwrite a live project.
+**Detect.** Inspect `herdr-app ls`. `ceph_start` is local-machine only; it has no machine counterpart, so match local spaces only. Check the canonical project path against the existing `main` terminal's `hc get <terminal>` current `foreground.cwd` (or `cwd` when current cwd is unavailable), not just the space's initial `folder`: that can belong to another terminal or be stale. Reuse the matching space. Ambiguity is a clarification, not permission to duplicate or overwrite a live project.
 
 **Prepare the kickoff from section 7 first.** With a Tandem workspace (every non-throwaway project), start the Ceph with one tool call after sections 1–5:
 
@@ -59,7 +59,7 @@ Requires `HC_TERMINAL_ID`. Read the `herdr` skill, `hc --skill` and `herdr-app -
 ceph_start {project: <name>, folder: <dir>, kickoff: <kickoff>, label?, from?}
 ```
 
-It refuses when a Ceph for the project already runs on this or a connected machine (unreachable machines come back as not checked), and when the matching space already has a `main` tab (a repair to clarify, not a second Ceph). It reuses the local space for the folder without switching to it, adding a missing `tandem` tab, or creates the new space with `space.new --tab tandem --focus false` (`tandem tui`); the new space never takes the screen from the workspace Algorant is watching. The Ceph is `pi` with core name `<name>` in tab `main`; `label` (optional, default `<name> Ceph`) is its display label, not its core name. The tool appends your return route and "report back when ready" to the kickoff. Use `hc ls` to discover legacy existing Cephs that have no core name.
+It refuses when a Ceph for the project already runs on this or a connected machine (unreachable machines come back as not checked), and when the matching space already has a `main` tab (a repair to clarify, not a second Ceph). It reuses the local space for the folder without switching to it (existing tabs are left alone), or creates the new space with `--focus false`, so it never takes the screen from the workspace Algorant is watching. It creates no `tandem` tab. The Ceph is `pi` with core name `<name>` in tab `main`; `label` (optional, default `<name> Ceph`) is its display label, not its core name. The tool appends your return route and "report back when ready" to the kickoff. Use `hc ls` to discover legacy existing Cephs that have no core name.
 
 A throwaway project without Tandem gets only its main Ceph, with native app creation. `space.new` shows the new space unless you pass `--focus false`, which keeps the currently shown space/tab selected:
 

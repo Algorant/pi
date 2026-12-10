@@ -397,27 +397,18 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     try {
 
     let spaceId: string;
-    let tandemTab: string;
-    if (existing) {
-      spaceId = existing.id;
-      const tandem = existing.tabs?.find((tab: any) => tab.name === "tandem");
-      if (tandem) tandemTab = `${tandem.id} (existing)`;
-      else {
-        // Adoption adds the missing tab without selecting it.
-        let board: any;
-        try { board = await hcJson(["run", "--bg", "--rm", "--no-parent", "--json", "--cwd", folder, "--label", `herdr.space=${spaceId}`, "--", "tandem", "tui"], 30_000); }
-        catch (error) { throw new Error(`Could not add the tandem tab to reused space ${existing.name}: ${diagnosticText(error)} No Ceph was started.`); }
-        const named = await nameTab(await localAppHost(), spaceId, board.address, "tandem");
-        tandemTab = named.tab === "pending" ? `${board.address} (adoption pending)` : `${named.tab} (added)`;
-      }
-    } else {
+    // A new space is born with one placeholder tab (space.new cannot make a space without a tab); the
+    // Ceph's own tab is created by its launch, and this placeholder is closed once that tab is found.
+    let placeholderTab: string | undefined;
+    if (existing) spaceId = existing.id;
+    else {
       // A new project's space is created without switching (the app keeps the shown space and tab).
       let out: any;
-      try { out = JSON.parse(await command("herdr-app", ["do", "space.new", "--name", name, "--folder", folder, "--tab", "tandem", "--argv", JSON.stringify(["tandem", "tui"]), "--focus", "false"], undefined, 30_000)); }
+      try { out = JSON.parse(await command("herdr-app", ["do", "space.new", "--name", name, "--folder", folder, "--tab", "start", "--focus", "false"], undefined, 30_000)); }
       catch (error) { throw new Error(`herdr-app space.new failed for ${name}: ${diagnosticText(error)} Nothing was started.`); }
-      if (typeof out?.space !== "string") throw new Error(`herdr-app space.new returned no space id: ${JSON.stringify(out).slice(0, 300)}. Inspect herdr-app ls; nothing else was started.`);
+      if (typeof out?.space !== "string" || typeof out?.tab !== "string") throw new Error(`herdr-app space.new returned no space or tab id: ${JSON.stringify(out).slice(0, 300)}. Inspect herdr-app ls; nothing else was started.`);
       spaceId = out.space;
-      tandemTab = `${out.tab ?? "?"} (created)`;
+      placeholderTab = out.tab;
     }
     const kickoff = [
       params.kickoff.trim(),
@@ -430,10 +421,22 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
       started = await launchRaw(["--bg", "--rm", "--no-parent", "--json", "--name", name, "--cwd", folder, "--label", `herdr.space=${spaceId}`,
         "--label", `${LABEL_KEY}=${label}`, "--label", `${KIND_KEY}=ceph`, "--label", `starter=${self.route}`, "--", CHILD_EXIT, "pi", `--${KICKOFF_FLAG}`, ...ownerExtensionArgs(), "--model", cephModel, ...explicitFlagArgs(cephChoice), kickoff], name);
     } catch (error) { throw new Error(`${diagnosticText(error)} Space ${spaceId} is kept as it is; no automatic removal.`); }
-    const tab = await nameTab(await localAppHost(), spaceId, started.address, "main");
+    const host = await localAppHost();
+    const tab = await nameTab(host, spaceId, started.address, "main");
+    // Close only the placeholder this call created, and only once the Ceph's own tab exists.
+    let placeholder = "";
+    if (placeholderTab) {
+      if (tab.tab === "pending") placeholder = ` Placeholder tab ${placeholderTab} was left open because the Ceph's tab is not adopted yet.`;
+      else {
+        try {
+          const out = JSON.parse(await appCommand(host, ["do", "tab.close", "--id", placeholderTab, "--confirmed", "true"]));
+          if (out?.ok !== true) throw new Error(JSON.stringify(out).slice(0, 300));
+        } catch (error) { placeholder = ` Placeholder tab ${placeholderTab} could not be closed: ${diagnosticText(error)}`; }
+      }
+    }
     const closed = closeRequest(params.from, `${label} (${name})`, self);
-    return result(`Started Ceph ${label} (${name}, ${started.address}) in ${folder}, space ${name} ${existing ? "(reused, not switched)" : "(new, not shown)"}; tab ${tab.tab === "pending" ? "adoption pending (it names its own tab main)" : tab.tabName}. Model ${describeSelection(cephChoice)}.${cephSwitch}${notChecked.length ? ` Duplicate check skipped unreachable ${notChecked.join(", ")}.` : ""} It reports back to ${self.route}; do not wait or poll.`,
-      { label, name, terminal: started.address, cwd: folder, space: spaceId, spaceName: name, createdSpace: !existing, tandemTab, notChecked, route: self.route, model: cephModel, selection: cephChoice, modelSet: cephChoice.set, modelQuota: cephChoice.quota, ...(orchestrator.switched ? { modelSwitched: orchestrator.switched } : {}), brief: kickoff, ...tab, ...closed });
+    return result(`Started Ceph ${label} (${name}, ${started.address}) in ${folder}, space ${name} ${existing ? "(reused, not switched)" : "(new, not shown)"}; tab ${tab.tab === "pending" ? "adoption pending (it names its own tab main)" : tab.tabName}.${placeholder} Model ${describeSelection(cephChoice)}.${cephSwitch}${notChecked.length ? ` Duplicate check skipped unreachable ${notChecked.join(", ")}.` : ""} It reports back to ${self.route}; do not wait or poll.`,
+      { label, name, terminal: started.address, cwd: folder, space: spaceId, spaceName: name, createdSpace: !existing, notChecked, route: self.route, model: cephModel, selection: cephChoice, modelSet: cephChoice.set, modelQuota: cephChoice.quota, ...(orchestrator.switched ? { modelSwitched: orchestrator.switched } : {}), brief: kickoff, ...tab, ...closed });
     } catch (error) {
       // A switch that already happened is a committed machine change: never hide it behind a
       // later failure of the space, tab or launch.
@@ -458,7 +461,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     },
     {
       name: "ceph_start", label: "Ceph Start",
-      description: "Start a project's Ceph: a Pi named after the project in the main tab of its app space (a new project's space is created without switching, as is an existing one), with a tandem tab. Requires the project's git checkout and Tandem workspace (projectify first); refuses when a Ceph already runs on this or a connected machine. After those read-only checks it resolves the model, the orchestrator role (cut over first when quota alone blocks the set) or the optional exact model/thinking you pass (preflighted, never cut over, kept by the child), and launches the Pi with that exact model so its kickoff is consumed; the result shows it with default/override. The kickoff ends with your return route.",
+      description: "Start a project's Ceph: a Pi named after the project in the main tab of its app space (a new project's space is created without switching, as is an existing one). Requires the project's git checkout and Tandem workspace (projectify first); refuses when a Ceph already runs on this or a connected machine. After those read-only checks it resolves the model, the orchestrator role (cut over first when quota alone blocks the set) or the optional exact model/thinking you pass (preflighted, never cut over, kept by the child), and launches the Pi with that exact model so its kickoff is consumed; the result shows it with default/override. The kickoff ends with your return route.",
       promptSnippet: "Start a named Ceph for a prepared project (projectify first), optional model/thinking; it reports back to you when ready.",
       parameters: CephParameters,
       execute: (_id: string, params: any, signal: AbortSignal | undefined, _u: unknown, ctx: ExtensionContext) => cephStart(params, signal, ctx),

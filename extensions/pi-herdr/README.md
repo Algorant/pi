@@ -315,11 +315,13 @@ checkout or space) and names it; nothing is removed automatically.
   when `hc ls` shows a live terminal named `<project>` or at `<project> / main`
   on this or a connected machine; unreachable machines are returned as
   `notChecked`. It reuses the local space for `folder` without switching
-  (adding a missing `tandem` tab by adoption; a space that already has a
-  `main` tab is a repair to clarify) or creates the new space with
-  `space.new --tab tandem --focus false` without showing it, then starts `pi`
+  (a space that already has a `main` tab is a repair to clarify; existing tabs,
+  including an old `tandem` tab, are left as they are) or creates the new space
+  with `space.new --tab start --focus false` without showing it, then starts `pi`
   named `<project>` (labels
-  `label=<label or "<project> Ceph">`, `kind=ceph`) in it and renames its tab `main`.
+  `label=<label or "<project> Ceph">`, `kind=ceph`) in it, renames its tab `main`
+  and, for a new space only, closes the `start` placeholder tab it just created
+  (left open when the Ceph's tab is not adopted yet). No tandem tab is created.
   Only after every read-only precondition (folder, checkout root, Tandem workspace,
   duplicate terminals, app spaces) does it resolve the orchestrator role and, when
   quota alone blocks that set, ask `herdra-cutover role orchestrator` for the next
