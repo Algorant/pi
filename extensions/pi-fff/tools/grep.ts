@@ -5,7 +5,7 @@ import {
   routePathConstraint,
   type ExternalSearch,
 } from "../native/external";
-import { buildQuery, clamp, dangerousGrep, grepMode, nativePatternText, normalizeExcludes } from "../query";
+import { buildQuery, clamp, dangerousGrep, fuzzyPatternText, grepMode, nativePatternText, normalizeExcludes } from "../query";
 import { hasScope, outsideScope, uncheckableExcludes, type SearchScope } from "./scope";
 import { GREP_PROMPT_SNIPPET, grepFallbackHint } from "./fallback";
 import { collectExactPathItems, preparePathSearch } from "./path-search";
@@ -144,18 +144,24 @@ export function registerGrepTool(pi: ExtensionAPI, fallbackCwd: string, getSessi
       }
 
       if (!session.isActive()) return disposedToolResult("grep");
-      // Regex and fuzzy patterns go through FFF's query parser (see
-      // nativePatternText); a plain pattern goes to multiGrep unchanged.
-      const nativePattern = nativePatternText(searchPattern);
-      const wireQuery = nativePattern.ok ? [constraints, nativePattern.text].filter(Boolean).join(" ") : null;
-      if (mode !== "plain") {
-        if (!nativePattern.ok) {
+      // A regex goes through FFF's query parser as one filter-free token (see
+      // nativePatternText); a plain pattern goes to multiGrep unchanged. A fuzzy
+      // retry sends the original text, and only when FFF reads it as plain words.
+      const fuzzyText = fuzzyPatternText(searchPattern);
+      const fuzzyQuery = fuzzyText === null ? null : [constraints, fuzzyText].filter(Boolean).join(" ");
+      let regexQuery: string | null = null;
+      if (mode === "regex") {
+        const native = nativePatternText(searchPattern, Boolean(constraints));
+        if (!native.ok) {
           return {
-            content: [{ type: "text", text: `FFF grep refused: regex pattern ${JSON.stringify(searchPattern)} cannot be sent to FFF unchanged. FFF reads whitespace-separated query words as file filters, and ${nativePattern.token} has no escape: ${nativePattern.reason}. Rewrite that word, or use the read tool for a known file.` }],
-            details: { error: "unrepresentable-pattern", pattern: searchPattern, token: nativePattern.token, reason: nativePattern.reason },
+            content: [{ type: "text", text: `FFF grep refused: regex pattern ${JSON.stringify(searchPattern)} cannot be sent to FFF: ${native.reason}.` }],
+            details: { error: "unrepresentable-pattern", pattern: searchPattern, reason: native.reason },
           };
         }
-        query = wireQuery!;
+        regexQuery = [constraints, native.text].filter(Boolean).join(" ");
+        query = regexQuery;
+      } else if (mode === "fuzzy") {
+        query = fuzzyQuery!;
       } else if (/[\r\n]/.test(searchPattern)) {
         return {
           content: [{ type: "text", text: `FFF grep refused: pattern ${JSON.stringify(searchPattern)} contains a line break, and grep matches single lines. Search for one line at a time.` }],
@@ -189,7 +195,7 @@ export function registerGrepTool(pi: ExtensionAPI, fallbackCwd: string, getSessi
       // multiGrep takes the literal pattern apart from the scope tokens.
       const search = (searchMode: typeof mode, position: number, pageSize: number) => searchMode === "plain"
         ? finder.multiGrep([searchPattern], constraints, position, pageSize, context, smartCase)
-        : finder.grep(wireQuery!, searchMode, position, pageSize, context, smartCase);
+        : finder.grep(searchMode === "regex" ? regexQuery! : fuzzyQuery!, searchMode, position, pageSize, context, smartCase);
 
       let result = await search(mode, offset, limit);
       if (!session.isActive()) return disposedToolResult("grep");
@@ -227,8 +233,8 @@ export function registerGrepTool(pi: ExtensionAPI, fallbackCwd: string, getSessi
         result.value.nextCursor = exactNextOffset === null ? null : { _offset: exactNextOffset };
       }
 
-      // A pattern FFF cannot represent is not retried as fuzzy text.
-      if (!result.value.items.length && mode !== "fuzzy" && wireQuery) {
+      // A pattern FFF would read as filters is not retried as fuzzy text.
+      if (!result.value.items.length && mode !== "fuzzy" && fuzzyQuery !== null) {
         let fuzzyResult = await search("fuzzy", offset, limit);
         if (!session.isActive()) return disposedToolResult("grep");
         if (fuzzyResult.ok && !inScope(fuzzyResult.value)) return scopeViolation();
@@ -259,7 +265,7 @@ export function registerGrepTool(pi: ExtensionAPI, fallbackCwd: string, getSessi
         }
       }
 
-      if (mode === "fuzzy") query = wireQuery!;
+      if (mode === "fuzzy") query = fuzzyQuery!;
       const nextOffset = exactFilePath ? exactNextOffset ?? undefined : (result.value.nextCursor as any)?._offset;
       const nextCursor = nextOffset != null
         ? externalSearch || hasScope(scope) || unenforcedPath || limit !== DEFAULT_LIMIT

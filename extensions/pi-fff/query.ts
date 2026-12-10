@@ -123,36 +123,84 @@ export function buildQuery(pattern: string, path?: string, exclude?: string | st
 // query tokens as file filters: `*`/`!`/`/`-leading tokens, a trailing `/`, a
 // `/` with glob characters, `{a,b}` braces, `type:` and, beside other words,
 // `name.ext`. Its documented escape is a leading `\`, stripped only before `*`,
-// `!` or `/`. Regex and fuzzy patterns are sent with that escape; a token it
-// cannot protect is refused instead of being reinterpreted.
+// `!` or `/`. A regex is sent as one filter-free token (nativePatternText); a
+// fuzzy text cannot be rewritten, so it is sent only when FFF reads it as text
+// (fuzzyPatternText).
 const FILE_NAME = /\.[A-Za-z][A-Za-z0-9]{0,9}$/;
 
-export function nativePatternText(pattern: string): { ok: true; text: string } | { ok: false; token: string; reason: string } {
-  if (/^\s|\s$|\s\s|[^\S ]/.test(pattern)) {
-    return { ok: false, token: JSON.stringify(pattern), reason: "FFF rejoins pattern words with single spaces; write other whitespace as \\s, \\t or \\x20" };
+const WHITESPACE_ESCAPES: Record<string, string> = { " ": "\\x20", "\t": "\\t", "\n": "\\n", "\r": "\\r" };
+
+// Always lowercase: FFF's smart-case reads capitals in the wire text, so `\x2F`
+// would turn a case-insensitive search case-sensitive.
+function whitespaceEscape(char: string): string {
+  return WHITESPACE_ESCAPES[char] ?? `\\x{${char.codePointAt(0)!.toString(16)}}`;
+}
+
+/**
+ * Rewrite a regex into one filter-free token with the same meaning: every
+ * whitespace character and `/` becomes a hex or letter escape (valid inside
+ * character classes too), a leading `\*`, `\!`, `*`, `!` or `type:` is made safe,
+ * and every other backslash pair is kept as written. `scoped` is true when a
+ * path or exclude token precedes the pattern.
+ */
+export function nativePatternText(pattern: string, scoped: boolean): { ok: true; text: string } | { ok: false; reason: string } {
+  // In (?x) mode a bare space is not a literal, so \x20 would change the match.
+  if (/\(\?[a-zA-Z-]*x/.test(pattern) && /\s/.test(pattern)) {
+    return { ok: false, reason: "(?x) verbose mode ignores spaces, so they cannot be sent as \\x20; drop (?x) or write each space as \\s" };
   }
+  const chars = Array.from(pattern);
+  let text = "";
+  for (let i = 0; i < chars.length; i++) {
+    const char = chars[i];
+    if (char === "\\" && i + 1 < chars.length) {
+      const next = chars[++i];
+      if (!text && next === "*") text += "\\x2a";
+      else if (!text && next === "!") text += "\\x21";
+      else if (next === "/") text += "\\x2f";
+      else if (/\s/.test(next)) text += whitespaceEscape(next);
+      else text += char + next;
+    } else if (char === "/") text += "\\x2f";
+    else if (/\s/.test(char)) text += whitespaceEscape(char);
+    else if (!text && char === "!") text += "\\x21";
+    else if (!text && char === "*") text += "\\*";
+    else text += char;
+  }
+  if (text.startsWith("type:")) text = `type\\x3a${text.slice(5)}`;
+  // FFF's brace-glob test, applied to the whole token once a scope token sits
+  // beside it: a comma and an ASCII letter between the first { and the last }.
+  const open = text.indexOf("{");
+  const close = text.lastIndexOf("}");
+  const inner = open !== -1 && open < close ? text.slice(open + 1, close) : "";
+  if (scoped && inner.includes(",") && /[A-Za-z]/.test(inner)) {
+    return { ok: false, reason: "beside the path or exclude tokens FFF reads the {...,...} span (a comma and a letter between the first { and the last }) as a brace glob, and no escape keeps both the quantifier and the letters; search without path or exclude, or one brace group per search" };
+  }
+  return { ok: true, text };
+}
+
+/**
+ * The text as FFF's grep query will read it when it is plain search words
+ * (leading `*`, `!` or `/` words carry FFF's `\` escape), else null: fuzzy
+ * text cannot be rewritten, so such a pattern is not retried as fuzzy.
+ */
+export function fuzzyPatternText(pattern: string): string | null {
+  if (/^\s|\s$|\s\s|[^\S ]/.test(pattern)) return null;
   const tokens = pattern.split(" ");
   const text: string[] = [];
   for (const token of tokens) {
-    const refuse = (reason: string) => ({ ok: false as const, token, reason });
-    if (/^\\[*!/]/.test(token)) return refuse("FFF strips this backslash; write the character as \\x2A, \\x21 or \\x2F");
+    if (/^\\[*!/]/.test(token) || token.endsWith("/") || token.startsWith("type:")) return null;
     if (/^[*!/]/.test(token)) {
       text.push(`\\${token}`);
       continue;
     }
-    if (token.endsWith("/")) return refuse("a trailing / makes it a directory filter; write the / as \\x2F");
-    if (token.includes("/") && /[*?[{]/.test(token)) return refuse("a / with *, ?, [ or { makes it a path glob; write the / as \\x2F");
+    if (token.includes("/") && /[*?[{]/.test(token)) return null;
     const open = token.indexOf("{");
     const close = token.lastIndexOf("}");
     const inner = open !== -1 && open < close ? token.slice(open + 1, close) : "";
-    if (inner.includes(",") && /[A-Za-z]/.test(inner)) return refuse("{...,...} makes it a brace glob; write the { as \\x7B");
-    if (token.startsWith("type:")) return refuse("type: makes it a file-type filter; write the : as \\x3A");
-    if (tokens.length > 1 && !/[*?[{]/.test(token) && FILE_NAME.test(token.slice(token.lastIndexOf("/") + 1))) {
-      return refuse("beside other words a name.ext token becomes a file-name filter; write its last . as \\x2E (or (?:.) for any character)");
-    }
+    if (inner.includes(",") && /[A-Za-z]/.test(inner)) return null;
+    if (tokens.length > 1 && !/[*?[{]/.test(token) && FILE_NAME.test(token.slice(token.lastIndexOf("/") + 1))) return null;
     text.push(token);
   }
-  return { ok: true, text: text.join(" ") };
+  return text.join(" ");
 }
 
 export function pageFromCursor(cursor?: string): number {
