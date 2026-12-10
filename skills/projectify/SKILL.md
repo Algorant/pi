@@ -45,7 +45,7 @@ Default: `git init -b main` in the project unless it is throwaway or already a r
 
 ## 5. Tandem
 
-Check with `tandem_status cwd=<dir>`. If there is no workspace and the project warrants one, run `tandem_init cwd=<dir> title=<name>`. Invoking projectify for a new non-throwaway project counts as Algorant's confirmation to initialize. Tandem works in a fresh repo with no commits.
+Check with `tandem_status cwd=<dir>`. If there is no workspace and the project is not throwaway, run `tandem_init cwd=<dir> title=<name>`. Invoking projectify for a new non-throwaway project counts as Algorant's confirmation to initialize. Tandem works in a fresh repo with no commits.
 
 ## 6. Native Herdr space and tabs
 
@@ -56,7 +56,7 @@ Requires `HC_TERMINAL_ID`. Read the `herdr` skill, `hc --skill` and `herdr-app -
 **Prepare the kickoff from section 7 first.** With a Tandem workspace (every non-throwaway project), start the Ceph with one tool call after sections 1–5:
 
 ```
-ceph_start {project: <name>, folder: <dir>, kickoff: <kickoff>, label?, from?}
+ceph_start {project: <slug>, folder: <dir>, kickoff: <kickoff>, label?, from?}
 ```
 
 It refuses when a Ceph for the project already runs on this or a connected machine (unreachable machines come back as not checked), and when the matching space already has a `main` tab (a repair to clarify, not a second Ceph). It reuses the local space for the folder without switching to it (existing tabs are left alone), or creates the new space with `--focus false`, so it never takes the screen from the workspace Algorant is watching. It creates no `tandem` tab. The Ceph is `pi` with core name `<name>` in tab `main`; `label` (optional, default `<name> Ceph`) is its display label, not its core name. The tool appends your return route and "report back when ready" to the kickoff. Use `hc ls` to discover legacy existing Cephs that have no core name.
