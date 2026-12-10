@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { TodoItem, TodoStatus } from "./state";
+import type { Subtasks } from "./subtasks";
 
 /**
  * One glyph per status, and the only status signal beside an item: no status
@@ -53,8 +54,8 @@ function glyph(theme: Theme, status: TodoStatus): string {
   return mark;
 }
 
-function title(theme: Theme, todo: TodoItem): string {
-  return todo.status === "completed" ? theme.fg("dim", theme.strikethrough(todo.title)) : todo.title;
+function title(theme: Theme, row: { title: string; status: TodoStatus }): string {
+  return row.status === "completed" ? theme.fg("dim", theme.strikethrough(row.title)) : row.title;
 }
 
 export function todoItemLines(todos: TodoItem[], theme: Theme, options: { width?: number; indent?: string } = {}): string[] {
@@ -84,4 +85,34 @@ export function todoGlyphCountsRow(todos: TodoItem[], theme: Theme): string {
     counts.waiting > 0 ? `${theme.fg("muted", TODO_GLYPHS.waiting)} ${counts.waiting}` : undefined,
     counts.done > 0 ? `${theme.fg("dim", TODO_GLYPHS.completed)} ${counts.done}` : undefined,
   ].filter((part): part is string => Boolean(part)).join("  ");
+}
+
+/** How many open subtasks the pane shows before it summarises the rest. */
+export const SUBTASK_ROW_LIMIT = 5;
+
+/**
+ * `subtasks · task-406 · 7 of 21 finished`, the bound Task above the local list.
+ * Finished counts a canceled subtask: Tandem archives completion and
+ * cancellation in the same place, so the words never claim which one.
+ */
+export function subtaskHeaderLine(subtasks: Subtasks, theme: Theme, width?: number): string {
+  const finished = subtasks.rows.filter((row) => row.status === "completed").length;
+  const line = `${theme.bold(theme.fg("accent", "subtasks"))}${theme.fg("muted", ` · ${subtasks.taskId} · ${finished} of ${subtasks.rows.length} finished`)}`;
+  return width === undefined ? line : truncateToWidth(line, width);
+}
+
+/**
+ * The header, up to `limit` open rows in `subtasksOf`'s order, then one muted
+ * line naming what was left out. Finished subtasks stay folded into the header
+ * count: the board's detail card lists them in full.
+ */
+export function subtaskSectionLines(subtasks: Subtasks, theme: Theme, options: { width?: number; limit?: number } = {}): string[] {
+  const open = subtasks.rows.filter((row) => row.status !== "completed");
+  const shown = open.slice(0, options.limit ?? SUBTASK_ROW_LIMIT);
+  const lines = [
+    subtaskHeaderLine(subtasks, theme, options.width),
+    ...shown.map((row) => `  ${glyph(theme, row.status)} ${title(theme, row)}`),
+  ];
+  if (open.length > shown.length) lines.push(theme.fg("muted", `  … ${open.length - shown.length} more open`));
+  return options.width === undefined ? lines : lines.map((line) => truncateToWidth(line, options.width!));
 }

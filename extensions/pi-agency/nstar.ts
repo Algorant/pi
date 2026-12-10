@@ -7,7 +7,7 @@ import { peerName, terminalWho } from "../../scripts/whois.ts";
 import { headlineOf, inboxKey, openMessages, type Envelope } from "./inbox/envelope.ts";
 import { requireContract } from "./workers/contract.ts";
 import { nativeProjectIdentity } from "./workers/shared.ts";
-import { NSTAR_INBOX, NSTAR_WORKER, nstarAppend, nstarCapture, nstarLocation, nstarNote, type NstarBinding, type NstarCaptures, type NstarNote, type NstarSession } from "./nstar-note.ts";
+import { NSTAR_INBOX, NSTAR_JOB, NSTAR_WORKER, nstarAppend, nstarCapture, nstarLocation, nstarNote, type NstarBinding, type NstarCaptures, type NstarNote, type NstarSession } from "./nstar-note.ts";
 
 const BINDING = "nstar-binding";
 const CAPTURES = "nstar-note";
@@ -69,10 +69,17 @@ export function registerNstar(pi: ExtensionAPI): void {
   }
   const taskOf = (binding: NstarBinding | undefined) => binding && "taskId" in binding ? { cwd: binding.cwd, taskId: binding.taskId } : undefined;
 
+  /** Whatever this session is bound to now: a display follows the Task without reading the note or the entry. */
+  function announceJob(ctx: ExtensionContext): void {
+    const task = taskOf(job?.binding);
+    pi.events.emit(NSTAR_JOB, { sessionId: ctx.sessionManager.getSessionId(), ...(task ? { taskId: task.taskId, cwd: task.cwd } : {}) });
+  }
+
   async function bind(next: Job, ctx: ExtensionContext, brief?: string): Promise<void> {
     await note(ctx, next.binding, { initialize: !("taskId" in next.binding) && brief !== undefined, brief });
     job = next;
     if (!next.automatic) pi.appendEntry(BINDING, { sessionId: ctx.sessionManager.getSessionId(), job: next });
+    announceJob(ctx);
   }
   function capture(ctx: ExtensionContext, kind: "approval" | "handoff", attribution: string, text: string, id: string, at?: string): Promise<void> {
     if (!job) return Promise.resolve(); // An unbound pane captures nothing.
@@ -122,6 +129,7 @@ export function registerNstar(pi: ExtensionAPI): void {
     // A persisted starter is never identity: it is resolved again from the live terminal when a message arrives.
     const savedJob = saved?.type === "custom" ? (saved.data as { job?: Job }).job : undefined;
     if (savedJob) job = { ...savedJob, starter: undefined };
+    if (savedJob) announceJob(ctx);
     try {
       if (process.env.HC_TERMINAL_ID) {
         const { terminal, core, record } = await hcEndpoint(process.env.HC_TERMINAL_ID);
@@ -245,6 +253,7 @@ export function registerNstar(pi: ExtensionAPI): void {
       if (params.unbind) {
         if (bindingFields || changes) throw new Error("unbind takes no other fields.");
         job = undefined; pi.appendEntry(BINDING, { sessionId: ctx.sessionManager.getSessionId() });
+        announceJob(ctx);
         return { content: [{ type: "text", text: "Northstar unbound; no note or input capture until another explicit binding." }], details: { location: "unbound", action: "unbind", archived: false } };
       }
       if (bindingFields) {

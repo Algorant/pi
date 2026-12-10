@@ -10,6 +10,8 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { NSTAR_JOB } from "../pi-agency/nstar-note.ts";
+import { tandemJson } from "../pi-tandem/index.ts";
 import { registerWidgetSection, requestWidgetLayoutRender, unregisterWidgetSection } from "../pi-ui/widget-layout";
 import { createManageTodoListRenderer } from "../pi-ui/tool-ui/custom-tools/todos";
 import { Type } from "typebox";
@@ -20,9 +22,23 @@ import {
   type TodoDetails,
   type TodoItem,
 } from "./state";
-import { todoHeaderLine, todoItemLines } from "./view";
+import { subtasksOf, type Subtasks } from "./subtasks";
+import { subtaskSectionLines, todoHeaderLine, todoItemLines } from "./view";
 
 const WIDGET_ID = "pi-todos";
+const SUBTASKS_WIDGET_ID = "pi-todos-subtasks";
+const SUBTASKS_ORDER = 190;
+
+/** The bound Task and the board it belongs to, as pi-agency announces it. */
+type TaskBinding = { taskId: string; cwd: string };
+
+/** The tools whose result can change the bound Task's children; nothing else refreshes the section. */
+const changesSubtasks = (toolName: string) => toolName.startsWith("tandem_") || toolName === "task_move";
+
+/** One read of the bound Task and its children, through pi-tandem's adapter; Tandem's own error otherwise. */
+async function readSubtasks(taskId: string, cwd: string): Promise<Subtasks> {
+  return subtasksOf(await tandemJson(["show", taskId, "--json"], cwd));
+}
 
 function stringEnum(values: readonly string[], options?: Record<string, unknown>) {
   return Type.Union(values.map((value) => Type.Literal(value)) as any, options);
@@ -46,7 +62,16 @@ const ManageTodoListParams = Type.Object({
   })),
 });
 
-const TOOL_DESCRIPTION = "Read or replace the structured todo list.";
+const TOOL_DESCRIPTION = "Read or replace the session's todo list: the pane checklist for multi-step work.";
+
+/**
+ * One bullet in Pi's `<rules>` section while the tool is active. The tool used
+ * to discourage itself and nothing told a Worker when to reach for it, so it
+ * went unused; this is the only instruction it needs, and it names the tool.
+ */
+const PROMPT_GUIDELINES = [
+  "Use manage_todo_list for work with three or more steps: write the list before starting, then rewrite it as each step finishes; it is your pane's checklist, and a Worker's list ships with its handoff.",
+];
 
 class TodoState {
   private todos: TodoItem[] = [];
@@ -101,6 +126,10 @@ function renderTodoWidgetLines(state: TodoState, theme: any, width: number): str
   return [todoHeaderLine(todos, theme, width), ...todoItemLines(todos, theme, { width })];
 }
 
+function renderSubtaskWidgetLines(subtasks: Subtasks | undefined, theme: any, width: number): string[] {
+  return subtasks ? subtaskSectionLines(subtasks, theme, { width }) : [];
+}
+
 function persistClearedState(ctx: ExtensionContext): void {
   const appendCustomEntry = (ctx.sessionManager as ExtensionContext["sessionManager"] & {
     appendCustomEntry?: (customType: string, data?: unknown) => unknown;
@@ -116,12 +145,18 @@ function persistClearedState(ctx: ExtensionContext): void {
   }
 }
 
-function updateWidget(state: TodoState, ctx: { ui: ExtensionContext["ui"] }): void {
+function updateWidget(state: TodoState, ctx: { ui: ExtensionContext["ui"] }, subtasks: () => Subtasks | undefined): void {
   registerWidgetSection(ctx, {
     id: WIDGET_ID,
     order: 200,
     visible: () => state.read().length > 0,
     render: ({ theme, width }) => renderTodoWidgetLines(state, theme, width),
+  });
+  registerWidgetSection(ctx, {
+    id: SUBTASKS_WIDGET_ID,
+    order: SUBTASKS_ORDER,
+    visible: () => Boolean(subtasks()?.rows.length),
+    render: ({ theme, width }) => renderSubtaskWidgetLines(subtasks(), theme, width),
   });
   requestWidgetLayoutRender(ctx);
 }
@@ -132,6 +167,7 @@ function createTool(state: TodoState, onUpdate: (ctx: ExtensionContext) => void)
     exposure: "model-only",
     label: "Todo List",
     description: TOOL_DESCRIPTION,
+    promptGuidelines: PROMPT_GUIDELINES,
     parameters: ManageTodoListParams,
     ...createManageTodoListRenderer(),
 
@@ -164,8 +200,7 @@ function createTool(state: TodoState, onUpdate: (ctx: ExtensionContext) => void)
       onUpdate(ctx);
 
       const stats = state.stats();
-      let message = `Todos have been modified successfully. ${stats.completed}/${stats.total} completed. Continue using the todo list to track progress.`;
-      if (todoList.length < 3) message += "\n\nWarning: Small todo list (<3 items). This task might not need a todo list.";
+      const message = `Todos have been modified successfully. ${stats.completed}/${stats.total} completed. Continue using the todo list to track progress.`;
 
       return {
         content: [{ type: "text" as const, text: message }],
@@ -177,11 +212,20 @@ function createTool(state: TodoState, onUpdate: (ctx: ExtensionContext) => void)
 
 export default function piTodos(pi: ExtensionAPI) {
   const state = new TodoState();
+  /** The live context and session of this instance; a reload's session_start replaces them. */
+  let activeCtx: ExtensionContext | undefined;
+  let activeSessionId: string | undefined;
+  /** The session pi-agency's last announcement belonged to, so a new session does not adopt the old binding. */
+  let bindingSessionId: string | undefined;
+  let bound: TaskBinding | undefined;
+  let subtasks: Subtasks | undefined;
+  let reading = false;
+  let reread = false;
 
   function scheduleUpdateWidget(ctx: { ui: ExtensionContext["ui"] }): void {
     const timer = setTimeout(() => {
       try {
-        updateWidget(state, ctx);
+        updateWidget(state, ctx, () => subtasks);
       } catch {
         // The context may become stale during /reload or session replacement.
       }
@@ -194,12 +238,86 @@ export default function piTodos(pi: ExtensionAPI) {
     scheduleUpdateWidget(ctx);
   }
 
-  pi.on("session_shutdown", async (_event, ctx) => {
-    unregisterWidgetSection(ctx, WIDGET_ID);
+  /**
+   * One read of the bound Task's children, and the section is redrawn from it.
+   * Called only by a hook (session start, a binding, the agent's own Tandem
+   * calls), never by a timer; a trigger that lands mid-read sets one re-read
+   * instead of overlapping the same read.
+   */
+  function refreshSubtasks(): void {
+    const ctx = activeCtx;
+    if (!ctx || !bound) return;
+    if (reading) {
+      reread = true;
+      return;
+    }
+    reading = true;
+    const target = bound;
+    readSubtasks(target.taskId, target.cwd)
+      .then((next) => {
+        if (bound?.taskId === target.taskId) subtasks = next;
+      })
+      .catch((error) => {
+        // The agent's own Tandem call already reported its failure; the pane just drops the stale section.
+        subtasks = undefined;
+        console.error(`pi-todos: subtasks of ${target.taskId} were not read: ${error instanceof Error ? error.message : String(error)}`);
+      })
+      .finally(() => {
+        reading = false;
+        scheduleUpdateWidget(ctx);
+        if (reread) {
+          reread = false;
+          refreshSubtasks();
+        }
+      });
+  }
+
+  /** Adopt one binding announcement: a Task and its board, or neither for a Task-free or unbound job. */
+  function applyBinding(event: { sessionId: string; taskId?: string; cwd?: string }): void {
+    bindingSessionId = event.sessionId;
+    bound = event.taskId && event.cwd ? { taskId: event.taskId, cwd: event.cwd } : undefined;
+    subtasks = undefined;
+    // An announcement that arrives before this session's own start is adopted there instead.
+    if (!activeCtx || bindingSessionId !== activeSessionId) return;
+    if (bound) refreshSubtasks();
+    else scheduleUpdateWidget(activeCtx);
+  }
+
+  pi.events.on(NSTAR_JOB, (value: unknown) => {
+    const event = value as { sessionId?: unknown; taskId?: unknown; cwd?: unknown } | undefined;
+    if (!event || typeof event.sessionId !== "string") return;
+    applyBinding({
+      sessionId: event.sessionId,
+      taskId: typeof event.taskId === "string" ? event.taskId : undefined,
+      cwd: typeof event.cwd === "string" ? event.cwd : undefined,
+    });
   });
-  pi.on("session_start", async (_event, ctx) => reconstruct(ctx));
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    activeCtx = undefined;
+    activeSessionId = undefined;
+    bindingSessionId = undefined;
+    bound = undefined;
+    subtasks = undefined;
+    unregisterWidgetSection(ctx, WIDGET_ID);
+    unregisterWidgetSection(ctx, SUBTASKS_WIDGET_ID);
+  });
+  pi.on("session_start", async (_event, ctx) => {
+    activeCtx = ctx;
+    activeSessionId = ctx.sessionManager.getSessionId();
+    if (bindingSessionId !== activeSessionId) {
+      bindingSessionId = undefined;
+      bound = undefined;
+      subtasks = undefined;
+    }
+    reconstruct(ctx);
+    if (bound) refreshSubtasks();
+  });
   pi.on("session_tree", async (_event, ctx) => reconstruct(ctx));
   pi.on("turn_end", async (_event, ctx) => { scheduleUpdateWidget(ctx); });
+  pi.on("tool_result", async (event) => {
+    if (bound && changesSubtasks(event.toolName)) refreshSubtasks();
+  });
 
   pi.registerTool(createTool(state, scheduleUpdateWidget));
 
@@ -214,7 +332,7 @@ export default function piTodos(pi: ExtensionAPI) {
         return;
       }
       const stats = state.stats();
-      updateWidget(state, ctx);
+      updateWidget(state, ctx, () => subtasks);
       ctx.ui.notify(stats.total === 0 ? "No todos." : `${stats.completed}/${stats.total} todos completed.`, "info");
     },
   });

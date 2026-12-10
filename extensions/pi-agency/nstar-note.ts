@@ -7,6 +7,13 @@ import { tandemShow, writeAtomic } from "./state.ts";
 
 export const NSTAR_WORKER = "pi-agency:nstar-worker";
 export const NSTAR_INBOX = "pi-agency:nstar-inbox";
+/**
+ * The bound Task of this session, announced whenever the job is bound, restored
+ * or unbound, so a display can follow it without reading nstar's private
+ * session entry. Carries a Task id and cwd for a Task-backed job and neither for
+ * a Task-free or unbound one.
+ */
+export const NSTAR_JOB = "pi-agency:nstar-job";
 const START = "<!-- nstar -->\n";
 const END = "\n<!-- /nstar -->\n\n";
 const ENTRY = "\n\n<!-- nstar-entry -->\n";

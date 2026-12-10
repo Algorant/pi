@@ -244,6 +244,11 @@ export function formatWorkerReport(report: WorkerReport, counts?: WorkerTandemCo
     ] : []),
     "EVIDENCE:",
     ...report.evidence.map((item) => `- ${item.criterion}: ${item.observation}`),
+    // The Worker's own todo list, captured from its session; the owner is the only reader, so print it rather than leave it stored and unseen.
+    ...(report.checklist.length > 0 ? [
+      "CHECKLIST:",
+      ...report.checklist.map((item) => `- ${item.status}: ${item.title}`),
+    ] : []),
   ].join("\n");
 }
 
