@@ -175,18 +175,28 @@ export function registerGrepTool(pi: ExtensionAPI, fallbackCwd: string, getSessi
       }
 
       // Every native page is checked against the requested scope (see
-      // scope.ts). Any match outside it withholds the page and ends this call
-      // with a scope-violation error; nothing from such a page is returned.
+      // scope.ts). A page whose matches are all outside it is FFF's own unscoped
+      // retry of a scope that has no match: it is emptied (nothing is returned
+      // from it) and counted. A page that mixes in-scope and out-of-scope matches
+      // is not that retry: it is withheld and ends this call with an error.
       let violation: string | undefined;
+      let discarded = 0;
       const inScope = (value: any): boolean => {
         if (!hasScope(scope)) return true;
         const outside = value.items.filter((match: any) => outsideScope(match.relativePath, scope!));
         if (!outside.length) return true;
+        if (outside.length === value.items.length) {
+          discarded += outside.length;
+          value.items = [];
+          value.totalMatched = 0;
+          value.nextCursor = null;
+          return true;
+        }
         violation ??= `${outside.length} of ${value.items.length} matches on a returned page fell outside it (first: ${outside[0].relativePath})`;
         return false;
       };
       const scopeViolation = () => ({
-        content: [{ type: "text" as const, text: `FFF grep scope violation: ${violation}. Requested scope: ${scope!.subtree ? `${scope!.subtree}/` : "index root"}${scope!.excludes.length ? ` excluding ${scope!.excludes.map((token) => token.slice(1)).join(", ")}` : ""}. FFF returns such a page when its scoped search finds nothing and it retries the raw query without path or exclude constraints; the page was withheld, so this call returns no matches and no cursor, and pi-fff cannot confirm the scope has none. Rephrase or narrow the pattern (regex alternation and fuzzy text widen that retry), or read known files.` }],
+        content: [{ type: "text" as const, text: `FFF grep scope violation: ${violation}. Requested scope: ${scope!.subtree ? `${scope!.subtree}/` : "index root"}${scope!.excludes.length ? ` excluding ${scope!.excludes.map((token) => token.slice(1)).join(", ")}` : ""}. FFF's unscoped retry of an empty scope returns only out-of-scope matches, so a page that mixes in-scope and out-of-scope matches cannot be classified; it was withheld, so this call returns no matches and no cursor. Narrow the pattern or read known files.` }],
         details: { error: "scope-violation", violation, scope, query, externalSearch },
       });
 
@@ -292,6 +302,9 @@ export function registerGrepTool(pi: ExtensionAPI, fallbackCwd: string, getSessi
       const externalNotice = externalSearch
         ? `[External FFF index: root=${externalSearch.root}; ${externalSearch.created ? "new" : "reused"}${externalSearch.scanning ? "; scanning" : ""}]`
         : null;
+      const discardNotice = discarded
+        ? `[FFF retried without the requested scope and returned ${discarded} matches outside it; pi-fff discarded them]`
+        : null;
       const unenforcedNotice = unenforcedPath
         ? `[Path ${unenforcedPath} is not an existing directory or file: FFF applies it as a fuzzy or glob filter that pi-fff cannot verify, so matches outside it are possible]`
         : null;
@@ -299,6 +312,7 @@ export function registerGrepTool(pi: ExtensionAPI, fallbackCwd: string, getSessi
         `## FFF grep: ${query}`,
         ...(externalNotice ? [externalNotice] : []),
         ...(unenforcedNotice ? [unenforcedNotice] : []),
+        ...(discardNotice ? [discardNotice] : []),
         `Matched ${result.value.totalMatched}; searched ${result.value.totalFilesSearched}/${result.value.filteredFileCount} files${nextCursor ? `; cursor=${nextCursor}` : ""}`,
         "",
         ...(fallbackHint ? [fallbackHint, ""] : []),
@@ -306,7 +320,7 @@ export function registerGrepTool(pi: ExtensionAPI, fallbackCwd: string, getSessi
       ];
       return {
         content: [{ type: "text", text: lines.join("\n") }],
-        details: { kind: "grep", query, ...result.value, nextCursor, fallbackHint, externalSearch, ...(unenforcedPath ? { unenforcedPath } : {}) },
+        details: { kind: "grep", query, ...result.value, nextCursor, fallbackHint, externalSearch, ...(discarded ? { discardedOutOfScope: discarded } : {}), ...(unenforcedPath ? { unenforcedPath } : {}) },
       };
       } finally {
         releaseExternal?.();

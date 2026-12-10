@@ -172,9 +172,43 @@ export function nativePatternText(pattern: string, scoped: boolean): { ok: true;
   const close = text.lastIndexOf("}");
   const inner = open !== -1 && open < close ? text.slice(open + 1, close) : "";
   if (scoped && inner.includes(",") && /[A-Za-z]/.test(inner)) {
-    return { ok: false, reason: "beside the path or exclude tokens FFF reads the {...,...} span (a comma and a letter between the first { and the last }) as a brace glob, and no escape keeps both the quantifier and the letters; search without path or exclude, or one brace group per search" };
+    return { ok: false, reason: `beside the path or exclude tokens FFF reads the {...,...} span (a comma and a letter between the first { and the last }) as a brace glob, and no escape keeps both the quantifier and the letters. ${braceRewrite(pattern)}` };
   }
   return { ok: true, text };
+}
+
+// The pattern split at its top-level `|` (outside groups, classes and escapes).
+function topLevelAlternatives(pattern: string): string[] {
+  const pieces: string[] = [];
+  let depth = 0;
+  let inClass = false;
+  let start = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i];
+    if (char === "\\") i++;
+    else if (inClass) inClass = char !== "]";
+    else if (char === "[") inClass = true;
+    else if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (char === "|" && depth === 0) {
+      pieces.push(pattern.slice(start, i));
+      start = i + 1;
+    }
+  }
+  pieces.push(pattern.slice(start));
+  return pieces;
+}
+
+// The exact rewrite for a refused brace pattern: its top-level alternatives as
+// separate searches (a leading `(?flags)` group repeated on each) when every one
+// passes the brace test, else the same search without path and exclude.
+function braceRewrite(pattern: string): string {
+  const flags = pattern.match(/^\(\?[a-zA-Z]+(?:-[a-zA-Z]+)?\)/)?.[0] ?? "";
+  const pieces = topLevelAlternatives(pattern.slice(flags.length)).map((piece) => flags + piece);
+  if (pieces.length > 1 && pieces.every((piece) => piece && nativePatternText(piece, true).ok)) {
+    return `Rewrite: run these ${pieces.length} patterns as separate greps with the same path and exclude: ${pieces.map((piece, i) => `${i + 1}) \`${piece}\``).join(" ")}`;
+  }
+  return "Rewrite: repeat the same grep with no path and no exclude";
 }
 
 /**

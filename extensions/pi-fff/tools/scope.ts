@@ -6,7 +6,9 @@
 // survives). fff-bun does not report that retry, and with regex alternation or
 // fuzzy mode it can match anywhere in the index. pi-fff therefore accepts only
 // path and exclude forms whose effect it can check on every returned match, and
-// treats a page with any match outside them as a scope violation.
+// treats a page whose matches are all outside them as that retry (the page is
+// discarded and the search reports no match), and a page that mixes in-scope
+// and out-of-scope matches as a scope violation.
 
 export type SearchScope = {
   /** Index-relative directory every match must be under; "" for the whole index. */
