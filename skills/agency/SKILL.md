@@ -60,5 +60,5 @@ State it once per new assignment in the start report you already send your start
 - **One ask, one row.** When an ask breaks into several pieces, file them as subtasks of that ask (`--parent <id>`), not as new root asks; only a genuinely separate ask gets its own root Task.
 - **Reviewer:** an opposite-company helper, `dendra_start {kind:"reviewer", task}` with the diff or paths to judge; its verdict is advice, the owner still checks the real thing.
 - Models come from `agent/model-roles.json`; pass `model`/`thinking` only when Algorant asks or the work needs another.
-- Results arrive in the starter's inbox: `worker_handoff {agent}`, then `worker_answer`/`worker_feedback`; `worker_finish {agent}` merges and closes (an ask-tagged Task is delivered, not completed), `worker_discard {agent, note}` drops it, and the owner completes a non-ask Task with the tandem CLI.
+- Results arrive in the starter's inbox: `worker_handoff {agent}`, then `worker_answer`/`worker_feedback`; `worker_finish {agent}` merges and closes the Worker, then delivers a linked ask-tagged Task or completes an untagged one; `worker_discard {agent, note}` drops it (an ask accepts only outcome retry). The owner delivers its own ask work and completes non-ask work with the tandem CLI (`tandem` skill).
 - A step only Algorant can run goes through `scriptify`; a Worker asks its owner instead.

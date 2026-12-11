@@ -10,7 +10,9 @@ Tandem is the one task list. Use the `tandem` CLI/tools; never edit `.tandem/`.
 - Fill in as you learn: `tandem update <id> --acceptance … --body … --related-file …`.
 - Waiting on something: `tandem accord block <id> --note "<on what>"`, then `resume` when it clears.
 - Needs Algorant's choice: `tandem review <id> --note "<question>"`; his answer: `tandem accord rework <id> --note "<answer>"`.
-- Done: agent work moves itself (start → in progress, blocked → blocked, finish → done, or delivered for an ask-tagged root, discard → per its outcome: retry → up next, landed → done, dropped → canceled; an ask refuses landed and dropped: Algorant closes it). For your own work, `tandem complete <id> --note …`, except an ask-tagged root: owners and `worker_finish` deliver it (`tandem accord deliver`), never complete it; it closes only on Algorant's Look/Final answer or his No, close. Subtasks and untagged tasks are still completed by owners. Dropped: `tandem cancel <id> --note …`.
+- Done: agent work moves itself (start → in progress, blocked → blocked, finish → done, or delivered for an ask-tagged root, discard → per its outcome: retry → up next, landed → done, dropped → canceled; an ask refuses landed and dropped).
+- Ask-tagged root finished: deliver it with `tandem accord deliver <id> --summary "<what landed>" --evidence "<proof>"`, report it to your starter, then stop. Never complete or cancel it: only Algorant closes it, when Herdra records his Look or Final answer, or his "No, close". To drop an ask, ask him with `tandem review <id> --note …`.
+- Subtasks and untagged tasks: your own work, `tandem complete <id> --note …`; dropped, `tandem cancel <id> --note …`.
 - Sequence only real dependencies between coordinating subtasks with local blockers. Start independent stages immediately; dispatch a dependent stage only after the predecessor's result is verified. The coordinator checks evidence, closes the matching subtask and dispatches the next unblocked stage.
 - Work grows: add subtasks (`--parent <id>`). No Epics unless Algorant asks.
 - Papercuts only when Algorant asks. No reminders, triage passes or digests.
