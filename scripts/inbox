@@ -17,6 +17,7 @@
  *   inbox paused              list paused terminals on this machine
  *   inbox request --task <board>:task-N --key start:<board>:task-N --to <route> <body>
  *   inbox request --task <board>:task-N --key answer:<board>:task-N:<questionId> --to <route> <body>
+ *   inbox request --task <board>:task-N --key check-in:<board>:task-N:<stamp> --to <route> <body>
  *   inbox request --task <board>:task-N --key answer:<board>:task-N:<questionId> --handoff <m-id> <body>
  *                           send a keyed request to a resolved route or answer at its recorded recipient
  *   inbox result <HC recipient> <outcome> queue a native program result (t7, a name, or machine/t7)
@@ -129,7 +130,8 @@ if (command === "request") {
   if (Boolean(route) === Boolean(handoff)) fail("request needs exactly one of --to <route> or --handoff <m-id>");
   const answerKey = `answer:${task}:`;
   const isAnswerKey = key.startsWith(answerKey) && Boolean(key.slice(answerKey.length));
-  if (route && key !== `start:${task}` && !isAnswerKey) fail(`request key must be start:${task} or answer:${task}:<questionId>`);
+  const isCheckInKey = key.startsWith(`check-in:${task}:`) && /^\d+$/.test(key.slice(`check-in:${task}:`.length));
+  if (route && key !== `start:${task}` && !isAnswerKey && !isCheckInKey) fail(`request key must be start:${task}, answer:${task}:<questionId> or check-in:${task}:<stamp>`);
   if (handoff && !isAnswerKey) fail(`answer request key must be answer:${task}:<questionId>`);
   if (handoff && !ID_PATTERN.test(handoff)) fail("request --handoff needs a message id like m4f1a2c9");
 
