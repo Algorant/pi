@@ -15,5 +15,6 @@ Tandem is the one task list. Use the `tandem` CLI/tools; never edit `.tandem/`.
 - Work grows: add subtasks (`--parent <id>`). No Epics unless Algorant asks.
 - Papercuts only when Algorant asks. No reminders, triage passes or digests.
 - Decisions are ADRs only (a lasting architecture choice), set `accepted` when made.
+- Run `tandem sync` on your board once before every handoff `agent_send` (start, blocked, done); `tandem add` keeps syncing on its own, and git is `tandem sync`'s job alone.
 - `pending` sync means saved locally; tell Herdra about conflicts.
 - Install/update: tandem is the mise tool `github:Algorant/tandem` (`mise up`).

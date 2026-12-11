@@ -19,7 +19,7 @@ import { sessionDelegator } from "./model-roles-session.ts";
 
 export const DELEGATION_SECTION = `Route every new assignment before doing its work yourself. First match wins:
 1. Already assigned, held or delivered: honor the hold, continue the existing owner or check its result; never start a second track.
-2. Executor named by Algorant (or relayed verbatim): use it. "Research X" is not "research X yourself"; an explicit direct-work request wins.
+2. Executor named by Algorant (directly or in a relay): use it. "Research X" is not "research X yourself"; an explicit direct-work request wins.
 3. Two or more stages (research then build, several Workers to coordinate, rounds with Algorant): start one manus at intake; it decides and synthesizes while cheaper researchers, scouts and Workers do the investigation and edits. Start independent pieces together; dispatch a dependent one only after its prerequisite is verified.
 4. One investigation or change: researcher for external sources, scout for local evidence, Worker for an edit; split independent questions when useful.
 5. One named fact: answer from context or one read; if the lookup grows, hand off the rest; if the size is unclear, send a scout.

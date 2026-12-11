@@ -225,7 +225,7 @@ header nodes solid; `%% change:` colours a before → after pair. Pele ignores a
 
 - *Something visible* (a screen, a window, a render): real captures side by side, same crop and scale, each captioned Before or After. Never redraw it as boxes.
 - *A change in structure or flow*: the same diagram type drawn twice with matching layout (same nodes and edges in the same order, so only the changed parts move), and the change colouring `%% change: id=removed id=new`. Removed parts are faded oxblood, dashed and struck through; new parts are fern and heavier; everything else is muted grey. Edge ids (`P e1@--> B`) mark changed edges; an edge touching a changed node takes its colour. Put the two renders side by side in one image: render each with the bridge (`bun ~/Projects/excalidraw/bridge/pele2excalidraw.ts before.mmd out/`), join them with `magick before.png after.png +append pair.png`, and post that as an image surface.
-- *A list of textual swaps*: a plain Markdown table with Before and After columns, not a drawing.
+- *A list of textual swaps*: a plain Markdown table with Before and After columns, not a drawing. Only when Algorant did not ask for before/after: when he asks, the report still needs a matching image pair (global AGENTS.md *"Before/after" means pictures*); the table may follow it.
 
 Example (structure or flow, from task-887): how a task moves, drawn twice.
 
