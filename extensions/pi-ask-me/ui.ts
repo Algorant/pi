@@ -12,7 +12,6 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	Editor,
 	CURSOR_MARKER,
-	decodeKittyPrintable,
 	ScrollView,
 	Key,
 	matchesKey,
@@ -424,19 +423,20 @@ export function createAskMePrompt(
 			pending.reject("declined");
 			return;
 		}
-		// A chooser that silently swallows typing looks frozen. Start a custom
-		// answer on printable input or paste, preserving the very first character.
-		const isText = decodeKittyPrintable(data) !== undefined
-			|| /^[^\u0000-\u001f\u007f-\u009f]+$/u.test(data)
-			|| data.includes("\x1b[200~");
-		if (target.allowFreeform && isText) {
+		// A chooser that silently swallows typing looks frozen. Hand every other
+		// chunk to the editor and start a custom answer only when it actually
+		// changed the text, so the first character (or a paste) is kept while a
+		// chunk the editor ignores never hides the choices.
+		if (!target.allowFreeform) return;
+		const before = input.getText();
+		input.handleInput(data);
+		if (input.getText() !== before) {
 			mode = "freeform";
 			followSelection = true;
 			notice = "";
 			syncFocus();
-			input.handleInput(data);
-			refresh();
 		}
+		refresh();
 	}
 
 	return {
