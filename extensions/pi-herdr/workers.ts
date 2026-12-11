@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { createWorkerToolRenderer } from "../pi-ui/tool-ui/custom-tools/workers.ts";
 import { NSTAR_WORKER } from "../pi-agency/nstar-note.ts";
-import { linkedTaskCompletionDecision } from "../pi-agency/workers/task-completion.ts";
+import { completeLinkedTask, deliverLinkedTask, linkedTaskCompletionDecision, taskIsAsk } from "../pi-agency/workers/task-completion.ts";
 import { announceAgentMoment, type AgentMoment, type DiscardOutcome } from "../pi-agency/agent-moments.ts";
 import { sendAgentMessage } from "../pi-agency/inbox/send.ts";
 import { taskFreeBrief, workerBrief, workerDirection } from "../pi-agency/workers/brief.ts";
@@ -94,7 +94,7 @@ export function withTaskMoves<T extends Result>(result: T, lines: string[]): T {
 export async function moveTaskWithTaskMove(input: TaskMoveInput): Promise<string[]> {
   const result = await runTaskMove(input);
   if (!result.details.ok) return [`task_move reported failure (not retried; inspect task state): ${result.text}`];
-  return [`${input.task} → ${input.action === "complete" ? "done" : `in progress (${input.assignee})`}.`];
+  return [`${input.task} → in progress (${input.assignee}).`];
 }
 
 async function coreId(): Promise<string> {
@@ -1305,8 +1305,10 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     const taskCompletionNote = taskDecision.kind === "active-descendants" || taskDecision.kind === "unverified" ? taskDecision.note : "";
     // The saved receipt guard also guards all task reads: an old finish is an intentional no-op,
     // even if its former parent has since become a leaf.
-    const moved = taskDecision.kind === "complete" ? await moveTaskWithTaskMove({ action: "complete", board: basename(dirname(integration.repoKey)), task: record.taskId!,
-      checkedResult: `${outcome!.finalSummary ?? `${kindName} ${workerName(record)} finished`}${outcome!.mergeRange && outcome!.revert ? `; merged ${outcome!.mergeRange}; revert: ${outcome!.revert}` : ""}` }) : [];
+    const board = basename(dirname(integration.repoKey));
+    const receipt = `${outcome!.finalSummary ?? `${kindName} ${workerName(record)} finished`}${outcome!.mergeRange && outcome!.revert ? `; merged ${outcome!.mergeRange}; revert: ${outcome!.revert}` : ""}`;
+    const moved = taskDecision.kind === "deliver" ? await deliverLinkedTask(record.taskId!, dirname(integration.repoKey), receipt)
+      : taskDecision.kind === "complete" ? await completeLinkedTask(record.taskId!, board, receipt) : [];
     return withTaskMoves(text(`${summary}${checked}${taskCompletionNote}`,
       { agent: params.agent, kind: record.kind ?? "worker", taskId: record.taskId, deliveryId: record.deliveryId, source: integration.source, target: integration.target, accepted: true, merged: true, ...(checks && !manus ? { checks } : {}),
         alreadyIntegrated: outcomes.length > 0 || alreadyMerged, presentationClosed: true, removed: hasWorktree(record), checkoutRetained: !hasWorktree(record), worktree: hasWorktree(record), needsAlgorant: record.needsAlgorant ?? false, ...(crashSummary ? { deadRuntime: true } : {}), integrationOutcome: outcome, host: "hc", state: "closed" }), moved);
@@ -1314,9 +1316,14 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
 
   async function discardWorker(params: { agent: string; note: string; outcome?: DiscardOutcome }, ctx: ExtensionContext) {
     // What the discard means for a linked task is the owner's to say, checked before any side effect (adoption included).
-    const linked = (await currentRecord(params.agent, await coreId())).taskId;
+    const linkedRecord = await currentRecord(params.agent, await coreId());
+    const linked = linkedRecord.taskId;
     if (linked && !params.outcome) throw new Error(`${params.agent} works on ${linked}: pass outcome retry (back to up next), landed (done elsewhere) or dropped (canceled). Nothing changed.`);
     if (!linked && params.outcome) throw new Error(`${params.agent} has no linked task, so outcome does not apply; discard it without outcome. Nothing changed.`);
+    // An ask is never closed by an agent: only Algorant closes it (Herdra places a Final).
+    if (linked && (params.outcome === "landed" || params.outcome === "dropped") && await taskIsAsk(linked, dirname(linkedRecord.integration.repoKey))) {
+      throw new Error(`${params.agent} works on ${linked}, an ask: ask Algorant to close it (Herdra places a Final). Outcome ${params.outcome} refused; use retry. Nothing changed.`);
+    }
     const { owner, worker } = await ownedWorker(params.agent, ctx, true);
     const current = worker.record;
     const manus = isManusRecord(current);

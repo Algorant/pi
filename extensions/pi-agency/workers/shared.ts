@@ -493,7 +493,7 @@ export async function requireCleanCheckout(checkoutPath: string, label: string):
 export const DiscardParameters = Type.Object({
   agent: Type.String({ minLength: 1, description: "Exact retained Worker or manus whose attempt should be discarded." }),
   note: Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Reason for discarding the attempt." }),
-  outcome: Type.Optional(Type.Union([Type.Literal("retry"), Type.Literal("landed"), Type.Literal("dropped")], { description: "Required when the attempt has a linked task, refused without one: what the discard means for it. retry = try again (task back to up next); landed = the work landed elsewhere (task done); dropped = no longer wanted (task canceled). The note goes with it." })),
+  outcome: Type.Optional(Type.Union([Type.Literal("retry"), Type.Literal("landed"), Type.Literal("dropped")], { description: "Required when the attempt has a linked task, refused without one: what the discard means for it. retry = try again (task back to up next); landed = the work landed elsewhere (task done); dropped = no longer wanted (task canceled); landed and dropped are refused for an ask task (Algorant closes it). The note goes with it." })),
 }, { additionalProperties: false });
 
 export const PauseParameters = Type.Object({

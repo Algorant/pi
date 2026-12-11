@@ -37,9 +37,9 @@ Never stage, commit, push, edit, delete, or rename `.tandem/` or the `tandem` br
 | Owner paused it | `accord block <id> --note <note>` | blocked |
 | Owner resumed it or sent direction | `accord resume <id>` | in progress |
 | Handed back `ready`, `plan` or a `question` | nothing | in progress |
-| Owner finished it | `complete <id> --note "<summary>; merged <range>; revert: <command>"` | done |
+| Owner finished it (an ask-tagged Task is delivered by `worker_finish` with `accord deliver`, never completed) | `complete <id> --note "<summary>; merged <range>; revert: <command>"` | done |
 | Owner discarded it, `retry` | `accord release <id> --disposition discarded --note <why>` | up next |
-| Owner discarded it, `landed` / `dropped` | `complete <id> --note` / `cancel <id> --note` | done / canceled |
+| Owner discarded it, `landed` / `dropped` (refused for an ask-tagged Task before any change) | `complete <id> --note` / `cancel <id> --note` | done / canceled |
 
 It answers with one line, `<id> → <state>.` or `task not moved: …`, which the announcing tool appends to its result; it never throws into that tool. A finish or discard whose Task is already closed (in Logs, for example completed by Algorant first) writes nothing and answers nothing. Helpers, Task-free work and an owner's own work announce nothing; owners move those by hand.
 

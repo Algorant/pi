@@ -11,7 +11,7 @@ const taskIdPattern = "^task-[0-9]+$";
 const assigneePattern = "^pi:[a-z0-9]+(?:-[a-z0-9]+)*$";
 
 export type TaskMoveInput = {
-  action: "start" | "review" | "answer" | "hold" | "resume" | "complete";
+  action: "start" | "review" | "answer" | "hold" | "resume";
   board: string;
   route?: string;
   title?: string;
@@ -26,7 +26,6 @@ export type TaskMoveInput = {
   note?: string;
   feedback?: string;
   reason?: string;
-  checkedResult?: string;
 };
 
 type TaskMoveDetails = {
@@ -70,7 +69,7 @@ export function taskMoveArgs(input: TaskMoveInput): string[] {
   if (input.action === "answer") return ["--json", "tasks", "answer", board, task, required(input.questionId, "questionId"), required(input.answer, "answer"), required(input.note, "note"), ...(input.feedback === undefined ? [] : [required(input.feedback, "feedback")])];
   if (input.action === "hold") return ["--json", "tasks", "hold", board, task, required(input.reason, "reason")];
   if (input.action === "resume") return ["--json", "tasks", "resume", board, task];
-  return ["--json", "tasks", "complete", board, task, required(input.checkedResult, "checkedResult")];
+  throw new Error(`Unknown task_move action: ${String(input.action)}.`);
 }
 
 function fields(value: unknown): Record<string, unknown> {
@@ -116,11 +115,11 @@ export function registerTaskMove(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "task_move",
     label: "Task Move",
-    description: "Move a root task through Herdra's task lifecycle. Calls the Herdra CLI only; it does not write Tandem. start creates with board+route+title+body, routes an existing task with board+task+route (route self needs no assignee), or claims a Worker/manus task with board+task+self+assignee pi:<slug>. review uses board+task+decision+question (decision is approve, decide, look, final, action or plan); withdraw uses board+task+questionId+reason; answer uses board+task+questionId+answer+note and optional trailing feedback; hold uses board+task+reason; resume uses board+task; complete uses board+task+checkedResult. Root task ids only; subtasks fail. Hold/resume do not send inbox requests. Nonzero CLI exits are reported without retry. Inherits HC_TERMINAL_ID; cwd is not authority.",
+    description: "Move a root task through Herdra's task lifecycle. Calls the Herdra CLI only; it does not write Tandem. start creates with board+route+title+body, routes an existing task with board+task+route (route self needs no assignee), or claims a Worker/manus task with board+task+self+assignee pi:<slug>. review uses board+task+decision+question (decision is approve, decide, look, final, action or plan); withdraw uses board+task+questionId+reason; answer uses board+task+questionId+answer+note and optional trailing feedback; hold uses board+task+reason; resume uses board+task. Root task ids only; subtasks fail. Hold/resume do not send inbox requests. Nonzero CLI exits are reported without retry. Inherits HC_TERMINAL_ID; cwd is not authority.",
     promptSnippet: "Move a root task through Herdra's task lifecycle without writing Tandem directly.",
     promptGuidelines: ["Use task_move for Herdra-owned task lifecycle operations; do not write Tandem directly for these transitions."],
     parameters: Type.Object({
-      action: Type.Union([Type.Literal("start"), Type.Literal("review"), Type.Literal("withdraw"), Type.Literal("answer"), Type.Literal("hold"), Type.Literal("resume"), Type.Literal("complete")]),
+      action: Type.Union([Type.Literal("start"), Type.Literal("review"), Type.Literal("withdraw"), Type.Literal("answer"), Type.Literal("hold"), Type.Literal("resume")]),
       board: Type.String({ minLength: 1 }),
       route: Type.Optional(Type.String({ minLength: 1, description: "Existing-task route for start (including self), or the route for a new task." })),
       title: Type.Optional(Type.String({ minLength: 1 })),
@@ -135,7 +134,6 @@ export function registerTaskMove(pi: ExtensionAPI): void {
       note: Type.Optional(Type.String({ minLength: 1 })),
       feedback: Type.Optional(Type.String({ minLength: 1 })),
       reason: Type.Optional(Type.String({ minLength: 1 })),
-      checkedResult: Type.Optional(Type.String({ minLength: 1 })),
     }, { additionalProperties: false }),
     ...createTaskMoveRenderer(),
     async execute(_id, params: TaskMoveInput, signal) {

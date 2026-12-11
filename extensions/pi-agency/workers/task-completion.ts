@@ -1,5 +1,6 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
+import { HERDRA_TASKS } from "../task-move.ts";
 
 const execFile = promisify(execFileCallback);
 
@@ -18,6 +19,7 @@ async function tandemJson(args: string[], cwd: string): Promise<any> {
 export type LinkedTaskCompletionDecision =
   | { kind: "skip" }
   | { kind: "complete" }
+  | { kind: "deliver" }
   | { kind: "active-descendants"; note: string }
   | { kind: "unverified"; note: string };
 
@@ -43,9 +45,48 @@ export async function linkedTaskCompletionDecision(taskId: string | undefined, b
       }
       return { kind: "active-descendants", note: ` Linked Tandem Task ${taskId} was left open because it has active descendants: ${child.id}.` };
     }
-    return { kind: "complete" };
+    // An ask-tagged root is never completed by its owner: it is delivered and closes on Algorant's answer.
+    return { kind: Array.isArray(shown.data.tags) && shown.data.tags.includes("ask") ? "deliver" : "complete" };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { kind: "unverified", note: ` Could not verify whether linked Tandem Task ${taskId} has active descendants; no completion move was issued. ${detail}` };
   }
+}
+
+/** Whether a linked Task is an ask-tagged root; worker_discard refuses landed/dropped for one. */
+export async function taskIsAsk(taskId: string, boardRoot: string): Promise<boolean> {
+  const shown = await tandemJson(["show", "--json", taskId], boardRoot);
+  if (shown?.ok !== true || !shown.data || typeof shown.data !== "object") throw new Error(`Tandem show ${taskId} returned an invalid response.`);
+  return Array.isArray(shown.data.tags) && shown.data.tags.includes("ask");
+}
+
+/** One non-throwing result line for a linked-task move: `<task> → <shows>.` or `task not moved: …`. */
+async function moveLine(taskId: string, shows: string, move: () => Promise<void>): Promise<string[]> {
+  try { await move(); return [`${taskId} → ${shows}.`]; }
+  catch (error) { return [`task not moved (not retried; inspect task state): ${taskId}: ${error instanceof Error ? error.message : String(error)}`]; }
+}
+
+/** Deliver an ask-tagged root with the merge receipt as summary and evidence; never completes it. */
+export function deliverLinkedTask(taskId: string, boardRoot: string, receipt: string): Promise<string[]> {
+  return moveLine(taskId, "delivered", async () => {
+    const delivered = await tandemJson(["accord", "deliver", taskId, "--summary", receipt, "--evidence", receipt, "--json"], boardRoot);
+    if (delivered?.ok !== true) throw new Error(`Tandem accord deliver ${taskId} returned an invalid response.`);
+  });
+}
+
+/** Complete an untagged linked Task through Herdra's `tasks complete` (same call worker_finish always made). */
+export function completeLinkedTask(taskId: string, board: string, receipt: string): Promise<string[]> {
+  return moveLine(taskId, "done", async () => {
+    let stdout: string;
+    try { ({ stdout } = await execFile(HERDRA_TASKS, ["--json", "tasks", "complete", board, taskId, receipt], { encoding: "utf8", maxBuffer: 1024 * 1024 })); }
+    catch (error) {
+      const failure = error as { message?: string; stderr?: string; stdout?: string };
+      throw new Error([failure.stderr, failure.stdout, failure.message].filter(Boolean).join("\n").trim().slice(0, 4000) || "herdra tasks complete failed.");
+    }
+    let response: any;
+    try { response = JSON.parse(stdout); } catch { throw new Error(`herdra tasks complete printed invalid JSON: ${stdout.trim().slice(0, 500)}`); }
+    const rows = [response, response?.data, response?.row, response?.data?.row];
+    const failed = rows.find((row) => row && (row.deliveryError !== undefined || row.recordError !== undefined));
+    if (failed) throw new Error(JSON.stringify(failed.recordError ?? failed.deliveryError).slice(0, 1000));
+  });
 }
