@@ -60,8 +60,5 @@ gaps: context only the conversation explains, references that do not resolve,
 and no clear definition of done.
 
 Apply `cold-read.md` beside this file: the three gaps, how to verify every
-reference against the repository root, and the finding format. It is the same
-definition the dispatch cold reads use: the scout a caller starts on a draft
-new Task-free brief before submitting it (`../agency/SKILL.md`, *Cold-read a brief*), and
-the advisory scout `pi-herdr` starts after a Ceph kickoff (`../../extensions/pi-herdr/README.md`).
+reference against the repository root, and the finding format.
 Report the findings; never rewrite the skill.

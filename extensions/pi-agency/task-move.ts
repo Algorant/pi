@@ -11,7 +11,7 @@ const taskIdPattern = "^task-[0-9]+$";
 const assigneePattern = "^pi:[a-z0-9]+(?:-[a-z0-9]+)*$";
 
 export type TaskMoveInput = {
-  action: "start" | "review" | "answer" | "hold" | "resume";
+  action: "start" | "review" | "withdraw" | "answer" | "hold" | "resume";
   board: string;
   route?: string;
   title?: string;

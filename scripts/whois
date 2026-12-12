@@ -13,6 +13,10 @@
 import { whois, type Who } from "./whois.ts";
 
 const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("usage: whois [--json] [--cwd DIR] <id>...\n\nPrint the human name of each id: a terminal, Worker, Task, inbox message (m…), open item (oN) or branch.\n  --json     a JSON array, one {label, kind, project, id} per id, or {id, error}\n  --cwd DIR  the checkout whose board and branches bare ids name (default: here)\nExits 1 when any id names nothing.");
+  process.exit(0);
+}
 const json = args.includes("--json");
 const cwdAt = args.indexOf("--cwd");
 const cwd = cwdAt >= 0 ? args[cwdAt + 1] : undefined;

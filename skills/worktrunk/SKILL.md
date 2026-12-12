@@ -43,7 +43,7 @@ launcher, queue or cleanup script exists.
   kept) on that exact child; both tools take a Worker or a manus record.
 - The Herdr app's own worktree menu is not part of this lifecycle: it creates
   checkouts with raw `git worktree` and keeps their branches, so nothing here
-  manages what it leaves. `~/Projects/herdra/bin/herdra-check` flags those leftovers and their
+  manages what it leaves. `wt list` shows those leftovers and their
   project's owner removes them with `wt remove --foreground <path>`. A human who
   wants a checkout makes one with `wt switch --create <branch>` directly, which
   Worktrunk merges and removes like any other.
