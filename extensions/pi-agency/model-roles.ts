@@ -444,14 +444,19 @@ export function resolveBenchmarkWorkerModel(model: string, registry: RoleRegistr
   return { model: selected, thinking: "high", fast, providerExemption: "approved-benchmark-provider-exception", providerExemptionModel: selected, quota: checked.quota, quotaCheckedAt: Date.now() };
 }
 
+/** The selected fleet review rows that may share the caller's company: openai/gpt-6-luna in set `openai`, anthropic/claude-sonnet-5-5 in set `claude`. */
+function isSameCompanyReviewException(set: string, model: string): boolean {
+  return (set === "openai" && model === "openai/gpt-6-luna") || (set === "claude" && model === "anthropic/claude-sonnet-5-5");
+}
+
 /**
  * Adversarial review (task-407): the first configured eligible `review.models` entry.
  * Other sets require a different company than the caller; the selected OpenAI Luna
- * fleet entry is the sole same-company exception. Throws when review is disabled,
- * paused, or no eligible entry is available.
- * The configured claude review row preserves opposite-company alternatives, including
- * Anthropic Fable for OpenAI callers. The openai review set always selects direct
- * openai/gpt-6-luna High, including for OpenAI callers.
+ * and Claude Sonnet fleet entries are the sole same-company exceptions. Throws when review
+ * is disabled, paused, or no eligible entry is available.
+ * The claude review set selects direct anthropic/claude-sonnet-5-5 High for every caller,
+ * Anthropic included. The openai review set always selects direct openai/gpt-6-luna High,
+ * including for OpenAI callers.
  * Validate the complete map before selecting the configured review row.
  */
 export function resolveReviewEntry(callerModel: string, registry: RoleRegistry, path = modelRolesPath()): ResolvedRoleEntry {
@@ -465,13 +470,12 @@ export function resolveReviewEntry(callerModel: string, registry: RoleRegistry, 
   const rejected: string[] = [];
   if (settings.modelSets) {
     const { set, cell } = selectedCell(sets, settings.modelSets, "review", path);
-    // Keep configured alternative rows intact: claude.review includes both Astra and Fable,
-    // with the ordinary opposite-company filter choosing the right one for each caller.
+    // Configured rows stay intact; the ordinary opposite-company filter applies except for the
+    // selected fleet exceptions (isSameCompanyReviewException).
     // Quota is the only failure a caller may answer by cutting the review role over to another set.
     const kinds: ModelSetFailureKind[] = [];
     for (const entry of cell) {
-      const openaiLunaReview = set === "openai" && entry.model === "openai/gpt-6-luna";
-      if (!openaiLunaReview && modelCompany(entry.model, `${path}: sets.${set}.review entry ${entry.model}`) === callerCompany) {
+      if (!isSameCompanyReviewException(set, entry.model) && modelCompany(entry.model, `${path}: sets.${set}.review entry ${entry.model}`) === callerCompany) {
         rejected.push(`${entry.model} (same company as the caller's ${callerModel})`);
         continue;
       }
@@ -536,18 +540,17 @@ export function eligibleReviewSetNames(callerModel: string, registry: RoleRegist
   const { sets } = loadModelRoles(path);
   if (!sets) return [];
   const callerCompany = modelCompany(callerModel, "Review caller");
-  const explicitlySelectedOpenAI = localAgencySettings().modelSets?.review === "openai";
+  const selectedReviewSet = localAgencySettings().modelSets?.review;
   return Object.keys(sets).flatMap((name) => {
     // Candidate names remain the configured rows: quota recovery must assess the same cell
     // that review resolution will use, without author-company rerouting.
     const cell = sets[name]!.review;
     if (cell === undefined) return [];
     // Only an eligible review provider may be named. The fleet's selected OpenAI Luna
-    // review is the sole same-company exception; unavailable or ineligible rows are omitted.
+    // review and claude Sonnet are the sole same-company exceptions; unavailable or ineligible rows are omitted.
     const providers: string[] = [];
     for (const entry of cell) {
-      const openaiLunaReview = explicitlySelectedOpenAI && name === "openai" && entry.model === "openai/gpt-6-luna";
-      if (!openaiLunaReview && modelCompany(entry.model, `${path}: sets.${name}.review entry ${entry.model}`) === callerCompany) continue;
+      if (!(selectedReviewSet === name && isSameCompanyReviewException(name, entry.model)) && modelCompany(entry.model, `${path}: sets.${name}.review entry ${entry.model}`) === callerCompany) continue;
       if ("failure" in checkSetEntry(entry, registry, `${path}: sets.${name}.review`, { quota: false })) continue;
       const provider = entry.model.slice(0, entry.model.indexOf("/"));
       if (!providers.includes(provider)) providers.push(provider);
