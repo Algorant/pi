@@ -451,11 +451,12 @@ function isSameCompanyReviewException(set: string, model: string): boolean {
 
 /**
  * Adversarial review (task-407): the first configured eligible `review.models` entry.
- * Other sets require a different company than the caller; the selected OpenAI Luna
- * and Claude Sonnet fleet entries are the sole same-company exceptions. Throws when review
+ * Other sets require a different company than the caller; the Luna entry of a selected
+ * openai review set and the Sonnet entry of a selected claude review set are the sole
+ * same-company exceptions. Throws when review
  * is disabled, paused, or no eligible entry is available.
- * The claude review set selects direct anthropic/claude-sonnet-5-5 High for every caller,
- * Anthropic included. The openai review set always selects direct openai/gpt-6-luna High,
+ * When selected, the claude review set selects direct anthropic/claude-sonnet-5-5 High for every
+ * caller, Anthropic included, and the openai review set selects direct openai/gpt-6-luna High,
  * including for OpenAI callers.
  * Validate the complete map before selecting the configured review row.
  */
@@ -542,12 +543,13 @@ export function eligibleReviewSetNames(callerModel: string, registry: RoleRegist
   const callerCompany = modelCompany(callerModel, "Review caller");
   const selectedReviewSet = localAgencySettings().modelSets?.review;
   return Object.keys(sets).flatMap((name) => {
-    // Candidate names remain the configured rows: quota recovery must assess the same cell
-    // that review resolution will use, without author-company rerouting.
+    // Candidate names remain the configured rows, without author-company rerouting. The
+    // same-company exception is granted only to the currently selected review set, so quota
+    // recovery never cuts review over to an unselected same-company set.
     const cell = sets[name]!.review;
     if (cell === undefined) return [];
-    // Only an eligible review provider may be named. The fleet's selected OpenAI Luna
-    // review and claude Sonnet are the sole same-company exceptions; unavailable or ineligible rows are omitted.
+    // Only an eligible review provider may be named. The Luna entry of a selected openai
+    // review set and the Sonnet entry of a selected claude review set are the sole same-company exceptions; unavailable or ineligible rows are omitted.
     const providers: string[] = [];
     for (const entry of cell) {
       if (!(selectedReviewSet === name && isSameCompanyReviewException(name, entry.model)) && modelCompany(entry.model, `${path}: sets.${name}.review entry ${entry.model}`) === callerCompany) continue;
