@@ -154,6 +154,12 @@ startup and model selection, and clears it on orderly shutdown. A reviewer uses
 the native parent's label and existing opposite-company selection (including
 aggregator model-family mapping); missing/unmapped metadata fails before inference.
 
+Pi's reload does not re-read `models.json` or replace the session's Model object, so a changed
+`contextWindow`/`maxTokens` would stay stale until restart. At `session_start` with `reason: "reload"`
+(`/reload` and the self-reload alike) `registerModelWindowRefresh` refreshes the model registry offline and, only when
+those two values differ, calls `pi.setModel()` with the same provider/id and restores the thinking level, inside the
+explicit-pair control bracket so a pinned session is not re-pinned.
+
 Native HC owns parent/child placement, status, events, peek, keep and lifetime.
 No Subagent launch/result/message/continue tools, placement/completion polling,
 retained-run state or mirror registry is added under HC.

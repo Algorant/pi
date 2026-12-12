@@ -3,7 +3,7 @@ import registerInbox from "../pi-agency/inbox/index.ts";
 import { isHc } from "./core.ts";
 import { registerHcIdleCompaction } from "./compaction.ts";
 import { registerAgencyProfile, registerAgencyProfileRecovery } from "./profile.ts";
-import { registerHcModelLabel } from "./model.ts";
+import { registerHcModelLabel, registerModelWindowRefresh } from "./model.ts";
 import { registerHcReport } from "./report.ts";
 import { registerScriptify } from "./scriptify.ts";
 import { registerHcWorkers } from "./workers.ts";
@@ -26,6 +26,7 @@ export default function piHc(pi: ExtensionAPI): void {
   registerAgencyProfileRecovery(pi);
   const child = registerHcReport(pi);
   registerAgencyProfile(pi, child.startupFailed);
+  registerModelWindowRefresh(pi);
   registerHcModelLabel(pi);
   registerHcTurnLabels(pi);
   registerManusHanded(pi);
