@@ -530,6 +530,9 @@ loads, not the code a project's own runtime reads itself.
 
 ### Typed model request and grouped cutover receipts
 
+The receiver and the caller's card are `model-cutover.ts` (registered from `reload.ts`, which keeps
+the identity and session plumbing it shares); the sender is `agent/scripts/live-pis.ts`.
+
 Same inbox interception, consumed before note capture: no target model turn and no composer input,
 so drafts survive. Every TUI Pi advertises the model receiver, including children. Control
 `{type:"pi-model", model:"provider/id", thinking, fast, authority:"set"|"direct", release?, operation}`

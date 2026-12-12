@@ -101,3 +101,5 @@ export async function hcMachine(name: string): Promise<HcMachine> {
   if (typeof machine.id !== "string" || !machine.id) throw new Error(`hc machine ls reported no core id for ${name}.`);
   return machine;
 }
+
+export const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
