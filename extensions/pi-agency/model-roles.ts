@@ -273,9 +273,9 @@ export type ModelSetFailureKind = "quota" | "unavailable" | "fast";
 /** A selected set cannot serve its role now; `kind` says whether quota alone is the reason. */
 export class ModelSetUnavailableError extends Error {
   /**
-   * `set` is the row that was checked (for review, the effective routed row); `configuredSet`
-   * is the key actually stored in `"pi-agency".modelSets`, which is what `herdra-cutover role
-   * --expect` compares. They differ only when review routes a claude/openai key to another row.
+   * `set` is the row that was checked; `configuredSet` is the key stored in
+   * `"pi-agency".modelSets`, which is what `herdra-cutover role --expect` compares.
+   * They normally match; the separate field is retained for the cutover protocol.
    */
   constructor(message: string, readonly kind: ModelSetFailureKind, readonly role: string, readonly set: string, readonly model: string, readonly configuredSet: string = set) {
     super(message);
@@ -445,14 +445,14 @@ export function resolveBenchmarkWorkerModel(model: string, registry: RoleRegistr
 }
 
 /**
- * Adversarial review (task-407): the first available `review.models` entry whose
- * company differs from the caller's own model (`provider/id`). Throws when review
- * is disabled by roles, paused by the temporary machine policy, either company is
- * unmapped, or no opposite-company entry is available.
- * Named claude/openai review selections route by author company before checking
- * candidates: Anthropic -> claude.review (Astra), OpenAI -> openai.review
- * (Fable). Other companies and custom selections keep their configured row.
- * Validate the original complete map before routing.
+ * Adversarial review (task-407): the first configured eligible `review.models` entry.
+ * Other sets require a different company than the caller; the selected OpenAI Luna
+ * fleet entry is the sole same-company exception. Throws when review is disabled,
+ * paused, or no eligible entry is available.
+ * The configured claude review row preserves opposite-company alternatives, including
+ * Anthropic Fable for OpenAI callers. The openai review set always selects direct
+ * openai/gpt-6-luna High, including for OpenAI callers.
+ * Validate the complete map before selecting the configured review row.
  */
 export function resolveReviewEntry(callerModel: string, registry: RoleRegistry, path = modelRolesPath()): ResolvedRoleEntry {
   if (temporaryAgencySettings().review === "paused") throw new Error(`Reviews are paused by "pi-agency-temporary".review in ${localSettingsPath()}; remove that key to restore review routing.`);
@@ -464,15 +464,14 @@ export function resolveReviewEntry(callerModel: string, registry: RoleRegistry, 
   const held = holdActive("review", Date.now(), quotaHolds());
   const rejected: string[] = [];
   if (settings.modelSets) {
-    let { set, cell } = selectedCell(sets, settings.modelSets, "review", path);
-    const routed = (set === "claude" || set === "openai")
-      ? callerCompany === "anthropic" ? "claude" : callerCompany === "openai" ? "openai" : set
-      : set;
-    if (routed !== set) ({ set, cell } = selectedCell(sets, { ...settings.modelSets, review: routed }, "review", path));
+    const { set, cell } = selectedCell(sets, settings.modelSets, "review", path);
+    // Keep configured alternative rows intact: claude.review includes both Astra and Fable,
+    // with the ordinary opposite-company filter choosing the right one for each caller.
     // Quota is the only failure a caller may answer by cutting the review role over to another set.
     const kinds: ModelSetFailureKind[] = [];
     for (const entry of cell) {
-      if (modelCompany(entry.model, `${path}: sets.${set}.review entry ${entry.model}`) === callerCompany) {
+      const openaiLunaReview = set === "openai" && entry.model === "openai/gpt-6-luna";
+      if (!openaiLunaReview && modelCompany(entry.model, `${path}: sets.${set}.review entry ${entry.model}`) === callerCompany) {
         rejected.push(`${entry.model} (same company as the caller's ${callerModel})`);
         continue;
       }
@@ -487,8 +486,8 @@ export function resolveReviewEntry(callerModel: string, registry: RoleRegistry, 
       }
       return { entry, catalog: checked.catalog, skipped: rejected, set, ...(checked.quota ? { quota: checked.quota } : {}) };
     }
-    const message = `No available opposite-company review model in set "${set}" for caller "${callerModel}": ${rejected.join("; ")}. No fallback to other sets.`;
-    // The configured key is what --expect compares; the routed row only names the cell.
+    const message = `No available review model in set "${set}" for caller "${callerModel}": ${rejected.join("; ")}. No fallback to other sets.`;
+    // The configured key is what --expect compares; this resolver checks that same row.
     if (kinds.length > 0 && kinds.every((kind) => kind === "quota")) throw new ModelSetUnavailableError(message, "quota", "review", set, "", settings.modelSets.review);
     throw new Error(message);
   }
@@ -508,7 +507,7 @@ export function resolveReviewEntry(callerModel: string, registry: RoleRegistry, 
     }
     return { entry, catalog: checked.catalog, skipped: rejected };
   }
-  throw new Error(`No available opposite-company review model for caller "${callerModel}" in ${path}: ${rejected.join("; ")}`);
+  throw new Error(`No available review model for caller "${callerModel}" in ${path}: ${rejected.join("; ")}`);
 }
 
 /**
@@ -537,23 +536,18 @@ export function eligibleReviewSetNames(callerModel: string, registry: RoleRegist
   const { sets } = loadModelRoles(path);
   if (!sets) return [];
   const callerCompany = modelCompany(callerModel, "Review caller");
-  const effective = (name: string): string => {
-    if (name !== "claude" && name !== "openai") return name;
-    return callerCompany === "anthropic" ? "claude" : callerCompany === "openai" ? "openai" : name;
-  };
+  const explicitlySelectedOpenAI = localAgencySettings().modelSets?.review === "openai";
   return Object.keys(sets).flatMap((name) => {
-    // The name handed to the command must be the name whose row is actually resolved: a
-    // `claude`/`openai` name that routing would resolve to another set's row is not offered,
-    // because committing it would make Herdra test quota on a cell no reviewer would use.
-    const routed = effective(name);
-    if (routed !== name) return [];
+    // Candidate names remain the configured rows: quota recovery must assess the same cell
+    // that review resolution will use, without author-company rerouting.
     const cell = sets[name]!.review;
     if (cell === undefined) return [];
-    // Only a provider with an opposite-company entry that passes catalog, credentials and the
-    // Fast tier may be named: no same-company and no unavailable provider is ever included.
+    // Only an eligible review provider may be named. The fleet's selected OpenAI Luna
+    // review is the sole same-company exception; unavailable or ineligible rows are omitted.
     const providers: string[] = [];
     for (const entry of cell) {
-      if (modelCompany(entry.model, `${path}: sets.${name}.review entry ${entry.model}`) === callerCompany) continue;
+      const openaiLunaReview = explicitlySelectedOpenAI && name === "openai" && entry.model === "openai/gpt-6-luna";
+      if (!openaiLunaReview && modelCompany(entry.model, `${path}: sets.${name}.review entry ${entry.model}`) === callerCompany) continue;
       if ("failure" in checkSetEntry(entry, registry, `${path}: sets.${name}.review`, { quota: false })) continue;
       const provider = entry.model.slice(0, entry.model.indexOf("/"));
       if (!providers.includes(provider)) providers.push(provider);

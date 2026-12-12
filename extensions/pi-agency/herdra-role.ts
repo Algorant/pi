@@ -10,7 +10,7 @@ const run = promisify(execFile);
 /**
  * The shared role gate for quota blocks and provider-reported 429s. Selection policy
  * stays split by owner: .pi supplies candidate sets validated against the real catalog,
- * credentials and Fast tier (and, for review, the effective routed row); Herdra's
+ * credentials and Fast tier; Herdra's
  * `herdra-cutover role` applies its quota and per-decision blocked-provider rules,
  * compares `--expect` with the set in force, and commits exactly one role key under its
  * lock while opening the grouped cutover for that role's long-lived Pis.
@@ -58,8 +58,8 @@ export function parseRoleSwitch(text: string, role: string): RoleSwitch {
 export async function switchRole(role: ModelSetRole, eligible: readonly EligibleCandidate[], options: { expect: string; current: string; excludeCaller?: boolean; blockedProvider?: string; signal?: AbortSignal }): Promise<RoleSwitch> {
   // `--expect` is the configured key the failing resolution read, never a fresh read: a concurrent
   // watch/launch write is then answered with `stale` instead of being overwritten. `--current` is
-  // the effective row that same snapshot checked (review routing can differ from the stored key),
-  // so Herdra judges `unchanged` on the providers this caller can actually use.
+  // the effective row that same snapshot checked, so Herdra judges `unchanged` on the providers
+  // this caller can actually use.
   const args = ["role", role, "--json", "--expect", options.expect, "--current", options.current, "--eligible", JSON.stringify([...eligible]), ...(options.excludeCaller ? ["--exclude-caller"] : []), ...(options.blockedProvider ? ["--blocked", options.blockedProvider] : [])];
   let text: string;
   try {
@@ -99,6 +99,10 @@ export async function resolveRoleForSwitch<T extends { set?: string }>(role: Mod
   }
   if (!blocked && !options.blockedProvider) return { value: initial! };
   const settings = localAgencySettings().modelSets;
+  if (settings?.[role] === "openai") {
+    const cause = blocked ? "the selected OpenAI model is quota-blocked" : `provider ${options.blockedProvider} rate-limited`;
+    return { refusal: `Automatic recovery for ${role} is locked to OpenAI and ${cause}; no provider or set switch was attempted.` };
+  }
   if (!settings) {
     if (blocked) throw blocked;
     if (options.blockedProvider) return { refusal: `Cannot cut over ${role} after provider ${options.blockedProvider} rate-limited: named model sets are not configured.` };
@@ -108,7 +112,7 @@ export async function resolveRoleForSwitch<T extends { set?: string }>(role: Mod
     ? (options.callerModel ? eligibleReviewSetNames(options.callerModel, registry) : [])
     : eligibleSetNames(role, registry);
   if (eligible.length === 0) return { refusal: `No other set is usable for ${role} on this machine.` };
-  // For review, --expect is its configured key while --current is the routed row actually checked.
+  // `--expect` and `--current` name the configured and checked rows from the same snapshot.
   const expect = blocked?.configuredSet ?? settings[role];
   const current = blocked?.set ?? initial?.set ?? expect;
   let outcome: RoleSwitch;
