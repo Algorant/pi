@@ -31,9 +31,10 @@ and carries a rule id, an action and an undo.
   prefix: pi-, herdra-, herdr-, hc-test-, tandem-, opencode-browser-files-), `tmp.browser-scratch` (Chrome or Chromium
   scratch dirs) and `tmp.dead-x-display` (a scratch X display of :99 or up with no live owner). You: `tmp.unknown-prefix`
   and `tmp.large` (over 500 MB). Undo: none; `/tmp` is not backed up.
-- **sessions**: Pi session files older than 14 days. Auto (`sessions.verified-14d`) only when `agent-sync verify
-  --older-than 14` exits 0 in that run: the store then holds each file byte for byte. Otherwise one you item,
-  `sessions.unverified`: run `~/scripts/agent-sync push`, then clean again.
+- **sessions**: Pi session files older than 14 days. Deleting a local session follows the one global rule (agent/AGENTS.md,
+  "Before removing any local session"): `~/scripts/agent-sync push`, then `agent-sync verify --older-than 14` exits 0,
+  then Algorant's OK. Class `sessions.verified-14d` only when that verify exits 0 in this run (the store then holds each
+  file byte for byte); otherwise one you item, `sessions.unverified`: run the push, then clean again.
 - **memory**: what holds RAM. Auto: `memory.mcp-parent-gone` (a browse MCP whose parent Pi is gone) and
   `memory.devserver-cwd-gone` (a dev server whose folder was deleted); both stop the tree by pid and start time. You:
   `memory.app-restart` (Herdr app, bar or Hex far above fresh size), `memory.pi-rollover` (a Pi over about 600 MiB: its
@@ -61,7 +62,7 @@ and carries a rule id, an action and an undo.
 Universal, in every area, and never on the allow-list:
 
 - Never touch `~/.config/chromium` or `~/.local/share/browse` (the one browse profile and its pairing tokens).
-- Act on sessions only after `agent-sync verify` exits 0.
+- Act on sessions only under the global rule above: push, `agent-sync verify --older-than 14` exits 0, and Algorant's OK.
 - Re-check identity, held-open state and own uid immediately before every action.
 - Never bare-kill a captured child; its starter closes it.
 
