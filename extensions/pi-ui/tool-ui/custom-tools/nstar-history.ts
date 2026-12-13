@@ -12,7 +12,7 @@ export function createNstarHistoryRenderer() {
 
 function buildHistoryBox({ args, result, options, theme, text, pending, error, context }: BoxedToolRenderInput<HistoryArgs, HistoryDetails>): ToolUiBoxModel {
   const details = record(result?.details);
-  const tone: ToolUiTone = error ? "error" : pending ? "pending" : "success";
+  const tone: ToolUiTone = error ? "error" : pending ? "pending" : number(details.skipped) ? "warning" : "success";
   const status = error ? "failed" : pending ? "searching" : `${number(details.messages)} message${number(details.messages) === 1 ? "" : "s"}`;
   const sections = [];
   if (error) {
@@ -33,7 +33,7 @@ function buildHistoryBox({ args, result, options, theme, text, pending, error, c
   return {
     title: `${statusIcon(theme, tone)} ${toolName(theme, "Conversation History")}`,
     status: joinTitleParts([status, pending || error ? args.otherMachine === true ? "homelab-server synced store" : "local sessions" : details.source === "homelab-server" ? "homelab-server synced store" : "local sessions", durationLabel(context.state)]),
-    tone: tone === "success" && number(details.skipped) ? "warning" : tone,
+    tone,
     body: [theme.fg("muted", `literal phrase: ${truncatePlain(stringValue(args.phrase), 120)}`)],
     sections,
   };

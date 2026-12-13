@@ -93,11 +93,11 @@ async function recover(phrase: string, otherMachine: boolean, signal?: AbortSign
     : ["-lc", localScript(phrase, onArchbox)];
   let stdout: string;
   try {
-    ({ stdout } = await execFile(command, args, { encoding: "utf8", timeout: 30_000, maxBuffer: MAX_OUTPUT, signal }));
+    ({ stdout } = await execFile(command, args, { encoding: "utf8", timeout: 90_000, maxBuffer: MAX_OUTPUT, signal }));
   } catch (error) {
     const failure = error as { stderr?: unknown; killed?: unknown; message?: unknown };
     const stderr = typeof failure.stderr === "string" ? failure.stderr.trim() : "";
-    const message = failure.killed === true && !signal?.aborted ? "timed out after 30 s (the session store was too slow to search)" : stderr || (error instanceof Error ? error.message : String(error));
+    const message = failure.killed === true && !signal?.aborted ? "timed out after 90 s (the session store was too slow to search)" : stderr || (error instanceof Error ? error.message : String(error));
     throw new Error(`${source === "local" ? "Local" : "Archbox"} conversation search failed: ${message.slice(0, 500)}`);
   }
   let parsed: { excerpts: HistoryExcerpt[]; skipped: number };
