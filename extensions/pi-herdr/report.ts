@@ -1,12 +1,9 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHcReportRenderer, type HcReportDetails } from "../pi-ui/tool-ui/custom-tools/hc-report.ts";
 import { sendAgentMessage } from "../pi-agency/inbox/send.ts";
-import { HEADLINE_MAX, splitHeadline } from "../pi-agency/inbox/envelope.ts";
+import { HEADLINE_MAX, reportMessage } from "../pi-agency/inbox/envelope.ts";
 import { peerText } from "../../scripts/whois.ts";
 import { AGENCY_PROFILE_FLAG } from "../pi-agency/subagents/profile.ts";
 import { provider429 } from "../pi-agency/provider-rate-limit.ts";
@@ -62,25 +59,19 @@ export function registerHcReport(pi: ExtensionAPI) {
     if (!text) throw new Error("report text must not be empty.");
     const session = ctx.sessionManager.getSessionFile();
     if (!session) throw new Error("Native child reports require a durable session.");
-    // Every outcome is a private artifact; the parent gets a short labelled
-    // agent message through the durable inbox (pi.sendMessage), never its composer.
-    const file = join(await mkdtemp(join(tmpdir(), "pi-herdr-report-")), "report.md");
-    await writeFile(file, text, { mode: 0o600 });
-    // The whole text is the artifact; the parent's notice carries the same first line, normalized by the
-    // shared splitter so any overflow stays as the notice's first body line, before Report and Session.
+    // The parent gets the whole report as a labelled agent message through the durable inbox
+    // (pi.sendMessage), never its composer; the first line is normalized by the shared splitter.
     const label = `${args.question ? "Question" : "Final report"} (${role}): `;
-    const notice = splitHeadline(`${label}${text.split("\n")[0]?.trim() ?? ""}`);
     // One attempt; an unconfirmed drop fails into the error outcome and is never resent.
-    const { env } = await sendAgentMessage(ctx, { terminal: parent, kind: "result",
-      body: `${notice}\nReport: ${file}\nSession: ${session}` });
+    const { env } = await sendAgentMessage(ctx, { terminal: parent, kind: "result", body: reportMessage(label, text, session) });
     ended = true; // questions finish this job too; keep is the only retention opt-out
     return { content: [{ type: "text", text: `${args.question ? "Question" : "Final report"} queued as ${env.id} in the parent's inbox. This job is finished.` }],
-      details: { parent: peerText(env.to, env.from.machine), terminal: peerText(env.from, env.from.machine), session, file, message: env.id, question: !!args.question, kept: self.keep }, terminate: true };
+      details: { parent: peerText(env.to, env.from.machine), terminal: peerText(env.from, env.from.machine), session, message: env.id, question: !!args.question, kept: self.keep }, terminate: true };
   }
 
   const tool = {
     name: "report", label: "Report",
-    description: `Queue the job's answer or question for its native parent's inbox, then end this job. Line 1 of text is the answer: one line of at most ${HEADLINE_MAX} characters, details below; a longer first line is split at its last word boundary within ${HEADLINE_MAX}, and its overflow becomes the first line of the parent notice (the whole text stays in the report artifact). The child closes unless the parent/user explicitly kept it. Call alone after other tools finish.`,
+    description: `Queue the job's answer or question for its native parent's inbox, then end this job. Line 1 of text is the answer: one line of at most ${HEADLINE_MAX} characters, details below; a longer first line is split at its last word boundary within ${HEADLINE_MAX}, and its overflow becomes the first line of the parent notice (the whole text rides in the parent's message). The child closes unless the parent/user explicitly kept it. Call alone after other tools finish.`,
     parameters: Type.Object({ text: Type.String({ minLength: 1 }), question: Type.Optional(Type.Boolean()) }),
     ...createHcReportRenderer(),
     async execute(_id: string, args: ReportArgs, _signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {

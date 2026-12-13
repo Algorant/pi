@@ -1,16 +1,19 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-// Read-only X access through xurl. Every call is launched as
-//   fnox --non-interactive -c <manifest> exec -- xurl <args>
-// (argv, no shell) so xurl receives its app credentials from the operator's value-free fnox manifest.
-// There is no bare-xurl path or login. Credential values never pass through this code.
+// Read-only X access through xurl. One sync runs under ONE launch (argv, no shell):
+//   fnox --non-interactive -c <manifest> exec -- node xurl-runner.mjs
+// so xurl receives its app credentials from the operator's value-free fnox manifest, once per run instead of
+// once per call. The runner executes each allowed read-only xurl call it is sent over stdin and answers on
+// stdout (protocol: xurl-runner.mjs); calls are sequential. There is no bare-xurl path or login. Credential
+// values exist only in fnox's child (the runner and its xurl children) and never pass through this code.
 
-export type XurlExec = (
-	command: string,
-	args: string[],
-	options?: { signal?: AbortSignal; timeout?: number },
-) => Promise<{ stdout: string; stderr: string; code: number; killed?: boolean }>;
+export type XurlResult = { stdout: string; stderr: string; code: number; killed?: boolean };
+
+/** One credentialed xurl runner. `call` runs one xurl argv and resolves with its result; calls must not overlap. */
+export type XurlSession = { call(args: string[]): Promise<XurlResult> };
 
 export type XurlErrorKind = "operator" | "auth" | "rate-limit" | "timeout" | "aborted" | "api";
 export type XurlOperation = "whoami" | "bookmarks page" | "thread lookup";
@@ -37,8 +40,114 @@ export function xurlManifestPath(): string {
 	return path.join(os.homedir(), ...MANIFEST_RELATIVE);
 }
 
-export function xurlLaunch(args: string[]): { command: string; args: string[] } {
-	return { command: "fnox", args: ["--non-interactive", "-c", xurlManifestPath(), "exec", "--", "xurl", ...args] };
+const RUNNER = fileURLToPath(new URL("./xurl-runner.mjs", import.meta.url));
+const MAX_LAUNCH_STDERR = 8192;
+
+/** The fnox child and its runner for one run. Started on the first call; ended by `close`, abort, or host exit. */
+class FnoxSession implements XurlSession {
+	private child: ChildProcessWithoutNullStreams | undefined;
+	private exited: Promise<void> = Promise.resolve();
+	private pending: { id: number; resolve: (result: XurlResult) => void; reject: (error: Error) => void } | undefined;
+	// Once the child is gone (spawn error, fnox failure, runner death) every call fails the same way.
+	private dead: { error: Error } | { result: XurlResult } | undefined;
+	private nextId = 0;
+	private out = "";
+	private err = "";
+	private readonly signal: AbortSignal | undefined;
+	private readonly onAbort = () => {
+		this.child?.kill("SIGTERM");
+	};
+
+	constructor(signal: AbortSignal | undefined) {
+		this.signal = signal;
+		signal?.addEventListener("abort", this.onAbort, { once: true });
+	}
+
+	call(args: string[]): Promise<XurlResult> {
+		if (this.pending) return Promise.reject(new Error("xurl calls must not overlap"));
+		if (!this.child && !this.dead) this.start();
+		if (this.dead) return "error" in this.dead ? Promise.reject(this.dead.error) : Promise.resolve(this.dead.result);
+		const child = this.child!;
+		const id = ++this.nextId;
+		return new Promise<XurlResult>((resolve, reject) => {
+			this.pending = { id, resolve, reject };
+			child.stdin.write(`${JSON.stringify({ id, args, timeout: XURL_TIMEOUT_MS })}\n`);
+		});
+	}
+
+	/** End the run: EOF makes the runner exit, then fnox exits; resolves on the child's `close`. */
+	async close(): Promise<void> {
+		this.signal?.removeEventListener("abort", this.onAbort);
+		this.child?.stdin.end();
+		await this.exited;
+	}
+
+	private start(): void {
+		const child = spawn("fnox", ["--non-interactive", "-c", xurlManifestPath(), "exec", "--", "node", RUNNER], { stdio: ["pipe", "pipe", "pipe"] });
+		this.child = child;
+		let finished!: () => void;
+		this.exited = new Promise<void>((resolve) => {
+			finished = resolve;
+		});
+		child.stdin.on("error", () => {});
+		child.stderr.setEncoding("utf8");
+		child.stderr.on("data", (chunk: string) => {
+			if (this.err.length < MAX_LAUNCH_STDERR) this.err = (this.err + chunk).slice(0, MAX_LAUNCH_STDERR);
+		});
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (chunk: string) => {
+			this.out += chunk;
+			for (let newline = this.out.indexOf("\n"); newline !== -1; newline = this.out.indexOf("\n")) {
+				const line = this.out.slice(0, newline);
+				this.out = this.out.slice(newline + 1);
+				this.answer(line);
+			}
+		});
+		child.once("error", (error) => {
+			this.fail({ error });
+			if (child.pid === undefined) finished();
+		});
+		child.once("close", (code) => {
+			this.fail({ result: { stdout: "", stderr: this.err, code: code || 1 } });
+			finished();
+		});
+	}
+
+	private answer(line: string): void {
+		const pending = this.pending;
+		if (!pending) return;
+		this.pending = undefined;
+		try {
+			const reply = JSON.parse(line) as Partial<XurlResult> & { id?: unknown };
+			if (reply.id !== pending.id || typeof reply.code !== "number") throw new Error("unexpected reply");
+			pending.resolve({ stdout: String(reply.stdout ?? ""), stderr: String(reply.stderr ?? ""), code: reply.code, killed: reply.killed === true });
+		} catch {
+			pending.resolve({ stdout: "", stderr: "xurl runner protocol error", code: 1 });
+		}
+	}
+
+	private fail(dead: { error: Error } | { result: XurlResult }): void {
+		this.dead ??= dead;
+		const pending = this.pending;
+		this.pending = undefined;
+		if (!pending) return;
+		if ("error" in dead) pending.reject(dead.error);
+		else pending.resolve(dead.result);
+	}
+}
+
+/**
+ * Run `use` with one credentialed xurl runner. The fnox child starts on the first call and always ends with
+ * the run: normally by EOF on its stdin, on abort by SIGTERM (fnox forwards it to the runner), and if Pi dies
+ * its stdin closes and the runner exits on its own.
+ */
+export async function withXurlSession<T>(signal: AbortSignal | undefined, use: (session: XurlSession) => Promise<T>): Promise<T> {
+	const session = new FnoxSession(signal);
+	try {
+		return await use(session);
+	} finally {
+		await session.close();
+	}
 }
 
 /** Redact headers, tokens, URLs and controls before a bounded diagnostic is shown. */
@@ -160,13 +269,12 @@ function hasResponse(body: Record<string, unknown>): boolean {
 	return body.data !== undefined || body.meta !== undefined;
 }
 
-async function runXurl(exec: XurlExec, args: string[], operation: XurlOperation, signal?: AbortSignal): Promise<Record<string, unknown>> {
+async function runXurl(session: XurlSession, args: string[], operation: XurlOperation, signal?: AbortSignal): Promise<Record<string, unknown>> {
 	for (let attempt = 0; ; attempt++) {
 		if (signal?.aborted) throw new XurlError("aborted", `X ${operation} aborted; HTTP status unavailable.`);
-		const launch = xurlLaunch(args);
-		let result: Awaited<ReturnType<XurlExec>>;
+		let result: XurlResult;
 		try {
-			result = await exec(launch.command, launch.args, { signal, timeout: XURL_TIMEOUT_MS });
+			result = await session.call(args);
 		} catch (error) {
 			if (signal?.aborted) throw new XurlError("aborted", `X ${operation} aborted; HTTP status unavailable.`);
 			const err = error as { code?: unknown };
@@ -199,8 +307,8 @@ async function runXurl(exec: XurlExec, args: string[], operation: XurlOperation,
 	}
 }
 
-export async function whoami(exec: XurlExec, signal?: AbortSignal): Promise<{ id: string; username: string }> {
-	const body = (await runXurl(exec, ["whoami"], "whoami", signal)) as { data?: { id?: unknown; username?: unknown } };
+export async function whoami(session: XurlSession, signal?: AbortSignal): Promise<{ id: string; username: string }> {
+	const body = (await runXurl(session, ["whoami"], "whoami", signal)) as { data?: { id?: unknown; username?: unknown } };
 	const id = body.data?.id;
 	if (typeof id !== "string" || !/^\d+$/.test(id)) throw new XurlError("api", "xurl whoami returned no user id.");
 	return { id, username: String(body.data?.username ?? "") };
@@ -222,7 +330,7 @@ export type BookmarksPage = {
 };
 
 /** One bookmarks page (newest first). Explicit GET; never a write endpoint. */
-export async function bookmarksPage(exec: XurlExec, userId: string, maxResults: number, paginationToken: string | undefined, signal?: AbortSignal): Promise<BookmarksPage> {
+export async function bookmarksPage(session: XurlSession, userId: string, maxResults: number, paginationToken: string | undefined, signal?: AbortSignal): Promise<BookmarksPage> {
 	if (!/^\d+$/.test(userId)) throw new XurlError("api", "Invalid X user id.");
 	const query = [
 		`max_results=${maxResults}`,
@@ -232,7 +340,7 @@ export async function bookmarksPage(exec: XurlExec, userId: string, maxResults: 
 		`user.fields=${USER_FIELDS}`,
 		`media.fields=${MEDIA_FIELDS}`,
 	].filter(Boolean).join("&");
-	const body = (await runXurl(exec, ["-X", "GET", `/2/users/${userId}/bookmarks?${query}`], "bookmarks page", signal)) as Record<string, any>;
+	const body = (await runXurl(session, ["-X", "GET", `/2/users/${userId}/bookmarks?${query}`], "bookmarks page", signal)) as Record<string, any>;
 	return {
 		data: Array.isArray(body.data) ? body.data : [],
 		includes: body.includes && typeof body.includes === "object" ? body.includes : {},
@@ -248,7 +356,7 @@ const CONVERSATION_PAGE_SIZE = 100;
  * One full-archive search page for the author's own posts in one conversation (`conversation_id:<id> from:<handle>`).
  * Recent search only covers about 7 days, so this reads search/all. Explicit GET; one request per thread.
  */
-export async function conversationPage(exec: XurlExec, conversationId: string, handle: string, signal?: AbortSignal): Promise<BookmarksPage> {
+export async function conversationPage(session: XurlSession, conversationId: string, handle: string, signal?: AbortSignal): Promise<BookmarksPage> {
 	if (!/^\d+$/.test(conversationId)) throw new XurlError("api", "Invalid X conversation id.");
 	if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) throw new XurlError("api", "Invalid X handle.");
 	const query = [
@@ -258,7 +366,7 @@ export async function conversationPage(exec: XurlExec, conversationId: string, h
 		"expansions=attachments.media_keys",
 		`media.fields=${MEDIA_FIELDS}`,
 	].join("&");
-	const body = (await runXurl(exec, ["-X", "GET", `/2/tweets/search/all?${query}`], "thread lookup", signal)) as Record<string, any>;
+	const body = (await runXurl(session, ["-X", "GET", `/2/tweets/search/all?${query}`], "thread lookup", signal)) as Record<string, any>;
 	// Observed: search/all returns a next_token even when the page is not full (its next page only repeats the
 	// oldest post), so more posts exist only when this page is full.
 	const full = Number(body.meta?.result_count) >= CONVERSATION_PAGE_SIZE;

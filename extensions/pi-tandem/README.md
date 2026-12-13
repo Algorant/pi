@@ -20,7 +20,7 @@ Arguments are passed as arrays to `execFile` (`tandem_add` puts the title last, 
 
 ## Independent board sync
 
-Tandem 0.15 stores the board on its own `tandem` branch and performs board fetch, merge, and push itself. Mutations return `data.sync` with status, message, renamed temporary IDs, conflicts, and held edits. `pending` means the change is saved locally and awaiting publication; it is not a mutation failure. New records may temporarily use IDs such as `task-new-3f9a2c1d`, and those IDs continue to work after numbering.
+Tandem stores the board on its own `tandem` branch, separate from source Git history. Reads (`list`, `show`, `search`) never sync or fetch, so they are only as current as the last `tandem sync`; `--no-sync` is accepted but ignored with a warning. A mutation only saves the board files and returns `data.sync` with status, message, renamed temporary IDs, conflicts, and held edits. `pending` means the change is saved locally and awaiting `tandem sync`; it is not a mutation failure. `tandem sync` is the one command that commits, fetches, merges, and pushes the board; commands that create a record (`init`, `add`, `rules add`) also publish it so its ID is final, and until publication succeeds (for example offline) a new record may use a temporary ID such as `task-new-3f9a2c1d`, which keeps working after numbering.
 
 Use `tandem_sync` for `sync`, local/no-network `sync status`, and `sync resolve <id> --keep local|remote|edited`. Surface conflicts and held edits to Algorant; resolve only with `tandem sync resolve` when authorized. Linked worktrees have no `.tandem/`; Tandem commands there use the main worktree's board.
 

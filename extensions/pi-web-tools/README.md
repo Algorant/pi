@@ -96,7 +96,8 @@ Ketch can exit successfully while warning that one page could not be fetched. Th
 | File | Role |
 |---|---|
 | `index.ts` | `registerXBookmarks(pi)`: tool schema and action dispatch |
-| `xurl.ts` | read-only `fnox … exec -- xurl` GETs (`whoami`, bookmarks page, conversation search) and error kinds |
+| `xurl.ts` | one `fnox … exec -- node xurl-runner.mjs` launch per sync; its read-only xurl GETs (`whoami`, bookmarks page, conversation search) and error kinds |
+| `xurl-runner.mjs` | the process fnox starts: runs each allowlisted read-only xurl argv received on stdin one at a time, answers on stdout, exits at stdin EOF or SIGTERM |
 | `sync.ts` | page newest→oldest, skip saved status ids, write post/author notes, create or update `Bookmarks.base` (tool-owned), report each note's saved source text within the per-note/per-report caps plus the curate rules |
 | `note.ts` | post/author note rendering, provisional title and summary, Saved text callout |
 | `thread.ts` | fold the author's own follow-ups into a thread |

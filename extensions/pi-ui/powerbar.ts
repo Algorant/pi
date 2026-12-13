@@ -5,7 +5,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
 import {
 	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, fetchAntigravityLimits, filterPowerbarWindows, getUsageFailureDeadline, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError,
-	getUsageProvider, isCodexLoginNeeded, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
+	getUsageProvider, isCodexLoginNeeded, planInfoOf, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
 	readCachedLimits, refreshLimitsProvider, writeCachedLimits, LimitsRefreshLockError, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, windowResetText,
 	type LimitState, type ProviderLimits, type RateWindow, type UsageProvider,
 } from "../pi-providers/quota/index.ts";
@@ -307,9 +307,10 @@ export function registerPowerbar(pi: ExtensionAPI) {
 			(raw, fetchedAt) => {
 				const windows = Array.isArray(raw) ? raw : raw.windows;
 				const planType = provider === "openai" && !Array.isArray(raw) ? raw.planType : undefined;
-				const limits: LimitState = { status: "ready", windows, ...(planType ? { planType } : {}), fetchedAt };
+				const planInfo = Array.isArray(raw) ? {} : planInfoOf(raw);
+				const limits: LimitState = { status: "ready", windows, ...(planType ? { planType } : {}), ...planInfo, fetchedAt };
 				limitsByProvider.set(provider, limits);
-				writeCachedLimits(provider, { windows, ...(planType ? { planType } : {}) });
+				writeCachedLimits(provider, { windows, ...(planType ? { planType } : {}), ...planInfo });
 			},
 			{ signal: controller.signal },
 		)

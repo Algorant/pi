@@ -1,17 +1,19 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createAgentSendRenderer, renderAgentMessage } from "../../pi-ui/tool-ui/custom-tools/agent-inbox";
 import { NSTAR_INBOX } from "../nstar-note.ts";
 import { inboxGate } from "./gate.ts";
-import { deliveryHint, dropLocalEnvelope, sendAgentMessage, statusText, targetStatus, type SendParams } from "./send.ts";
+import { deliveryHint, sendAgentMessage, statusText, targetStatus, type SendParams } from "./send.ts";
 import { InboxOverlay, type InboxRow } from "../../pi-ui/tool-ui/custom-tools/inbox-overlay";
-import { addressText, ageText, closeMessage, HEADLINE_MAX, ID_PATTERN, inboxDir, inboxKey, inboxPausePath, KINDS, localMachine, messages, openMessages, readEvents, recordDelivery, thread, type Endpoint, type Envelope, type MessageView } from "./envelope.ts";
+import { addressText, ageText, closeMessage, HEADLINE_MAX, ID_PATTERN, INBOX_ROOT, inboxDir, inboxKey, inboxPausePath, KINDS, localMachine, messages, openMessages, readEvents, recordDelivery, withInboxLock, type Endpoint, type Envelope, type MessageView } from "./envelope.ts";
 import { hcMachines, type HcMachine } from "../../pi-herdr/core.ts";
 import { hcAddress, peerName, peerText } from "../../../scripts/whois.ts";
+import { threadOf } from "./retention.ts";
+import { claimInboxBatch, removeInboxClaim, returnInboxClaims, type InboxClaim, type QueueCandidate } from "./queue.ts";
 
 /**
- * Agent inbox: one folder per native HC terminal. Senders drop a small JSON file via
+ * Agent inbox: one folder per native HC terminal, created by the first message queued for it. Senders drop a small JSON file via
  * temp file + rename; the Pi session in that terminal watches its folder, delivers
  * each file with pi.sendMessage as a labelled agent message (never through the
  * composer), then deletes it. Leftovers are delivered on session_start.
@@ -27,9 +29,21 @@ function readEnvelope(path: string, key: string): Envelope {
   return env;
 }
 
+/** The names in a terminal's inbox folder; the folder exists only once something was queued, so a missing one is empty. */
+function inboxNames(dir: string): string[] {
+  try { return readdirSync(dir); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+}
+
 /** A sender in another hc core, and this core's native route back to it (by permanent core id). */
 const foreignCore = (env: Envelope) => env.from.core !== env.to.core;
 type Routes = HcMachine[] | Error;
+/** Unresolved claims are visible for reconciliation after restart and are never deleted by id alone. */
+function reconcileClaims(dir: string): void {
+  for (const name of inboxNames(dir).filter((entry) => entry.endsWith(".json.claim"))) {
+    console.error(`[pi-agent-inbox] Outcome unknown; do not resend; inbox claim requires reconciliation: ${join(dir, name)}`);
+  }
+}
 
 /** The model-facing header: id, reply, kind, sender (label@machine when remote), its address and context. */
 function header(env: Envelope, routes?: Routes): string {
@@ -50,8 +64,8 @@ function header(env: Envelope, routes?: Routes): string {
   return `[Agent message ${env.id}${reply} · ${env.kind} from ${sender} (${addressText(env.from)}${machine}${context}); not from Algorant${answer}]${taskState}`;
 }
 
-/** Replace an envelope (Worker notices), leave it unchanged (undefined), or explicitly consume it (null, no model turn). */
-export type InboxTransform = (env: Envelope, ctx: ExtensionContext) => Promise<Envelope | undefined | null>;
+/** Typed-control callback: null explicitly consumes; undefined continues the same envelope once; throw leaves an unresolved claim. */
+export type InboxTransform = (env: Envelope, ctx: ExtensionContext) => Promise<undefined | null>;
 
 /**
  * Decide, before an envelope is claimed from its folder, that this runtime must not deliver it yet
@@ -65,6 +79,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
   let endpoint: Endpoint | undefined;
   let watcher: FSWatcher | undefined;
   let lifecycle = 0;
+  let turnStartEpoch = 0;
   let live = false;
   let detachCompactionAbort: (() => void) | undefined;
 
@@ -102,7 +117,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
     scanCtx.ui.setStatus("pi-agency-inbox", paused ? "inbox paused" : undefined);
     if (paused) return;
     const pending: Array<{ path: string; env: Envelope }> = [];
-    for (const name of readdirSync(dir).filter((n) => n.endsWith(".json"))) {
+    for (const name of inboxNames(dir).filter((n) => n.endsWith(".json"))) {
       const path = join(dir, name);
       try {
         pending.push({ path, env: readEnvelope(path, key) });
@@ -119,92 +134,175 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       routes = await hcMachines().catch((error) => error instanceof Error ? error : new Error(String(error)));
       if (!current() || inboxGate.held) return; // reloaded or compacting meanwhile: the files wait
     }
-    const batch: Envelope[] = [];
-    /** Send the collected backlog as one turn-starting message; each envelope keeps its own header and id. */
-    function sendBatch(): void {
-      if (!batch.length || !ctx || !endpoint) return;
-      const session = ctx.sessionManager.getSessionId();
-      const [first] = batch;
-      pi.sendMessage({
-        customType: MESSAGE_TYPE,
-        content: batch.map((env) => `${header(env, routes)}` + `\n${env.body}`).join("\n\n"),
-        display: true,
-        details: { ...first!, batch: batch.map((env) => env.id) },
-      }, { deliverAs: "followUp", triggerTurn: true });
-      for (const env of batch) {
-        pi.events.emit(NSTAR_INBOX, { env, ctx });
-        recordDelivery(env, session);
+    const batch: QueueCandidate[] = [];
+    const reportUnknown = (item: InboxClaim, stage: string, error: unknown) => {
+      console.error(`[pi-agent-inbox] Outcome unknown during ${stage}; do not resend; unresolved claim ${item.claim}: ${error instanceof Error ? error.message : error}`);
+    };
+    const returnUnsubmitted = (items: InboxClaim[], reason: string) => {
+      try {
+        returnInboxClaims(items);
+        console.error(`[pi-agent-inbox] No handoff or transform was attempted; inbox item remains queued: ${reason}`);
+      } catch (error) {
+        for (const item of items) reportUnknown(item, "returning known-unsubmitted work", error);
       }
-      inboxGate.turnPending = true;
-      batch.length = 0;
-    }
-
-    for (const { path, env } of pending) {
-      // A pause may have arrived after the folder scan; re-check before any envelope is claimed.
-      if (existsSync(inboxPausePath(endpoint))) {
-        scanCtx.ui.setStatus("pi-agency-inbox", "inbox paused");
-        return;
+    };
+    const finishAccepted = (items: InboxClaim[], session: string) => {
+      for (const item of items) {
+        try { recordDelivery(item.env, session); }
+        catch (error) { reportUnknown(item, "delivery journal append", error); continue; }
+        try { removeInboxClaim(item); }
+        catch (error) { reportUnknown(item, "claim cleanup after journal append", error); }
       }
-      // New work waits its turn: while this Pi is working, a message that is not blocked or an answer
-      // to a question it asked stays in its inbox folder. The scan after the turn ends (agent_settled)
-      // delivers it as a follow-up that starts the next turn.
-      // A typed control is different: its receiver consumes it without a model turn, so it is delivered
-      // while the Pi is working too. The target records it as pending and applies it at its own idle boundary.
-      if (!touchContext()) return;
-      if (env.kind !== "blocked" && !env.reply_to && !env.control && !scanCtx.isIdle()) continue;
-      // A delivery path that cannot deliver on the loaded code keeps the message queued instead:
-      // claiming it now would consume it for a turn that code no longer matches.
-      if (keep?.(env, scanCtx)) continue;
-      // Validate again after keep and immediately before claiming, including steers and typed controls.
-      if (!touchContext()) return;
-      if (existsSync(inboxPausePath(endpoint))) {
-        scanCtx.ui.setStatus("pi-agency-inbox", "inbox paused");
+    };
+    function sendBatch(candidates: QueueCandidate[]): void {
+      if (!candidates.length || !current() || inboxGate.held || existsSync(inboxPausePath(endpoint))) return;
+      let claimed: InboxClaim[] | undefined;
+      try { claimed = claimInboxBatch(candidates, key); }
+      catch (error) { console.error(`[pi-agent-inbox] Batch was not handed off; claim failed: ${error}`); return; }
+      if (!claimed) return; // a source changed or another scan claimed it; nothing in this batch was removed
+      if (!touchContext() || inboxGate.held || existsSync(inboxPausePath(endpoint)) || !scanCtx.isIdle()) {
+        returnUnsubmitted(claimed, "pause, reload, or idle state changed while claiming the batch");
         return;
       }
       const session = scanCtx.sessionManager.getSessionId();
+      const [first] = claimed;
+      const epoch = turnStartEpoch;
+      inboxGate.turnPending = true;
       try {
-        unlinkSync(path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; // an overlapping scan delivered it
-        throw error;
-      }
-      const transformed = transform ? await transform(env, scanCtx) : undefined;
-      if (transformed === null) {
-        recordDelivery(env, session);
-        continue;
-      }
-      const delivered = transformed ?? env;
-      // A returned envelope is prepared for delivery; if this runtime ended while awaiting the
-      // transform, restore that exact envelope for the next runtime. Exceptions are never replayed.
-      if (!current()) { dropLocalEnvelope(delivered); return; }
-      const idle = scanCtx.isIdle();
-      if (idle && !delivered.control) {
-        // One turn carries the waiting backlog (task-902): every queued message used to start its own
-        // turn, so a pane drained a backlog one model call per message and looked like a loop.
-        batch.push(delivered);
-        if (batch.length < BATCH_MAX) continue;
-      } else {
-        pi.events.emit(NSTAR_INBOX, { env: delivered, ctx: scanCtx });
         pi.sendMessage({
           customType: MESSAGE_TYPE,
-          content: `${header(delivered, routes)}\n${delivered.body}`,
+          content: claimed.map(({ env }) => `${header(env, routes)}\n${env.body}`).join("\n\n"),
           display: true,
-          details: delivered,
+          details: { ...first!.env, batch: claimed.map(({ env }) => env.id) },
+        }, { deliverAs: "followUp", triggerTurn: true });
+      } catch (error) {
+        if (turnStartEpoch === epoch) inboxGate.turnPending = false;
+        for (const item of claimed) reportUnknown(item, "batch handoff", error);
+        return;
+      }
+      if (turnStartEpoch !== epoch) inboxGate.turnPending = false;
+      for (const item of claimed) {
+        try { pi.events.emit(NSTAR_INBOX, { env: item.env, ctx: scanCtx }); }
+        catch (error) { console.error(`[pi-agent-inbox] Pi accepted ${item.env.id}, but its inbox event callback failed: ${error}`); }
+      }
+      finishAccepted(claimed, session);
+    }
+    function handoffSingle(item: InboxClaim, idle: boolean, session = scanCtx.sessionManager.getSessionId()): boolean {
+      const epoch = turnStartEpoch;
+      if (idle) inboxGate.turnPending = true;
+      try {
+        pi.events.emit(NSTAR_INBOX, { env: item.env, ctx: scanCtx });
+        pi.sendMessage({
+          customType: MESSAGE_TYPE,
+          content: `${header(item.env, routes)}\n${item.env.body}`,
+          display: true,
+          details: item.env,
         }, idle ? { deliverAs: "followUp", triggerTurn: true } : { deliverAs: "steer" });
-        recordDelivery(delivered, session);
-        if (idle) { inboxGate.turnPending = true; return; }
+      } catch (error) {
+        if (idle && turnStartEpoch === epoch) inboxGate.turnPending = false;
+        reportUnknown(item, "single-message handoff", error);
+        return false;
+      }
+      if (idle && turnStartEpoch !== epoch) inboxGate.turnPending = false;
+      finishAccepted([item], session);
+      return true;
+    }
+    function sendSingle(candidate: QueueCandidate, idle: boolean): boolean {
+      let claimed: InboxClaim[] | undefined;
+      try { claimed = claimInboxBatch([candidate], key); }
+      catch (error) { console.error(`[pi-agent-inbox] Message was not handed off; claim failed: ${error}`); return false; }
+      if (!claimed) return false;
+      const item = claimed[0]!;
+      if (!touchContext() || inboxGate.held || existsSync(inboxPausePath(endpoint))
+        || (!scanCtx.isIdle() && item.env.kind !== "blocked" && !item.env.reply_to)) {
+        returnUnsubmitted(claimed, "pause, reload, or recipient readiness changed while claiming the message");
+        return false;
+      }
+      return handoffSingle(item, scanCtx.isIdle());
+    }
+
+    for (const candidate of pending) {
+      const { env } = candidate;
+      // Ordinary envelopes have a pure pass-through transform; leave them in the queue until handoff is ready.
+      // Typed controls can have callback effects, so claim them before invoking their transform exactly once.
+      if (existsSync(inboxPausePath(endpoint))) {
+        scanCtx.ui.setStatus("pi-agency-inbox", "inbox paused");
+        return;
+      }
+      if (!touchContext()) return;
+      if (!env.control && env.kind !== "blocked" && !env.reply_to && !scanCtx.isIdle()) continue;
+      if (keep?.(env, scanCtx)) continue;
+      if (!touchContext()) return;
+      if (existsSync(inboxPausePath(endpoint))) {
+        scanCtx.ui.setStatus("pi-agency-inbox", "inbox paused");
+        return;
+      }
+      const idle = scanCtx.isIdle();
+      if (!env.control && idle) {
+        batch.push(candidate);
+        if (batch.length < BATCH_MAX) continue;
+        sendBatch(batch.splice(0));
+        return;
+      }
+      if (!env.control) {
+        if (sendSingle(candidate, idle) && idle) return;
         continue;
       }
-      // The batch is full: send it now and stop; the rest stay queued for the next settle.
-      sendBatch();
-      return;
+
+      let claimed: InboxClaim[] | undefined;
+      try { claimed = claimInboxBatch([candidate], key); }
+      catch (error) { console.error(`[pi-agent-inbox] Control was not handed off; claim failed: ${error}`); continue; }
+      if (!claimed) continue;
+      const item = claimed[0]!;
+      if (!touchContext() || inboxGate.held || existsSync(inboxPausePath(endpoint))) {
+        returnUnsubmitted([item], "pause or reload arrived before the control transform began");
+        continue;
+      }
+      const session = scanCtx.sessionManager.getSessionId();
+      let outcome: null | undefined;
+      try { outcome = transform ? await transform(item.env, scanCtx) : undefined; }
+      catch (error) { reportUnknown(item, "typed-control transform", error); continue; }
+      if (outcome === null) {
+        try {
+          recordDelivery(item.env, session);
+          removeInboxClaim(item);
+        } catch (error) { reportUnknown(item, "consumed-control journal/cleanup", error); }
+        continue;
+      }
+      // Undefined continues this exact claimed envelope; control callbacks may have side effects even on pass-through.
+      if (!current() || inboxGate.held || existsSync(inboxPausePath(endpoint))) {
+        reportUnknown(item, "post-transform pause/reload boundary", "control callback ran; claim retained and will not be replayed");
+        continue;
+      }
+      let idleNow: boolean;
+      try { idleNow = scanCtx.isIdle(); }
+      catch (error) { reportUnknown(item, "post-transform context check", error); continue; }
+      handoffSingle(item, idleNow, session);
     }
-    // Backlog delivered as one turn, if anything is waiting. One Esc still stops exactly this turn.
-    if (batch.length) sendBatch();
+    if (batch.length) sendBatch(batch.splice(0));
   }
 
   function scan(): void {
     deliverPending().catch((error) => console.error(`[pi-agent-inbox] Inbox scan failed: ${error}`));
+  }
+
+  /**
+   * Watch this terminal's folder. It does not exist until the first message is queued for it, so until then
+   * watch the inbox root for that name and switch to the folder when it appears. Scan on any event: a rename is
+   * reported under the temp name only. The caller scans once after this returns, so nothing queued meanwhile is missed.
+   */
+  function watchInbox(address: Endpoint, starting: number): void {
+    watcher?.close(); watcher = undefined;
+    const dir = inboxDir(inboxKey(address));
+    if (existsSync(dir)) { watcher = watch(dir, () => scan()); return; }
+    const name = basename(dir);
+    mkdirSync(INBOX_ROOT, { recursive: true });
+    watcher = watch(INBOX_ROOT, (_event, file) => {
+      if (String(file) !== name || lifecycle !== starting) return;
+      watchInbox(address, starting);
+      scan();
+    });
+    if (existsSync(dir)) watchInbox(address, starting); // created between the check and the watch
   }
 
   pi.on("session_start", async (_event, context) => {
@@ -222,18 +320,16 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
     detachCompactionAbort = undefined;
     inboxGate.held = false;
     inboxGate.turnPending = false;
-    const dir = inboxDir(inboxKey(endpoint));
-    mkdirSync(dir, { recursive: true });
+    reconcileClaims(inboxDir(inboxKey(endpoint)));
     context.ui.setStatus("pi-agency-inbox", existsSync(inboxPausePath(endpoint)) ? "inbox paused" : undefined);
-    // Scan on any event: a rename is reported under the temp name only.
-    watcher = watch(dir, () => scan());
+    watchInbox(endpoint, starting);
     scan();
   });
   pi.on("agent_settled", () => scan());
   // session_compact fires before Pi has finished the compaction (it is not idle
   // yet, so a delivery would steer into nothing); the gate rescans once idle.
   inboxGate.register("inbox", { context: () => ctx, scan });
-  pi.on("agent_start", () => { inboxGate.turnPending = false; });
+  pi.on("agent_start", () => { turnStartEpoch++; inboxGate.turnPending = false; });
   pi.on("session_before_compact", (event) => {
     detachCompactionAbort?.();
     inboxGate.hold();
@@ -262,8 +358,11 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
         if (!endpoint) throw new Error("Inbox terminal identity is not ready.");
         const path = inboxPausePath(endpoint);
         if (action === "pause") {
-          mkdirSync(inboxDir(inboxKey(endpoint)), { recursive: true });
-          writeFileSync(path, JSON.stringify(endpoint), { mode: 0o600 });
+          // Under the inbox lock: a sweep of empty folders must not remove it between the two steps.
+          withInboxLock(() => {
+            mkdirSync(inboxDir(inboxKey(endpoint!)), { recursive: true });
+            writeFileSync(path, JSON.stringify(endpoint), { mode: 0o600 });
+          });
         } else {
           if (!existsSync(path)) throw new Error("This inbox is not paused.");
           unlinkSync(path);
@@ -282,7 +381,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       const source = {
         open: () => openMessages().map(row),
         recent: () => [...messages(readEvents()).values()].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100).map(row),
-        thread: (id: string) => thread(readEvents(), id).map(row),
+        thread: (id: string) => threadOf(id).map(row),
         close: (id: string, note: string) => closeMessage(id, note, { machine: local, ...endpoint }),
         age: (iso: string) => ageText(iso),
       };

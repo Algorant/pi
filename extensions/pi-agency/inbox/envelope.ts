@@ -11,9 +11,9 @@ import { newId as uniqueId, stateDir, writeAtomic } from "../state.ts";
  * `inbox` CLI. No Pi imports, so the CLI can load it.
  *
  * The log (`log.jsonl`) is local, untracked, semi-ephemeral state with one JSON event per
- * line: each machine appends what it sees. A body is stored once per machine — in the
- * `send` of a message this machine sent, or in the `deliver` of one it received from
- * another machine; every other event is a reference. Session transcripts stay the
+ * line: each machine appends what it sees. A `send` or a remote `deliver` carries the body.
+ * The keyed-answer CLI also records the exact attempted envelope before transport; that
+ * reservation is not part of message history. Session transcripts stay the
  * permanent record, because each delivered message carries its full envelope.
  *
  * `open.json` beside it is the open index the append path rewrites: an optimisation over
@@ -192,6 +192,16 @@ export function splitHeadline(text: string): string {
   return `${text.slice(0, cut)}\n${text.slice(next)}`;
 }
 
+/**
+ * The parent's message: the labelled headline (overflow of a long first line stays directly below it), the rest of
+ * the report text verbatim, then the child's session. The whole report rides in the message; no artifact is written.
+ */
+export function reportMessage(label: string, text: string, session: string): string {
+  const [first = "", ...details] = text.split("\n");
+  const notice = splitHeadline(`${label}${first.trim()}`);
+  return `${notice}${details.length ? `\n${details.join("\n")}` : ""}\n\nSession: ${session}`;
+}
+
 let machineName: string | undefined;
 /**
  * This machine's name, the `machine` in every address. The machine-local global
@@ -214,13 +224,49 @@ export function localMachine(): string {
   return machineName;
 }
 
+/** Longest an append or answer transaction waits for the inbox lock before failing. One shared value. */
+export const INBOX_LOCK_WAIT_SECONDS = 10;
+const LOCK_TIMEOUT_EXIT = 75;
+
 /**
- * Append one event, then rewrite the open index from it. The journal is the truth: the index is
- * only kept current, and anything that makes the incremental step unsafe (another writer, a stale
- * or missing index, a reopen, whose envelope the index does not hold) rebuilds it from the journal.
+ * Run `fn` holding the one exclusive inbox lock: flock(1) on the inbox directory. Every journal writer
+ * (appendEvent with its tail repair, and the keyed-answer transaction) takes it, so a repair can never
+ * truncate a record another new-code writer is appending. flock locks the inherited open file description,
+ * not its short-lived child; closing our descriptor (also on process death) releases it. `fn` gets the
+ * directory descriptor for fsync. Waiting is bounded: a stuck holder makes this throw a clear error instead
+ * of freezing the caller's synchronous event loop. Only code that takes this lock is serialized; an older
+ * process that appends without it is not.
+ *
+ * Not reentrant: each call opens its own file description, so a nested call (appendEvent inside `fn`, or a
+ * second withInboxLock) blocks on the outer hold and fails after INBOX_LOCK_WAIT_SECONDS. `fn` must only
+ * use what it is given, never call appendEvent, recordDelivery, closeMessage or reopenMessage.
  */
-export function appendEvent(event: LogEvent): void {
+export function withInboxLock<T>(fn: (dir: number) => T): T {
   mkdirSync(INBOX_ROOT, { recursive: true });
+  const dir = openSync(INBOX_ROOT, "r");
+  try {
+    try {
+      execFileSync("flock", ["-w", String(INBOX_LOCK_WAIT_SECONDS), "-E", String(LOCK_TIMEOUT_EXIT), "-x", "3"], { stdio: ["ignore", "ignore", "pipe", dir] });
+    } catch (error) {
+      const failure = error as { status?: number | null; stderr?: Buffer | string; message?: string };
+      const why = failure.status === LOCK_TIMEOUT_EXIT ? `another process held it for ${INBOX_LOCK_WAIT_SECONDS}s`
+        : String(failure.stderr ?? "").trim() || failure.message || "flock failed";
+      throw new Error(`cannot take the inbox journal lock on ${INBOX_ROOT}: ${why}`);
+    }
+    return fn(dir);
+  } finally {
+    closeSync(dir);
+  }
+}
+
+/**
+ * Append one event, then rewrite the open index from it, all under the inbox lock. The journal is the
+ * truth: the index is only kept current, and anything that makes the incremental step unsafe (an unlocked
+ * older writer, a stale or missing index, a reopen, whose envelope the index does not hold) rebuilds it
+ * from the journal. Throws when the lock cannot be taken; nothing is written then.
+ */
+/** The append/index work shared by locked transactions; caller must already hold withInboxLock. */
+export function appendEventLocked(event: LogEvent): void {
   repairJournalTail();
   const before = journalStat();
   const index = readOpenIndex();
@@ -232,6 +278,10 @@ export function appendEvent(event: LogEvent): void {
     return;
   }
   rebuildOpenIndex();
+}
+
+export function appendEvent(event: LogEvent): void {
+  withInboxLock(() => appendEventLocked(event));
 }
 
 /**
@@ -247,33 +297,38 @@ export function recordDelivery(env: Envelope, session: string): void {
 
 /**
  * A writer killed mid-append leaves a partial last line: the next writer cuts it, so its own event
- * stays a line and readers never have to skip more than one partial tail.
+ * stays a line and readers never have to skip more than one partial tail. Called only under the inbox
+ * lock, so no new-code writer is mid-append; the size is re-read right before the cut and the scan
+ * restarts if it moved (an older unlocked appender), so only the tail that was analysed is ever cut.
  */
 function repairJournalTail(): void {
   let fd: number;
   try { fd = openSync(LOG_PATH, "r+"); } catch { return; }
   try {
-    const size = fstatSync(fd).size;
-    if (size === 0) return;
-    for (let end = size; end > 0;) {
-      const start = Math.max(0, end - 65_536);
-      const chunk = Buffer.alloc(end - start);
-      readSync(fd, chunk, 0, chunk.length, start);
-      const newline = chunk.lastIndexOf(0x0a);
-      if (newline >= 0) {
-        if (start + newline + 1 !== size) truncateSync(fd, start + newline + 1);
-        return;
+    for (;;) {
+      const size = fstatSync(fd).size;
+      if (size === 0) return;
+      let keep = 0; // length to keep: through the last newline, or nothing when there is none
+      for (let end = size; end > 0;) {
+        const start = Math.max(0, end - 65_536);
+        const chunk = Buffer.alloc(end - start);
+        readSync(fd, chunk, 0, chunk.length, start);
+        const newline = chunk.lastIndexOf(0x0a);
+        if (newline >= 0) { keep = start + newline + 1; break; }
+        end = start;
       }
-      end = start;
+      if (keep === size) return;
+      if (fstatSync(fd).size !== size) continue; // it grew while we scanned: look again
+      truncateSync(fd, keep);
+      return;
     }
-    truncateSync(fd, 0);
   } finally {
     closeSync(fd);
   }
 }
 
 let cache: { mtimeMs: number; size: number; events: LogEvent[] } | undefined;
-/** All log events, re-read only when the file changes. A missing log is an empty history. */
+/** Message and lifecycle events, re-read only when the journal changes. */
 export function readEvents(): LogEvent[] {
   let stat;
   try { stat = statSync(LOG_PATH); } catch { return []; }
@@ -282,7 +337,9 @@ export function readEvents(): LogEvent[] {
   for (const line of readFileSync(LOG_PATH, "utf8").split("\n")) {
     if (!line.trim()) continue;
     try {
-      events.push(JSON.parse(line));
+      const event = JSON.parse(line);
+      // A keyed-answer reservation is private dispatch intent, not a message or lifecycle event.
+      if (event.op !== "reserve-answer") events.push(event);
     } catch {
       console.error(`[pi-agent-inbox] Skipping an unreadable line in ${LOG_PATH}`);
     }
@@ -315,7 +372,7 @@ function writeOpenIndex(open: MessageView[], stamp: string): void {
  * Rebuild from the journal and stamp the state that was read. The stamp is taken before the read, so a
  * concurrent append can only make it too old (the next reader rebuilds), never claim content it lacks.
  */
-function rebuildOpenIndex(): MessageView[] {
+export function rebuildOpenIndex(): MessageView[] {
   const state = journalStat();
   const open = openFromEvents(readEvents());
   writeOpenIndex(open, stampOf(state));
@@ -411,7 +468,13 @@ export function messages(events: LogEvent[]): Map<string, MessageView> {
     }
     const known = byId.get(event.env.id);
     // A resend of a known id keeps the first envelope; only its replies and lifecycle accumulate.
-    if (!known) byId.set(event.env.id, viewOf(event.env));
+    if (!known) {
+      const view = viewOf(event.env);
+      // A local receiver can consume a keyed answer before the sender records the acknowledged drop.
+      const delivered = deliveredAt.get(view.id);
+      if (view.key?.startsWith(`answer:${view.task}:`) && delivered !== undefined && Number.isFinite(delivered)) view.delivered = new Date(delivered).toISOString();
+      byId.set(view.id, view);
+    }
   }
   for (const view of byId.values()) {
     if (view.reply_to) byId.get(view.reply_to)?.replies.push(view.id);

@@ -1,6 +1,6 @@
 import type { ApiMedia, ApiTweet, Thread } from "./note.ts";
 import { NO_THREAD } from "./note.ts";
-import { conversationPage, XurlError, type XurlExec } from "./xurl.ts";
+import { conversationPage, XurlError, type XurlSession } from "./xurl.ts";
 
 // Self-thread follow-ups. X offers only search by conversation_id; recent search covers about 7 days, so this
 // reads the full archive (search/all) with one request per thread: `conversation_id:<id> from:<handle>`. That
@@ -26,9 +26,9 @@ export function selectChain(headId: string, tweets: ApiTweet[]): ApiTweet[] {
 export type ThreadRead = { thread: Thread; failure?: string };
 
 /** One read for one thread head. Never throws except on abort: a failed read is reported as an unavailable thread. */
-export async function readThread(exec: XurlExec, headId: string, conversationId: string, handle: string, signal?: AbortSignal): Promise<ThreadRead> {
+export async function readThread(xurl: XurlSession, headId: string, conversationId: string, handle: string, signal?: AbortSignal): Promise<ThreadRead> {
 	try {
-		const page = await conversationPage(exec, conversationId, handle, signal);
+		const page = await conversationPage(xurl, conversationId, handle, signal);
 		const followUps = selectChain(headId, (page.data as ApiTweet[]).filter((t) => t && /^\d+$/.test(String(t.id))));
 		const failure = page.errors?.length ? `X returned ${page.errors.length} thread item-level error(s); valid partial data was retained.` : undefined;
 		if (!followUps.length && !page.nextToken) return { thread: NO_THREAD, failure };

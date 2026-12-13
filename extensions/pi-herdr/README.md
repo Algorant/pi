@@ -1,822 +1,171 @@
 # pi-herdr
 
-Native herdr-core integration for Pi. Enabled by `HC_TERMINAL_ID`; it does not
-create an app layout, report status, or emulate Herdr panes. Pi already emits
-OSC 7501. Use `hc ls` / `hc get` for live terminal discovery and identity.
+Native herdr-core (`hc`) integration for Pi. Enabled by `HC_TERMINAL_ID`; a Pi outside HC registers nothing native. It creates no app layout, reports no status and emulates no Herdr panes. Use `hc ls` / `hc get` for live discovery and identity: names, labels, parents and status are native HC facts, never a second registry.
 
-## Purpose
+Dependencies: herdr. Tandem and Worktrunk are used through their CLIs (Task and checkout/merge authority). pi-herdr registers the native HC tools and reuses the [pi-agency](../pi-agency/README.md) modules (inbox contracts, Worker records, model policy, northstar).
 
-custom extension for herdr and herdr-core (hc)
+## Durable inbox
 
-## Dependencies
+One tool, receiver and journal (implemented in pi-agency, registered here). `agent_send` takes one `terminal`: a native HC name or live address in the local core (`herdra`), or `machine/terminal` (`laptop/t3`) on a machine from `hc machine ls`. Resolve with `hc get` on every send; never save an observed terminal id as an identity, and use the live address for an unnamed Pi. The terminal plus the permanent core id key the queue in `$XDG_STATE_HOME/pi-agency/inbox/` (default `~/.local/state/pi-agency/inbox/`); `HC_SCOPE` is not an identity.
 
-- herdr
+Delivery is an atomic file drop, a filesystem watcher and public `pi.sendMessage`, never `hc send` pasted into a composer. A live terminal can queue mail until its Pi loads; finished terminals are rejected. Pending mail is scanned at session start and after settlement; unsupported or misaddressed pending files are kept and reported. A nested Pi in the same terminal installs no second consumer.
 
-## M1: durable inbox
+**Across machines.** The machine must be connected in `hc machine ls`. The sender puts the machine's permanent core id in `to.core` and pipes the envelope through `hc exec --on <machine> -i` to that machine's `inbox drop` (`.pi/agent/scripts/inbox` under its home; same resources at the same home-relative path). That core resolves its own terminal, rejects another core id or a terminal that is not live, and queues with the same atomic drop. No SSH, second store, outbox, retry or composer paste. Failures (unknown/disconnected machine, missing resources, wrong or finished terminal, changed core) go to the sender and are logged `fail`; the sender logs `send`, the receiver `deliver`. The receiver answers by core id, not name (names differ per core): it looks up the sender's `from.core` in its own `hc machine ls` and tells the agent to answer `terminal=<that name>/<from.terminal>`, or says the message cannot be answered from there. Both endpoints need the updated resources loaded.
 
-`pi-herdr` registers the pi-agency inbox: one tool, receiver and journal
-implementation. `agent_send` takes one `terminal` recipient:
-
-- `terminal: "herdra"` — a native HC name or live address in the local core.
-  Resolve with `hc get` on **every send**; don't save a currently observed
-  Herdra terminal id as its identity. An unnamed Pi is addressed by the live
-  address returned by `hc ls`, until it is relaunched with a native name.
-- `terminal: "laptop/t3"` — a terminal in another machine's core, by its
-  native `hc machine ls` name (no host/target aliases). See below.
-
-The current native terminal and permanent core id identify HC queue keys in
-`$XDG_STATE_HOME/pi-agency/inbox/` (default `~/.local/state/pi-agency/inbox/`).
-Names/labels/parents/status remain native HC
-facts, not another registry. `HC_SCOPE` is **not** used as a persistent identity.
-
-Delivery is the existing atomic file drop + filesystem watcher + public
-`pi.sendMessage` path, not `hc send` text pasted into a composer. Message ids,
-`reply_to`, the `/inbox` overlay, inbox CLI, local journal and shared compaction
-hold/release behavior are retained. A live terminal can queue mail until its Pi
-loads; finished terminals are rejected. Pending mail is scanned on session start
-and after settlement. Existing version-1 Herdr envelopes remain readable without
-rewriting history; unsupported/misaddressed pending files are retained and reported.
-
-### Across machines
-
-A `machine/terminal` send needs that machine connected in `hc machine ls`. The
-sender puts the machine's permanent core id (its `id` there) in `to.core` and
-pipes the envelope through native `hc exec --on <machine> -i` to that machine's
-`inbox drop` (`.pi/agent/scripts/inbox` below its home; the same resources at
-the same home-relative path). That core resolves its own terminal now, rejects
-a core id other than the addressed one or a terminal that is not live, and
-queues the file with the same atomic drop its Pi watches. No SSH, second store,
-outbox, retry or composer paste. Failures (unknown or disconnected machine,
-missing resources, wrong or finished terminal, changed core) are reported to
-the sender and logged as `fail`; the sender logs `send`, the receiver `deliver`.
-
-The receiver answers by core id, not by name: machine names differ per core
-(desktop calls homelab-server `homelab-server`). On delivery it looks up the sender's
-`from.core` in its own `hc machine ls` and tells the agent to answer
-`terminal=<that name>/<from.terminal>`; with no such machine it says the message
-cannot be answered from there. A reply needs the route in both directions.
-
-Both endpoints need the updated resources loaded. Reload only affected Pis when
-idle; do not reload the fleet. A nested Pi in the same terminal does not install
-a second inbox consumer.
-
-## Native operations versus inbox
-
-`hc send` is useful for bootstrap instructions, but is **not** durable inbox
-transport. From inside HC it wraps text as an agent report, including text such
-as `/reload`; that is not a Pi slash-command invocation. For an approved control
-operation on an owned/authorized idle terminal, use native keys, for example
-`hc keys <terminal> / r e l o a d enter`, then verify the actual reload result.
-Never force through a blocked dialog or restart the person's core/app.
+**`hc send` is not inbox transport.** From inside HC it wraps text as an agent report (including `/reload`, which is then not a slash command). For an approved control operation on an owned idle terminal use native keys (`hc keys <t> / r e l o a d enter`) and verify the result; never force through a blocked dialog or restart the person's core/app.
 
 ## Idle compaction
 
-`compaction.ts` is registered after the shared inbox: an unparented Pi in an
-app space (Herdra, a Ceph or a manus; `hc get` shows no parent and a
-`herdr.space` label) that settles idle, with nothing pending, at or above 60% of
-its window calls `ctx.compact()`. It adds no instructions and injects nothing:
-pi-agency's nstar is the only post-compaction injector (its block plus this
-terminal's open inbox items). The inbox holds delivery during any compaction;
-a failed attempt is retried only after the context grows. On Neon
-(`google-antigravity`) the meter is chars/4 over the rebuilt Pi tree, since Pi's
-usage rows there are summed spend; the summary comes from a non-Neon model
-(`pi-providers/antigravity/index.ts`). Pi's native
-auto-compaction remains the backstop. No working-token cap or model/window
-setting is introduced.
+`compaction.ts`: an unparented Pi in an app space (Herdra, a Ceph or a manus: no hc parent, a `herdr.space` label) that settles idle, with nothing pending, at or above 60% of its window calls `ctx.compact()`. It adds no instructions; pi-agency's nstar is the only post-compaction injector. The inbox holds delivery during compaction; a failed attempt retries only after the context grows. On `google-antigravity` the meter is chars/4 over the rebuilt Pi tree and the summary comes from a non-Antigravity model. Pi's native auto-compaction remains the backstop.
 
 ## Native read-only children
 
-The native `scout`, `researcher` and `reviewer` helpers run `pi --agency-profile <name>`
-under `child-exit`, with the task as Pi's first message on its command line:
+`scout`, `researcher`, `reviewer` run `pi --agency-profile <name>` under `child-exit`, the task as Pi's first message:
 
 ```sh
 hc run --bg --rm --no-notify --name trace-scout -- ~/.pi/agent/scripts/child-exit pi --agency-profile scout -- "Read only src/x.ts; return the API contract with line references."
 ```
 
-Agents start them with `dendra_start` (below), which runs exactly this launch.
+Agents start them with `dendra_start`. Every native launch (helper, Worker, manus, Ceph) passes `--hc-kickoff` before `--`: the only marker that the command-line prompt is an agent kickoff, so `turn-label.ts` publishes `pi.turn=agent` for that run (armed by startup, spent by the first input).
 
-Every native launch (helper, Worker, manus, Ceph) also passes `--hc-kickoff` before `--`. That is the
-only marker that the command-line prompt is an agent kickoff: `turn-label.ts` publishes
-`pi.turn=agent` for that run, retries included, so a finished kickoff reads as an agent completion
-instead of a person's. It is armed only by the process's own startup and spent by its first input;
-any later input, `/new`, resume or reload is labeled as before (`person` unless the inbox started it).
+Profiles use `pi-agency/agents/<name>.md` and `model-roles.json` policy. The tool allowlist applies to direct and nested codemode calls; all three include `bash` (read-only is the prompt's role instruction, not a lockout). Startup cannot fall through to ordinary main tools or the orchestrator selector. A reviewer uses the native parent's `pi.model` label and opposite-company selection (aggregators mapped by model family); missing or unmapped metadata fails before inference. A failed startup (unknown profile, missing parent model, no available model) makes no model request and sends exactly one `Error (<role>): HC profile startup failed: …`.
 
-Profiles use the existing `pi-agency/agents/<name>.md` tools/prompt and
-`model-roles.json` quota/availability policy, not models copied into templates.
-The tool allowlist applies to direct and nested codemode calls. All three profiles include `bash` (database queries, Python/uv, git, file readers); read-only is the profile prompt's role instruction, not a tool lockout. Profile startup
-cannot fall through to ordinary main tools or the orchestrator model selector.
-Finite analysis image limits remain the existing policy. Parent/model metadata are native facts, not a run map.
+**Report contract** (`report.ts`). A child calls `report({text, question:true})` to ask; a question ends its job (the child closes unless kept) and plain text is always final. An ordinary final answer is forwarded automatically at `agent_before_settle`; explicit `report({text})` also works. Call `report` alone after other tools finish. Line 1 of `text` is the answer: a first line over 160 characters is split at its last word boundary within 160 with the overflow staying directly below the headline (a first token over 160 is cut at the limit; nothing is dropped). One attempt per prompt; questions and failures suppress retry. Success exits after settlement unless `keep`; failures are sent as an error outcome and the child closes unless kept. A vanished parent cannot receive a notice; the session and exit record remain.
 
-A child calls `report({text, question:true})` for clarification. A question ends
-its job too: after sending it, the child closes unless explicitly kept. The
-parent can answer a kept child or start follow-up work using the saved artifacts.
-An ordinary final assistant answer is forwarded automatically at `agent_before_settle`
-through the same durable inbox path, with no extra model request. Explicit final
-`report({text})` also works. A successful final delivery exits after settlement
-unless native `keep` is true; `--rm` is native cleanup. Questions MUST use
-`report({text, question:true})`: plain text is always final, never a question.
-Call report alone after other tools finish. Line 1 of `text` is the answer: a
-first line over 160 characters is split at its last word boundary within 160,
-and the overflow becomes the first line of the parent notice, before `Report:`
-and `Session:`; the whole text is still written to the report artifact, and
-a first token longer than 160 is cut at the limit rather than losing any
-characters (task-737). One attempt is allowed per prompt;
-question and failed attempts suppress duplicate sending/retry. Failures are
-recorded in the session and sent as an error outcome through the same durable
-parent inbox, then the child closes unless kept. This does not retry an ambiguous
-report. A vanished parent cannot receive a notice; the session/native exit
-record remains, without an orphan process. Pending final text is consumed once.
+Every outcome goes through `sendAgentMessage` as a labelled `result` message (never the composer or `hc send`). Finals and questions ride in full in the message itself (no file or temp folder is written): the headline (`Final report (<role>): …`, `Question (<role>): …`), any overflow, the rest of the report text verbatim, then `Session: <path>` (`reportMessage` in `pi-agency/inbox/envelope.ts`). An error carries its cause in the headline, `Error (<role>): <cause>`, plus the session path. The receipt is the queued envelope id: it proves queuing, not processing; an unconfirmed drop is an error, never resent. The parent must be a Pi. Require an actual final report, not idle/done/exit 0: native HC records `exit_code: 0` even for a failed startup (`ctx.shutdown()` takes no code) and the status stays `idle` until exit.
 
-Every outcome (final, question or error) goes through `sendAgentMessage`, the
-one durable inbox: the parent's Pi receives a labelled `result` agent message
-(`pi.sendMessage`, never its composer or `hc send`), so an unsent draft there is
-left alone. Final reports and questions are written in full to a private
-`/tmp/pi-herdr-report-*/report.md`; the message carries the labelled headline
-(`Final report (<role>): …` / `Question (<role>): …`), any headline overflow
-below it, that report path and the
-kept session path. An error carries its cause in the headline,
-`Error (<role>): <cause>`, plus the session (or a note that startup wrote none). The parent must be a Pi (its inbox receiver). The receipt is
-the queued envelope id; it proves the message was queued, not that the parent
-processed it. An unconfirmed drop is an error outcome, never resent or typed.
-
-Require an actual final report, not just idle/done/exit0. A failed profile
-startup (unknown profile, missing parent `pi.model`, no available model, …)
-makes no model request and sends exactly one `Error (<role>): HC profile startup
-failed: …` to the parent inbox; that message is the failure record. Native HC
-still records `exit_code: 0`: the only public close, `ctx.shutdown()`, takes no
-code and exits 0 by design (upstream pi#11746), and Pi reports OSC 7501 `error`
-only for a failed run, so its status stays `idle` until exit. Pi's model picker can
-report done while it owns input (task-506). No private exit/status hack or
-duplicate notification system is added (task-505).
-
-Pi publishes its current `pi.model=provider/id` label on its own terminal at
-startup and model selection, and clears it on orderly shutdown. A reviewer uses
-the native parent's label and existing opposite-company selection (including
-aggregator model-family mapping); missing/unmapped metadata fails before inference.
-
-Pi's reload does not re-read `models.json` or replace the session's Model object, so a changed
-`contextWindow`/`maxTokens` would stay stale until restart. At `session_start` with `reason: "reload"`
-(`/reload` and the self-reload alike) `registerModelWindowRefresh` refreshes the model registry offline and, only when
-those two values differ, calls `pi.setModel()` with the same provider/id and restores the thinking level, inside the
-explicit-pair control bracket so a pinned session is not re-pinned.
-
-Native HC owns parent/child placement, status, events, peek, keep and lifetime.
-No Subagent launch/result/message/continue tools, placement/completion polling,
-retained-run state or mirror registry is added under HC.
-
-Native exit/blocked notes are typed into the parent's composer like `hc send`
-(a draft there is submitted with them), and `--rm` drops hc's exit note
-entirely unless the parent sits in `hc wait`, which agents never do (task-601).
-So every child whose end its owner must hear (helpers, Workers, manus, Cephs and
-background jobs) runs `--no-notify` under `agent/scripts/child-exit <command>`.
-It runs the command in the foreground and exits with its status. When the command
-ends without its terminal having sent any inbox message since it started, it
-sends one inbox `result` to the owner: the hc parent, else the `starter=` label.
-That covers a Pi that dies before loading its report path, crashes, or is
-killed, and every plain program. The result names the child, its exit, its
-folder and its last screen lines. "Reported" is decided only from the durable
-inbox log. A duplicate is preferred to silence; there is no watcher, registry
-or retry. Scriptify uses one app-created terminal without an hc parent; its
-explicit original-caller inbox result is the outcome path (see below).
+`model.ts` publishes `pi.model=provider/id` on the terminal at startup and model selection and clears it at shutdown. Pi's reload does not re-read `models.json`; at `session_start` with `reason: "reload"` `registerModelWindowRefresh` refreshes the registry offline and, only when `contextWindow`/`maxTokens` differ, calls `pi.setModel()` with the same provider/id (thinking restored, inside the explicit-pair control bracket so a pin is kept). Native HC owns placement, status, events, keep and lifetime: no Subagent launch/result tools, completion polling or retained-run state exists.
 
 ## One child lifecycle
 
-Every native Pi child—not only profile helpers—hands back its outcome and closes
-when its job ends, unless explicitly kept. Start a background job whose end you
-need (a build, a measurement, a timer) as
-`hc run --bg --rm --no-notify --name <job> -- ~/.pi/agent/scripts/child-exit <command>`:
-its end arrives as an inbox result and starts your turn, with no waiting. A
-job you never need to hear from (a server, the agent Chromium) keeps plain
-`hc run --bg --rm`. Omitting `--rm` retains a finished record, not a running job. Keep an interactive
-child only on an explicit request with native `hc keep`/`--keep`, then release
-with native close/remove. No label taxonomy, expiry table or parent-side cleanup watcher.
+hc's exit/blocked notes are typed into the parent's composer, and `--rm` drops them unless the parent sits in `hc wait` (agents never do). So every child whose end its owner must hear (helpers, Workers, manus, Cephs, background jobs) runs `--no-notify` under `agent/scripts/child-exit <command>`: it runs the command in the foreground and exits with its status; if the terminal sent no inbox message since it started, it sends one `result` to the owner (hc parent, else `starter=`) naming the child, exit, folder and last screen lines. "Reported" is decided only from the durable inbox log; a duplicate beats silence; no watcher, registry or retry.
+
+`hc run --bg --rm --no-notify --name <job> -- ~/.pi/agent/scripts/child-exit <command>` for a job whose end you need (it arrives as an inbox result and starts your turn); plain `hc run --bg --rm` for one you never need to hear from (a server, the agent Chromium). Omitting `--rm` retains a finished record. Keep an interactive child only on explicit request (`hc keep`/`--keep`) and release it with native close/remove.
 
 ## Scriptify
 
-`scriptify` resolves the caller's actual work pane before launch (native
-parent ancestry for a child), then calls `pane.split down` with the runner
-script as its direct argv. This creates **one app-owned native terminal**,
-not an hc-launch wrapper plus another runner. The runner enters the invoking
-agent's cwd (a native child may work outside its parent's pane folder).
-Native space/tab labels are
-supplied by the app; readable `label=` and `kind=scriptify` are set afterwards.
+`scriptify.ts` resolves the caller's actual work pane (native parent ancestry for a child), then `pane.split down` with the runner script as its direct argv: one app-owned native terminal. The runner enters the invoking agent's cwd; `label=` and `kind=scriptify` are set afterwards. It reads Herdr's `view.json` and live status before launch, restores the original focus/zoom and previously selected space/tab with native actions, and sizes caller/runner 2:1 (runner below). The brief focus jump is approved; restored zoom can hide the runner until unzoomed. Only supported app actions are used: no right-adoption fallback, guessed layout, job discovery, readiness wait, overlay, timer, supervisor or layout service. Missing/inconsistent pane or view metadata fails before launch; restoration is attempted even after an ambiguous split. A partial failure names the launched terminal when known: inspect it and the inbox; never rerun or cancel a running script automatically.
 
-Algorant explicitly approved the brief native focus/zoom jump (Herdra
-m0be7bf9c, option B). The tool reads Herdr's own `view.json` and live status
-before launch, immediately restores the work tab's original focus/zoom and
-previous selected space/tab using native actions, and sizes the caller/runner
-with `layout.resize` weights 2:1. The runner is **below**, bottom third of
-the split pair; the agent is above, top two-thirds. Other existing panes still
-share their tab. Native focus restoration can briefly select the caller's tab
-before returning to the previously shown tab. Restored zoom can hide the runner
-until Algorant unzooms normally.
+The script's own first confirmation before any change is the presence boundary; sudo needs an observed non-elevated failure and prior approval; credentials stay in the runner. Read-only helpers ask their owner; a managed Worker (`--worker-context`) is refused before launch and asks its owner through `worker_ask`. Remote steps run from their owning agent's tab on that host; no `machine` switch or remote bridge.
 
-Only supported app actions are used. No right-adoption fallback, guessed
-direction/ratio labels, job discovery, readiness wait, overlay/peek, timer,
-supervisor, bridge or layout service. Missing/inconsistent work-pane or native
-view metadata fails before launch; unsupported layout-block focus is reported,
-not guessed. Restoration is attempted even after an ambiguous split response.
-A partial placement failure names the launched terminal when known: inspect it
-and the inbox; never rerun or cancel a running user script automatically.
-
-The script starts immediately; its own first confirmation before any change
-is the presence boundary. Sudo still requires an observed non-elevated
-permission failure and Algorant's prior approval. Credentials stay in the
-runner. Read-only helpers ask their owner; a managed Worker (`--worker-context`)
-is refused before launch and asks its owner through `worker_ask` to run the
-reviewed script, since its invocation ends before any outcome. Remote steps run from their owning
-agent's tab on that host; no `machine` switch or remote attach/kill bridge.
-
-**App-owned lifetime is intentional** (Herdra m8e30e9b0). Native `pane.split`
-does not expose hc parent, name or `--rm`; caller ending alone does NOT kill
-the runner. Do not nest `hc run` to emulate those settings. The runner is
-labelled, not given a fabricated native name. Native `hc keep --off` disables
-loss recovery; the reviewed command is never automatically rerun. Normal exit
-closes its pane natively; the script summary still says “You can close this pane.”
-
-The existing `bash scriptify-job.sh` sends one outcome to the ORIGINAL invoking
-Pi's durable inbox, even when its work pane belongs to its parent. `CANCELLED`
-means exit130 (No/Ctrl+C) or runner hangup/terminate (pane close/`hc kill`).
-Other nonzero statuses are `FAILED`; plain exit1 is not cancellation.
-Verify effect independently of exit0. Hard runner/host loss can prevent a
-report: no observed result is never success.
-
-The runner provides a `BASH_ENV` prelude that signals only the script's own
-interactive `read` prompts. Non-bash scripts and prompts drawn by another program
-that are not wrapped in `await_prompt` are not signalled; they rely on Herdra's
-10-minute backstop.
+App-owned lifetime is intentional: native `pane.split` exposes no hc parent, name or `--rm`, so the caller ending does not kill the runner; do not nest `hc run` to emulate them. `scriptify-job.sh` sends one outcome to the ORIGINAL invoking Pi's inbox even when the work pane belongs to its parent: `CANCELLED` is exit 130 or runner hangup/terminate (pane close, `hc kill`); other nonzero is `FAILED`. Verify effect independently of exit 0; hard loss can prevent a report, and no observed result is never success. `scriptify-prompt.sh` is a `BASH_ENV` prelude signalling only the script's own `read` prompts; other prompts (non-bash, or not wrapped in `await_prompt`) rely on Herdra's 10-minute backstop.
 
 ## Naming: label and whois
 
-One naming system (task-585, herdra task-81 design B). Every start path
-(`dendra_start` helper and Worker, `manus_start`, `ceph_start`, `scriptify`)
-takes `label`, 2-5 plain words for Algorant ("Cleaner alert cards"). Without one
-Task-free Worker/manus starts require it; otherwise it falls back to the Task title or first line of the helper task (Scriptify: of the reason). It is stored on the primitive, as hc labels
-`label=` and `kind=` (scout, researcher, reviewer, worker, manus, ceph,
-scriptify); there is no registry. The hc name, and a Worker's or manus's
-branch, is the label's slug (`cleaner-alert-cards`), `-2`, `-3`… when a live hc
-terminal, any Worker's durable name or a branch of that repo already has it.
-Labels never depend on a Task id; a Task id rides in the `task=` label
-(`<board>:<task-id>`), set at a Worker's or manus's launch and kept for its whole
-life: every Worker invocation is launched with it and the child closes at finish or
-discard, so it clears with the terminal. `handed=1` sits beside it while the agent's
-work is with its owner (task-887); Herdra's list shows Working only when `task=` is
-set and `handed` is absent. A Worker sets it on its own terminal when its report
-(ready, plan or needs-input) or question is saved; a continuation to a kept terminal
-removes it in the same relabel (`handed=`), and any other continuation starts a new
-invocation without it. A manus has no typed delivery: `handed.ts` sets it when a
-manus turn ends after an `agent_send` result to its `starter=` route, and removes it
-at the start of the next turn the inbox starts. Both use the ordinary `hc label` path. A Ceph
-keeps its project as hc name (its route); its label defaults to
-"<project> Ceph". Scriptify's app-created terminal is the other exception:
-its readable native label names it at its address, with no fabricated hc name.
-A Worker's label is also in its control record, so it names
-the Worker between invocations.
+Every start path (`dendra_start`, `manus_start`, `ceph_start`, `scriptify`) takes `label`, 2-5 plain words. Task-free Worker/manus starts require it; otherwise it falls back to the Task title, the helper task's first line (Scriptify: the reason). It is stored as hc labels `label=` and `kind=` (scout, researcher, reviewer, worker, manus, ceph, scriptify). The hc name (and a Worker's/manus's branch) is the label's slug, suffixed `-2`, `-3`… when a live terminal, a Worker's durable name or a branch of that repo has it. Labels never depend on a Task id; the Task id rides in `task=<board>:<task-id>`, set at launch for the primitive's whole life. `handed=1` marks that the work is with its owner (Herdra's list shows Working only when `task=` is set and `handed` absent): a Worker sets it when its report or question is saved and a continuation relabel removes it; a manus has no typed delivery, so `handed.ts` sets it when a turn ends after an `agent_send` to its `starter=` and removes it at the next inbox-started turn. A Ceph keeps its project as hc name; its label defaults to "<project> Ceph". Scriptify's terminal has a native label and no hc name. A Worker's label is also in its control record.
 
-`agent/scripts/whois.ts` resolves any id to `{label, kind, project, id}`, and
-`agent/scripts/whois` is its CLI (`whois [--json] [--cwd DIR] <id>...`). A
-terminal's name is its `label=`, else "Herdra" for the Pi named `herdra`, else
-"<Project> Ceph" for a Pi in a space's `main` tab, else its hc name, else its
-address. `hcAddress` (whois.ts) gives the inbox that name, so every message
-carries `from.label`.
+`agent/scripts/whois.ts` resolves any id to `{label, kind, project, id}` (CLI `agent/scripts/whois [--json] [--cwd DIR] <id>...`). A terminal's name is its `label=`, else "Herdra" for the Pi named `herdra`, else "<Project> Ceph" for a Pi in a space's `main` tab, else its hc name, else its address; `hcAddress` gives the inbox that name as `from.label`.
 
-## Dispatch: dendra_start, manus_start, ceph_start
+## Dispatch
 
-`dispatch.ts` registers the three start tools of the task-65 contract (Herdra
-m63db715a) for owner Pis (not Workers or read-only profile children). Each one
-checks every precondition before any side effect, launches once, checks the
-launch and returns `{terminal, name, …}`. Nothing selects or focuses anything,
-including a new project's space, which `space.new --focus false` creates without
-switching; it does not wait, poll, retry or fall back. Model defaults come from
-`model-roles.json`; every tool that starts a Pi also takes the same optional exact
-`model` (`provider/id`) and `thinking` (task-851, `pi-agency/launch-model.ts`;
-see [Per-launch model](#per-launch-model)). Scriptify runs no Pi model and takes neither. A later failure keeps what already exists (a created
-checkout or space) and names it; nothing is removed automatically.
+`dispatch.ts` registers `dendra_start`, `manus_start` and `ceph_start` for owner Pis (not Workers or read-only children). Each checks every precondition before any side effect, launches once, checks the launch and returns `{terminal, name, …}`. Nothing selects or focuses anything; no wait, poll, retry or fallback. A later failure keeps what already exists (checkout, space) and names it. Every tool that starts a Pi takes the optional `model`/`thinking` pair (below); Scriptify takes neither. Each draws a pi-ui card (`pi-ui/tool-ui/custom-tools/dispatch.ts`) through a load-time resolver so reloaded rows keep it.
 
-- Return route: the caller's hc name, or its live address when it is unnamed
-  (no invented name). Children of `dendra_start` report to their native parent.
-- `from: <msg id>` must be an open request/blocker addressed to the caller in
-  this machine's inbox log; after a confirmed launch it is closed through the
-  shared inbox close (`closeMessage`) with the note `dispatched to <label> (<name>)`. A failed close is reported, the
-  launch stands.
-- `dendra_start {kind, task, label?}` for `scout`/`researcher`/`reviewer` runs
-  `hc run --bg --rm --no-notify --json --name <slug> --cwd <cwd> --label label=<label>
-  --label kind=<kind> -- child-exit pi <owner's -e set> --agency-profile <kind> -- "<task>"`
-  and requires a live terminal with that name. The report arrives as before;
-  an end without one arrives from `child-exit`. After every unrelated read-only
-  precondition and before that launch it resolves the child's own role with the
-  resolver the child will use — `subagent` for scout and researcher, `review`
-  (opposite-company, with the pause, and this Pi's own current model as the author)
-  for a reviewer — so a catalog, credential, Fast, pause or missing-author-model
-  refusal happens before a terminal exists. A role whose selected set is blocked by
-  quota alone asks Herdra's `herdra-cutover role` for a column with room first
-  (`agent/extensions/pi-agency/herdra-role.ts`), and only then launches; the child
-  re-resolves the committed map itself.
-- `dendra_start {kind:"worker", taskId?, brief?, label?, worktree?, needsAlgorant?, prompt?, model?, thinking?}` is the one Worker start. Exactly taskId OR brief, label required Task-free. A Task-free Worker is small self-contained work; larger work gets a Task or manus. No fabricated Task, `change` shortcut or alternate launcher. Its ordinary `worker` role is resolved after the read-only dispatch preconditions and before the checkout, record and terminal, and a quota-only block of a role default is answered by Herdra's selector first; an explicit `model`/`thinking` is never cut over.
-- A Task with only a title and body is enough to start a Worker or manus. A subtask is refused: a Worker owns the root Task. A plan comes first only when the Task is tagged `plan-first`.
-- `manus_start {taskId?, brief?, label?, worktree?, needsAlgorant?, direction?, model?, thinking?}` resolves the unique app host whose native space ID matches the caller's `herdr.space` label and whose tab contains the caller terminal; when `herdr.tab` exists it must match too. This also supports existing local callers that have no `herdr.tab` label, while still requiring unique actual terminal membership. It checks the app space's native machine alias against the caller's permanent HC core id using that app host's `hc machine ls`; it discovers only the local app and currently connected peers. Missing app binaries are skipped; no membership, multiple memberships, or unresolved identity refuses before side effects. The HC launch, worktree, starter and inbox return route remain on the caller's core. With default worktree:true it creates the checkout through Worktrunk, `wt switch --create <branch> --base @ --no-cd`, so a manus branches from its starter's HEAD exactly as a Worker does, then writes a manus record (below) before launching, so a created checkout always has an owner. It resolves the `manus` role (its own entry, or the selected named set's `manus` cell) before any worktree or record and passes that exact `--model provider/model:thinking` to the child; there is no orchestrator or worker fallback, and a missing role or cell refuses before side effects. Its record's `model` states that selection (historical records may still say `pi-default`). Native `--rm --no-parent` under `child-exit` (its `starter=` hears an unreported end), optional task=, starter=, label= and needsAlgorant= labels. The child receives the unqualified native `herdr.space` id and uses the resolved host for its one app rename; it never merges or closes itself. A failed launch keeps the checkout and names the record, so the starter can finish or discard it. No focus/wait/poll.
-- A brief is a Task id or plain words: a Task-free brief is nonempty text of at most 16000 characters with a 2-5 word label. The child prompt carries who it is, the Task id or the words, its checkout, and "Report to <starter route> with agent_send at start, when blocked, and when done." A Task-free manus or Worker note seeds its Goal with the brief text. Git and the originating inbox thread are the record.
-- `ceph_start {project, folder, kickoff, label?, model?, thinking?}` requires `folder` to be its own Git
-  checkout root with a Tandem workspace (projectify prepares both). It refuses
-  when `hc ls` shows a live terminal named `<project>` or at `<project> / main`
-  on this or a connected machine; unreachable machines are returned as
-  `notChecked`. It reuses the local space for `folder` without switching
-  (a space that already has a `main` tab is a repair to clarify; existing tabs,
-  including an old `tandem` tab, are left as they are) or creates the new space
-  with `space.new --tab start --focus false` without showing it, then starts `pi`
-  named `<project>` (labels
-  `label=<label or "<project> Ceph">`, `kind=ceph`) in it, renames its tab `main`
-  and, for a new space only, closes the `start` placeholder tab it just created
-  (left open when the Ceph's tab is not adopted yet). No tandem tab is created.
-  Only after every read-only precondition (folder, checkout root, Tandem workspace,
-  duplicate terminals, app spaces) does it resolve the orchestrator role and, when
-  quota alone blocks that set, ask `herdra-cutover role orchestrator` for the next
-  column with room; it then launches with that exact `--model
-  provider/model:thinking`, so the new Ceph skips the startup role hook, never refuses
-  its kickoff, and starts on the committed choice. A blocked, stale or unusable
-  outcome refuses before the space, tab or terminal is touched, and an invalid
-  dispatch never changes the machine's role. The card shows the cutover and any
-  partial outcome; a later failure says the cutover stays applied.
+- **Return route:** the caller's hc name, else its live address. `dendra_start` children report to their native parent. `from: <msg id>` must be an open request/blocker addressed to the caller; after a confirmed launch it is closed with the note `dispatched to <label> (<name>)` (a failed close is reported, the launch stands).
+- **Helpers** (`dendra_start {kind: scout|researcher|reviewer, task, label?}`) run `hc run --bg --rm --no-notify --json --name <slug> --cwd <cwd> --label label=<label> --label kind=<kind> -- child-exit pi <owner's -e set> --agency-profile <kind> -- "<task>"` and require a live terminal of that name. Before launch (after read-only preconditions) the child's own role is resolved with the resolver the child will use (`subagent`; `review` with the pause and this Pi's model as author), so a catalog, credential, Fast, pause or author refusal precedes any terminal. A role whose set is quota-blocked first asks `herdra-cutover role` for a column with room (`pi-agency/herdra-role.ts`).
+- **Workers** (`dendra_start {kind:"worker", taskId?, brief?, label?, worktree?, needsAlgorant?, prompt?, model?, thinking?}`): exactly taskId OR brief; label required Task-free. A Task-free Worker is small self-contained work. No fabricated Task, `change` shortcut or alternate launcher. A Task with a title and body suffices; a subtask is refused; a plan comes first only for a `plan-first` Task. The `worker` role resolves before checkout, record and terminal (quota-only block → Herdra selector; explicit model/thinking is never cut over).
+- **Manus** (`manus_start {taskId?, brief?, label?, worktree?, needsAlgorant?, direction?, model?, thinking?}`) resolves the unique app host whose space ID matches the caller's `herdr.space` and whose tab contains the caller (`herdr.tab` must match when present), and checks the space's machine alias against the caller's core id via that host's `hc machine ls`. No/multiple membership or unresolved identity refuses before side effects. Launch, worktree, starter and route stay on the caller's core. With `worktree:true` it creates the checkout with `wt switch --create <branch> --base @ --no-cd`, writes a manus record before launch (a created checkout always has an owner), resolves the `manus` role (no orchestrator/worker fallback) and passes that exact `--model provider/model:thinking`. It runs `--rm --no-parent` under `child-exit` with `task=`, `starter=`, `label=`, `needsAlgorant=` labels; the child never merges or closes itself. A failed launch keeps the checkout and names the record.
+- **Briefs:** a Task id or plain words (nonempty, at most 16000 characters, with a 2-5 word label). The child prompt carries who it is, the Task id or words, its checkout and "Report to <starter route> with agent_send at start, when blocked, and when done."; a Task-free note seeds its Goal with the brief.
+- **Ceph** (`ceph_start {project, folder, kickoff, label?, model?, thinking?}`): `folder` must be its own Git checkout root with a Tandem workspace. It refuses when `hc ls` shows a live terminal named `<project>` or at `<project> / main` on this or a connected machine (unreachable machines come back `notChecked`). It reuses the folder's local space without switching (an existing `main` tab is a repair to clarify) or creates one with `space.new --tab start --focus false`, starts `pi` named `<project>` (`label=<label or "<project> Ceph">`, `kind=ceph`), renames its tab `main` and, for a new space, closes the `start` placeholder. No tandem tab. After all read-only preconditions it resolves the orchestrator role (quota-only block → `herdra-cutover role orchestrator`) and launches with that exact `--model`, so the Ceph skips the startup role hook. A blocked/stale/unusable outcome refuses before anything is touched; the card shows the cutover and a later failure says it stays applied.
 
-Raw `pi "<brief>"` launches have no hc first message: their start proof is the
-live terminal with the requested name, and the real proof is the child's own
-inbox report. Manus and Ceph launches forward the caller's explicit
-`--no-extensions`/`-e` set exactly as Workers do. Each tool draws its pi-ui
-card (`custom-tools/dispatch.ts`): one line when collapsed (`⇢ <kind> <name> ·
-<terminal> · <where>`), the boxed fields when expanded, the boxed refusal on
-error, through a load-time resolver so reloaded rows keep their cards.
+Raw `pi "<brief>"` launches have no hc first message: their proof is the live terminal and the child's own inbox report. Manus and Ceph forward the caller's explicit `--no-extensions`/`-e` set as Workers do.
 
 ### Per-launch model
 
-One optional `model` (exact `provider/id`) and `thinking` on `dendra_start` (scout, researcher, reviewer, worker), `manus_start` and `ceph_start`. The resolver, its checks and the child contract are in the pi-agency README (*Per-launch model override*); in short:
-
-- Omitted: the role/set default, byte for byte the earlier path (a helper still resolves its own role in the child).
-- `model`: exact. Catalog, configured auth, provider policy and the machine's ordinary quota rule are checked before any worktree, record, space, tab or terminal exists; a Fable model also needs a fresh quota reading. Refused with "Nothing was started" otherwise. No set cutover, no substitute. `thinking` omitted inherits the role's level; an unsupported level refuses.
-- `thinking` alone: the role default model is resolved first (a quota-only cutover may happen at launch), then locked with the level.
-- Reviewer: an explicit model replaces opposite-company routing; paused or disabled review still refuses.
-- The child gets `--model provider/id:thinking --agency-explicit-model provider/id:thinking` and keeps it: it verifies the exact model and level at startup or refuses every run, a helper does not re-resolve its role, and no pre-turn quota move or 429 switch applies. A Worker record stores `selection`; each continuation repeats the check on the saved pair and refuses rather than substituting.
-- Every launch result and card shows `model · thinking · default|override` (and set/quota when a role default); `details.selection` carries it.
-- The retired `fableResearcher` and `benchmarkModel` inputs and the `agency-fable` flag are gone. A saved benchmark Worker record still decodes and continues exactly as recorded.
+Optional `model` (exact `provider/id`) and `thinking` on `dendra_start`, `manus_start`, `ceph_start`; the resolver (`pi-agency/launch-model.ts`) and child contract are in the pi-agency README (*Per-launch model override*). Omitted: the role/set default. `model`: exact; catalog, auth, provider policy and the machine's quota rule are checked before any worktree, record, space or terminal exists, else "Nothing was started"; no cutover or substitute; omitted `thinking` inherits the role's level, an unsupported one refuses. `thinking` alone: the role default is resolved first, then locked with the level. A reviewer override replaces opposite-company routing; paused/disabled review still refuses. The child gets `--model provider/id:thinking --agency-explicit-model provider/id:thinking` and keeps it (startup verifies or refuses every run; no pre-turn quota move or 429 switch); a Worker record stores `selection` and every continuation re-checks the saved pair. Results and cards show `model · thinking · default|override`; `details.selection` carries it.
 
 ## Pi reload and shared live inventory
 
-A long-lived Pi no longer needs a person to type anything after a source change: it compares one
-fingerprint of what it loads at its turn boundaries and reloads itself (below). `/pi-reload` remains
-the fleet sweep for whoever merges shared resources, and the built-in `/reload` remains the forced,
-manual reload.
+This is the merged-resource reload procedure. A long-lived Pi reloads itself at turn boundaries when its sources change (*Self-reload*); `/pi-reload` is the fleet sweep for whoever merges shared resources; built-in `/reload` is the forced manual reload.
 
-`/pi-reload` sends typed control requests through the EXISTING inbox, never
-through another Pi's composer or `hc keys`. Its consume result records delivery
-without starting a target model turn. A typed control is consumed by its
-receiver, never shown to the model, so it is delivered even while the target is
-working: the target records it as a `pi-reload-pending` entry plus one card
-naming the request and why it waits (`this Pi is working`, `waiting for queued
-messages`). Every idle boundary retries the recorded request
-(`agent_settled`, and the private apply mode itself), so a request that cannot
-apply now is never dropped: it applies at the Pi's next idle boundary. A
-dispatch that never ran is retried by the next boundary; there is no latch that
-can strand a request. A request still unapplied 10 minutes after it was recorded
-is answered with `not-applied` instead of staying pending, so it always leaves a
-visible outcome. A request recorded in an earlier session is recorded as
-deferred at `session_start` and applies at the next idle boundary (never a
-reload from inside `session_start`). A self-addressed request travels the same
-path as a peer's, with the same pending state and outcome.
-Idle receivers dispatch `/pi-reload` with
-the private argument `--internal-apply`; busy receivers persist the request and
-dispatch from `agent_settled` with
-`pi.sendUserMessage(..., {expandPromptTemplates:true})`. The argument is not in
-argument completion and the command list keeps one entry.
-The registered command alone calls `await ctx.reload(); return;`. The caller
-reloads FIRST, only when its loaded revision differs from `~/.pi` HEAD: it writes
-a hidden `pi-reload-sweep` session entry (no card of its own) and reloads; the new runtime consumes that
-entry once at `session_start` (`reason: "reload"`, marked done by a
-`pi-reload-sweep-done` entry) and runs the sweep itself, so the ack handling and
-card are always the newest code, there is no early-ack race, and a change to this
-very reload path works on the sweep that ships it. A caller already on HEAD
-sweeps immediately. No timers, polling or keys. Honest limit: a Pi still running
-older code (before this change) starts the old kind of sweep; the guarantee holds
-from the first sweep started by a caller that has it.
+### `/pi-reload` sweep
 
-Known limit: **an open dialog on the target closes when it reloads**; this was
-observed on real `/settings` and accepted through Herdra m575081c0. Drafts must
-survive. Native idle/done is NOT proof of an empty editor or no dialog. No
-arguments, model change, package update (the one pull is below), core/app restart, polling,
-watcher or shell/keying fallback. Busy callers/pending messages are refused;
-current repository HEADs are skipped. Tracked modifications and untracked
-files are informational "local changes present", never a reload gate. A durable
-compact/expanded summary card (`reload-summary.ts`) counts `Reloaded 12/13 to
-<rev>` and names every Pi the sweep did not reach with its reason, in one
-`not reached:` list: `busy: applies at its own idle boundary` (the request was
-delivered and the target applies it itself), `bootstrap` / `unreadable` /`offline`
-skips, and the failed ones. A busy target is never folded into a count and never
-counted as done; it is requested, and its acknowledgement updates the same card
-when it arrives. A connected machine whose `~/.pi` HEAD differs from
-the caller's is classified from history only (behind, ahead, diverged, or unknown):
-one read-only `git rev-list`, run on that machine through `hc exec` only when just it
-knows the caller's commit. Only a **strictly behind** machine is then fast-forwarded,
-before any reload is requested there: `git -C ~/.pi pull --ff-only` through `hc exec`
-(`pullBehind` in `live-pis.ts`), never forced, reset or stashed. The card says
-`homelab-server: pulled 80476428 → 991b17b9`, or `homelab-server: not pulled (diverged | ahead |
-unknown history | pull failed: <git's message>)` and that machine's Pis reload their
-own checkout. Peers on a machine with its own HEAD are grouped as
-`<machine> on its own checkout (<rev>) n/m`. Boilerplate (HEAD marker is not byte
-attestation, no keys or polling, local changes, dialog limit) is expanded-only.
+`/pi-reload` sends typed control requests through the existing inbox, never a composer or `hc keys`. A typed control is consumed by its receiver (never shown to the model), so it is delivered even while the target works: the target records a `pi-reload-pending` entry and a card saying why it waits, and every idle boundary (`agent_settled`, the apply mode) retries it, so a request is never dropped; one unapplied after 10 minutes is answered `not-applied`. A request from an earlier session is deferred at `session_start` and applies at the next idle boundary (never reloading inside `session_start`). Self-addressed requests take the same path. Idle receivers dispatch `/pi-reload --internal-apply`; busy ones persist and dispatch from `agent_settled` via `pi.sendUserMessage(..., {expandPromptTemplates:true})`; the argument is not in completion. The command alone calls `await ctx.reload(); return;`.
 
-`session_start` writes the repository HEAD observed at load to native
-`pi.resources` (unknown only if unidentifiable), plus `pi.pgid` (its process
-group) and `pi.session` (its session file), clearing them at shutdown.
+The caller reloads FIRST, only when its loaded revision differs from `~/.pi` HEAD: it writes a hidden `pi-reload-sweep` entry and reloads; the new runtime consumes it once at `session_start` (`reason: "reload"`, marked `pi-reload-sweep-done`) and runs the sweep, so ack handling and the card are the newest code. A caller already on HEAD sweeps at once. No timers, polling or keys. Busy callers/pending messages are refused; current HEADs are skipped; tracked modifications and untracked files are informational ("local changes present"), never a gate; HEAD-current is not byte attestation. Native children/Workers are reported unsupported (their owner controls lifetime). An open dialog on the target closes on reload (drafts survive; idle/done is not proof of an empty editor). `pi.reload=1` advertises a loaded receiver; first installation needs a built-in `/reload` at the idle prompt on each old-loaded Pi, and missing receivers are reported, never keyed.
 
-**A Pi that lost its terminal is never reloaded** (task-632). A Pi stopped and then
-continued without `fg` keeps running as a background job of its shell: the pty is
-`-tostop`, so it still renders and runs inbox turns, and hc keeps reporting it
-idle/done, but its next tty read (a key, or the replies to the colour query every
-reload sends) stops its whole group with SIGTTIN, and from then on it consumes
-nothing. The sweep compares `pi.pgid` with hc's foreground (`piBackground` in
-`core.ts`): such a Pi, or one already stopped, gets a FAILED row `stopped or a
-background job (terminal foreground: zsh)` with `restart: pi --session <file>`
-and no request. A target that finds its own group (`/proc/self/stat`) is not
-its tty's foreground answers `not-foreground` instead of reloading, and
-`agent_send` reports such a recipient as `background`: it waits until restarted.
-Local changes never suppress that HEAD marker. This is not byte attestation;
-HEAD-current does not claim that local resource bytes are unchanged.
-After a requested reload, the new runtime verifies the expected revision and
-sends ONE typed `result` (`control.type` `pi-reload-ack`, `reply_to` the request)
-through the existing inbox to the caller. The caller's inbox transform records
-it in a hidden `pi-reload-ack` session entry and consumes a success (`verified`,
-`current`) with `return null`: no caller turn, no conversation entry, whether or
-not it matches a sweep on this caller. A target answers every request recorded
-while the private apply mode runs (a second queued request on an idle Pi), and a
-request whose revision HEAD has since moved past is `current` when the target
-already runs HEAD. A failure (`not-verified`, `not-reloaded`, `not-applied`,
-`not-foreground`,
-a request that could not be sent) is recorded in the card; when every request of
-the NEWEST sweep is answered and any failed, ONE ordinary `pi-reload-failure` message
-repeats the card's own compact line (`Reloaded 5/6 to <rev>; FAILED: <Pi>: <why>`, so the model need not see the card; rendered as one red line, the per-Pi rows when expanded) (once per sweep, `pi-reload-notified`
-entry; an unanswered target keeps the sweep unsettled, so no message; an older,
-superseded sweep settles silently). A failure
-matching no sweep card is delivered as the ordinary result it is. The sweep
-card reads the recorded acknowledgements when it renders, so a late (busy)
-target updates the SAME card (appending the hidden ack entry repaints the TUI;
-observed, with no explicit repaint call). A
-pending target stays pending until its acknowledgement arrives (no polling or
-timers); the card names it under `not reached` with `busy: applies at its own
-idle boundary` meanwhile. Accepted input alone is never proof of reload. The caller's own reload
-is never an acknowledgement sent to itself.
-`pi.reload=1` advertises an actually loaded receiver, not readiness. First
-installation: EACH old-loaded participating Pi needs an ordinary built-in
-`/reload` at its actual idle prompt; one caller bootstrap cannot upgrade an
-absent target receiver. Missing receivers are reported, never blindly keyed.
-Native children/Workers are reported unsupported and never requested: their
-owner controls their job lifetime. Any target can exit before acknowledging;
-a requested result is never counted as verified. Rerun is explicit, not a watcher.
+A connected machine whose `~/.pi` HEAD differs is classified from history only (behind, ahead, diverged, unknown) by one read-only `git rev-list` through `hc exec`. Only a strictly behind machine is fast-forwarded, before any reload is requested there: `git -C ~/.pi pull --ff-only` through `hc exec` (`pullBehind`, `live-pis.ts`), never forced, reset or stashed; its Pis then reload their own checkout. The card says `homelab-server: pulled 80476428 → 991b17b9` or `homelab-server: not pulled (diverged | ahead | unknown history | pull failed: <git's message>)`; peers on a machine with its own HEAD are grouped as `<machine> on its own checkout (<rev>) n/m`.
 
-### Self-reload at a turn boundary (one fingerprint, three trigger points)
+**Acknowledgements and card.** After a reload the new runtime verifies the expected revision and sends ONE typed `result` (`control.type` `pi-reload-ack`, `reply_to` the request); the caller records it in a hidden `pi-reload-ack` entry and consumes a success (`verified`, `current`) with `return null` (no turn, no conversation entry). A request whose revision HEAD moved past is `current` when the target already runs HEAD. Failures: `not-verified`, `not-reloaded`, `not-applied`, `not-foreground`, or a request that could not be sent. The card (`reload-summary.ts`) reads acks when it renders, so a late target updates the same card: `Reloaded 12/13 to <rev>` and one `not reached:` list with every unreached Pi and its reason (`busy: applies at its own idle boundary`, `bootstrap`, `unreadable`, `offline`, failures). A busy target is never counted as done. When every request of the NEWEST sweep is answered and any failed, ONE `pi-reload-failure` message repeats the card's compact line, once per sweep (`pi-reload-notified`); older superseded sweeps settle silently; a failure matching no sweep is delivered as an ordinary result. `session_start` publishes the observed repository HEAD as `pi.resources` plus `pi.pgid` and `pi.session`, cleared at shutdown.
 
-One fingerprint and one mechanism, reached from three places in a Pi's own lifecycle. `fingerprint.ts`
-hashes the sources this Pi actually loads by path, mtime and size, never by reading a source's contents (the one file it parses is the project's `.pi/settings.json`, for its `extensions` field): the agent
-dir's `extensions`, `skills`, `prompts` and `themes` (under `PI_CODING_AGENT_DIR`, else `~/.pi/agent`)
-plus `settings.json`, `config-manifest.json`, `model-roles.json`, `models.json` and `keybindings.json`,
-and the current project's `.pi` `extensions`, `skills`, `prompts` and `themes` plus `settings.json`, `AGENTS.md`,
-`SYSTEM.md` and `APPEND_SYSTEM.md`, and every local path in that project `settings.json`'s `extensions`
-(resolved as Pi does: relative to the project `.pi`, `~` and absolute allowed, `+path` included, `-`/`!`/`builtin:`
-entries skipped; a directory is walked without `node_modules` or `.git`, a glob stamps the directory it starts in),
-so an extension kept outside `.pi/` still triggers the reload. Local `packages` and user-settings `extensions` paths are not followed. The project half is what `/pi-reload` never covered: a project's
-own extension, or a change outside `~/.pi`'s history. `session_start` records the stamp once
-(about 1-2 ms and no child process, no timer, no watcher for ~220 entries; re-measured 1.65-2.17 ms
-per check on a real Pi); all three triggers compare against it and never write it back unless a reload lands.
+**A Pi that lost its terminal is never reloaded.** A Pi stopped and continued without `fg` is a background job: it still renders and runs inbox turns (hc says idle) but its next tty read stops its group with SIGTTIN. The sweep compares `pi.pgid` with hc's foreground (`piBackground`, `core.ts`) and gives such a Pi a FAILED row with `restart: pi --session <file>` and no request; a target that finds it is not its tty's foreground answers `not-foreground`, and `agent_send` reports such a recipient as `background`.
 
-- **Before an inbox-delivered turn** (the inbox's own per-message delivery decision: idle, nothing
-  queued or pending, not a typed control). A message that starts the next turn is delivered as a custom
-  message, which emits no `input` event, so a changed stamp keeps that message exactly where it is — the
-  file is neither unlinked, nor delivered, nor recorded as delivered — and dispatches the same
-  `/pi-reload --internal-self`. The new runtime's own `session_start` inbox scan then delivers that one
-  message as its turn: no duplicate, no second replay, nothing marked consumed first. Holding happens
-  only where a rescan is certain; a Pi that cannot reload at all (a background job of its shell) and an
-  attempt that never landed deliver on the loaded code instead, and a self-reload refused at that
-  moment releases the kept message with `inboxGate.rescan()`. A steer into a running turn is never held.
-- **Turn start** (`input`, before skill and template expansion, from a person, idle, nothing queued or
-  pending). A changed stamp appends a hidden `pi-self-reload` entry holding that prompt, answers
-  `handled` so no turn starts on stale code, and dispatches `/pi-reload --internal-self`. The reload's
-  new runtime records the new stamp, says it once, and hands the prompt back with
-  `pi.sendUserMessage(..., {expandPromptTemplates: true})`: the session then holds exactly one user
-  message for it and the turn runs the new code.
-- **Idle boundary** (`agent_settled`, between turns). A Pi whose turns arrive as inbox messages — a
-  custom message emits no `input` event — checks the same stamp after the turn and reloads there. This
-  is the same boundary a requested `/pi-reload` already waits for, and never inside a turn: a long
-  turn shows no `pi-self-reload` entry until it ends.
+### Self-reload at a turn boundary
 
-One self-reload per turn, never mid-turn or mid-reply, never with a handoff or message pending, and
-never a second time for the same stamp. The flag that guards a dispatch is the id of the entry that
-dispatch sent, and a settled boundary clears it: an entry still open there has no dispatch in flight,
-so it is closed as abandoned and its recorded prompt rides into the fresh attempt (or is handed back to
-run on the loaded code when there is nothing to reload). That keeps a failed or lost dispatch from
-latching the trigger — earlier silent stalls ran every later turn on stale code until a restart — and
-it drops nothing: a prompt held by an abandoned attempt, and a message kept for one, each arrive
-exactly once. Attempts for one source change are capped at three; after that all three triggers stay gated
-for that fingerprint, the runtime says so once, and later turns run on the loaded code with nothing held. It says it once in the Pi's own labels: `pi.fingerprint=<16>`
-records what this runtime loaded, and the turn that reloaded carries `pi.reloaded=<fp8>` and
-`pi.say=reloaded to <fp8>`, cleared when that turn ends (the `pi-herdr:self-reload` event, consumed by
-`turn-label.ts`). If it cannot reload at that moment — the Pi started working, queued messages are
-waiting, or it is a background job whose tty replies would stop it — the turn runs on the code that is
-loaded and the label is `pi.reloaded=pending` / `pi.say=reload pending: <why>`; the prompt is never
-dropped. A reload that never landed (a restart instead) is not replayed later: `session_start` says
-so once and keeps the entry's text.
+One fingerprint, one mechanism, three triggers. `fingerprint.ts` hashes the sources this Pi loads by path, mtime and size (never contents, except the project's `.pi/settings.json` `extensions` field): the agent dir's (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`) `extensions`, `skills`, `prompts`, `themes`, `settings.json`, `config-manifest.json`, `model-roles.json`, `models.json`, `keybindings.json`; the project's `.pi` `extensions`, `skills`, `prompts`, `themes`, `settings.json`, `AGENTS.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`; and every local path in that project settings' `extensions` (resolved as Pi does: relative to project `.pi`, `~`/absolute, `+path`; `-`/`!`/`builtin:` skipped; directories walked without `node_modules`/`.git`; a glob stamps its start directory). Local `packages` and user-settings `extensions` are not followed. `session_start` records the stamp once; all triggers compare against it and write it back only when a reload lands.
 
-Limits, stated plainly: the stamp is mtime and size, so a same-size edit inside one mtime tick is
-missed until the next real change; an open dialog on that Pi still closes when it reloads; and only a
-long-lived owner Pi (Herdra, a Ceph, a manus) does this at all — a child or Worker stays lifecycle-owned
-by its starter and keeps `/pi-reload` and the built-in `/reload`. The fingerprint covers the sources Pi
-loads, not the code a project's own runtime reads itself.
+- **Before an inbox-delivered turn** (idle, nothing queued/pending, not a typed control): such a message is a custom message and emits no `input`, so a changed stamp keeps it exactly where it is (not unlinked or recorded) and dispatches `/pi-reload --internal-self`; the new runtime's `session_start` scan delivers it as its turn. Holding happens only where a rescan is certain: a Pi that cannot reload, or an attempt that never landed, delivers on loaded code, and a refused self-reload releases the message with `inboxGate.rescan()`. A steer into a running turn is never held.
+- **Turn start** (`input` from a person, idle, nothing queued/pending): a changed stamp appends a hidden `pi-self-reload` entry holding the prompt, answers `handled`, and dispatches `/pi-reload --internal-self`; the new runtime hands the prompt back with `pi.sendUserMessage(..., {expandPromptTemplates: true})`, so the session holds exactly one user message for it.
+- **Idle boundary** (`agent_settled`): a Pi whose turns arrive as inbox messages checks after the turn and reloads there; never inside a turn.
 
-### Typed model request and grouped cutover receipts
+One self-reload per turn, never mid-turn or with a handoff/message pending, never twice for one stamp. The dispatch guard is the id of the entry it sent and a settled boundary clears it: an entry still open then has no dispatch in flight, so it is closed as abandoned and its prompt rides into the next attempt (or runs on loaded code), so a lost dispatch cannot latch the trigger and nothing is dropped or duplicated. Attempts per source change are capped at three; then all triggers stay gated for that fingerprint, the runtime says so once, and turns run on loaded code. `pi.fingerprint=<16>` records what the runtime loaded; the reloading turn carries `pi.reloaded=<fp8>` and `pi.say=reloaded to <fp8>` (event `pi-herdr:self-reload`, consumed by `turn-label.ts`). If it cannot reload then (working, queued messages, background job) the turn runs on loaded code with `pi.reloaded=pending` / `pi.say=reload pending: <why>`, prompt kept; a reload that never landed is not replayed (`session_start` says so once and keeps the text). Limits: mtime+size misses a same-size edit inside one mtime tick; an open dialog closes on reload; only long-lived owner Pis (Herdra, Cephs, manus) self-reload (children and Workers keep `/pi-reload` and `/reload`); the fingerprint covers what Pi loads, not code a project's runtime reads itself.
 
-The receiver and the caller's card are `model-cutover.ts` (registered from `reload.ts`, which keeps
-the identity and session plumbing it shares); the sender is `agent/scripts/live-pis.ts`.
+### Typed model request and cutover receipts
 
-Same inbox interception, consumed before note capture: no target model turn and no composer input,
-so drafts survive. Every TUI Pi advertises the model receiver, including children. Control
-`{type:"pi-model", model:"provider/id", thinking, fast, authority:"set"|"direct", release?, operation}`
-(canonical refs as in `model-roles.json`; `modelControlError`/`operationError` in
-`inbox/envelope.ts` validate on both sides) requires an operation: the caller's explicit identity and
-complete planned target list, each target carrying the exact choice requested of it
-(`{id:"cut-<8hex>", targets:[{core,terminal,label,requested:{model,thinking,fast}}], completion}`); a
-group is never inferred from timing or held only in memory. On delivery, idle or mid-turn, the receiver
-calls `pi.setModel()` and `pi.setThinkingLevel()` so the change takes effect from the next provider
-request without interrupting a streaming request, and sets Fast through
-`pi.events.emit(OPENAI_FAST_SET_EVENT)`. A direct apply pins the pair; release clears the pin. A pinned
-Pi refuses a set request. The receiver sends ONE typed `result` — control
-`{type:"pi-model-ack", request, operation, target, outcome, actual, problems}` (reply_to the request)
-— with the model, thinking and Fast it actually runs afterwards, or its failure. `actual` is the
-observed end state even for a failed or clamped attempt (null only where Pi reported no state);
-requested and actual are never folded together. The first line stays inside the 160-character
-headline limit. The caller confirms a target only when the observed model, thinking AND Fast all equal
-the planned request; Fast eligibility alone is not equality.
+`model-cutover.ts` (registered from `reload.ts`) is the receiver and card; `agent/scripts/live-pis.ts` is the sender. Same inbox interception as reload: consumed before note capture, no model turn, no composer; every TUI Pi advertises the receiver. Control `{type:"pi-model", model, thinking, fast, authority:"set"|"direct", release?, operation}` (validated by `modelControlError`/`operationError` in `inbox/envelope.ts` on both sides) requires an operation: the caller's identity and the complete target list, each with its exact requested choice (`{id:"cut-<8hex>", targets:[{core,terminal,label,requested:{model,thinking,fast}}], completion}`); groups are never inferred and ungrouped requests are unsupported. The receiver calls `pi.setModel()`/`pi.setThinkingLevel()` (effective next request, a stream is not interrupted) and sets Fast via `OPENAI_FAST_SET_EVENT`. `direct` pins the pair, `release` clears the pin, a pinned Pi refuses `set`. It answers ONE typed `result` (`{type:"pi-model-ack", request, operation, target, outcome, actual, problems}`) carrying the model, thinking and Fast it actually runs (observed even for a failed or clamped attempt; never folded into `requested`); the caller confirms a target only when all three equal the plan. Refused before any change: unsupported mode, invalid fields, a terminal not in the plan, a choice differing from its plan (malformed choices on a valid operation get a typed failed ack).
 
-Protocol gates, all before any model change: an unsupported mode, invalid operation, invalid
-model/thinking/Fast/authority/release fields, a terminal that is not a planned target, or a choice
-that differs from that target's planned request is refused. Malformed choices on a valid operation
-are answered with a typed failed ack. Authority `set` is refused by the receiver when its session is
-pinned; `direct` applies and pins. Ungrouped requests are not supported.
+Caller side, standalone Bun: `import { openCutover, requestModel, recordCutoverSendFailure } from "agent/scripts/live-pis.ts"`. `openCutover(targets, {completion?: "silent"|"requested"})` throws naming the cause unless the caller and EVERY target are live, foreground, long-lived Pi owners advertising `pi.model-control=1` and `pi.cutover=1` (nothing is queued first, so a cutover aborts before its settings write); an empty plan returns `undefined`. Otherwise it drops one typed `pi-model-operation` self-notice into the caller's own inbox (accepted only when `from` is the caller's own core+terminal; the card is recorded in the caller's session, no external write). `requestModel(target, choice, operation)` queues each request with authority `set` (targets match by resolved core+terminal); `recordCutoverSendFailure(operation, target, reason)` records a target that could not be queued (a later validated ack supersedes it). Sends are journaled BEFORE transport so an immediate ack can bind; each request stays a `request` closed by its `reply_to` ack.
 
-Caller side, standalone Bun (no Pi runtime), no fake context:
-`import { openCutover, requestModel, recordCutoverSendFailure } from "agent/scripts/live-pis.ts"`.
-`openCutover(targets, {completion?: "silent"|"requested"})` reads the caller and EVERY planned target
-from hc and refuses (throws, naming the cause) unless each is live, foreground, a long-lived Pi owner,
-and advertises both `pi.model-control=1` and `pi.cutover=1`; nothing is queued first, so a cutover
-aborts before its settings write. An empty plan is a map-only change and returns `undefined`.
-Otherwise it drops one typed `pi-model-operation` notice into the caller Pi's own existing inbox, whose
-transform records the card in its own session: no session file is appended externally and there is no
-second store. A notice is the producer's own self-notice, so the caller records it only when the
-envelope's `from` is its own core and terminal; any other origin is rejected passively for inspection. `requestModel(target, {model,thinking,fast}, operation)` queues each planned request with authority `set`; the operation is required, and the ungrouped form is dropped. Targets are matched by resolved core+terminal, not by route-string equality, so a
-machine-qualified local route is still local. `recordCutoverSendFailure(operation, target, reason)`
-records a target that could not be queued as its durable failed outcome (request null). Every send event is journaled BEFORE transport, so an
-acknowledgement that arrives immediately can bind and close it; a transport failure keeps that record
-with the existing `fail` event. The notice is a one-way result, not an unanswered request, so it never
-leaves an owed inbox item; each target request stays a `request` closed by its `reply_to` acknowledgement.
-A later validated target acknowledgement supersedes a provisional local send-failure row.
+Acks are consumed before any model turn and bound to their envelope origin, a request this caller sent (journal `send` from its own core+terminal to the target, equal `reply_to`, operation and planned choices) and the plan; duplicates/replays are dropped, order never changes counts, late acks update the same card. The card is one `registerEntryRenderer` entry (`pi-model-cutover`): `Model cutover <id> · N targets`, `x confirmed · y pending · z failed`, `FAILED:`/`pending:` names, expanded requested-vs-actual proof. Every failed ack appends the card and the FIRST failure of an operation sends one alert; settlement sends nothing unless `completion:"requested"` (one settled message once every target answered). Misaddressed successes are consumed silently and recorded as rejected; an unmatched real failure is delivered once. The change is recorded in the target's session and `pi.model`; defaults and settings are untouched. Fast is session-local and resets to on at the next `session_start`.
 
-The caller consumes typed acknowledgements before any model turn. Each ack is bound to its envelope
-origin, to a request this caller actually sent (journal `send` whose `from` equals this caller's own
-core+terminal, addressed to the target, `reply_to` equal to the request id, and the full echoed
-operation and planned choices equal to the outbound control) and to the plan; duplicates and replays are dropped, order never changes counts, and a late ack updates
-the same card. The card is one `registerEntryRenderer` entry (`pi-model-cutover`) rendered at display
-time: `Model cutover <id> · N targets`, `x confirmed · y pending · z failed`, the `FAILED:` and
-`pending:` names, and expanded per-target proof with requested vs actual, request id and reason. Every
-failed ack appends the card immediately; the FIRST failure of an operation sends one ordinary alert,
-and every later acknowledgement only updates the card (no newest-operation suppression). Settlement
-sends nothing by default; with `completion:"requested"` it sends at most one ordinary settled message
-when every planned target is acknowledged, independent of the alert. Misaddressed successes are
-consumed silently and recorded as rejected; an unmatched real failure is delivered once as the result
-it is. `pi.cutover=1` advertises the loaded consumer (cleared at shutdown; `LivePi.cutoverCapable`).
-The change is recorded in the target's session and published as `pi.model`; defaults and settings are
-untouched. Fast is session-local and resets to on at the next `session_start` (including `/reload`).
-Needs the updated resources loaded on the target (one ordinary `/reload` to install, as for reload).
+### Live inventory
 
-Shared read-only discovery: `agent/scripts/live-pis [--json]`, or import
-`livePis(): Promise<LivePiInventory>` / `resourceRevision(root?)` from
-`agent/scripts/live-pis.ts`. Native core/machine/terminal APIs plus whois's
-`terminalWho` supply labels/roles, exact routes, model/status, loaded marker,
-per-machine `~/.pi` target HEAD/informational local-change state and errors.
-The existing `resourcesDirty` boolean reports repository tracked/untracked
-changes only; neither the helper nor reload predicates use it as a refusal. Missing markers are
-unknown. JSON is returned even on partial inspection; the CLI exits 1 if a
-machine/Pi cannot be inspected. See [the design boundary](../../../plan/safe-pi-reload.md)
-for schema details, exact idle-versus-settled proof evidence and limitations.
+`agent/scripts/live-pis [--json]` (or `livePis()` / `resourceRevision(root?)` from `live-pis.ts`) is read-only discovery from native core/machine/terminal APIs plus whois's `terminalWho`: labels, roles, routes, model/status, loaded marker, per-machine `~/.pi` HEAD and informational local-change state, errors. `resourcesDirty` covers tracked/untracked repository changes only and no predicate refuses on it; missing markers are unknown. JSON is returned even on partial inspection; the CLI exits 1 if a machine or Pi cannot be inspected. Schema and limits: [`plan/safe-pi-reload.md`](../../../plan/safe-pi-reload.md).
 
-## Native Workers (M3)
+## Native Workers
 
-Task-backed and Task-free Workers run as native HC children of their owner Pi. Tandem stays
-the Task/ownership authority, Worktrunk the checkout/merge/removal authority, and
-the existing handoff/receipt store (`$XDG_STATE_HOME/pi/worker-handoffs`,
-`worker-integration-outcomes`) the workflow record. Each datum has one writer:
+Task-backed and Task-free Workers run as native HC children of their owner Pi. Tandem is the Task authority, Worktrunk the checkout/merge/removal authority, and `$XDG_STATE_HOME/pi/worker-handoffs` plus `worker-integration-outcomes` the workflow record. Each datum has one writer (record shapes: `pi-agency/workers/hc-record.ts`):
 
-- `handoff-hc-*.json` (version 8) is an owner **control** record, written only
-  by the owning Pi: Task, owner `{core, terminal}` and session, captured
-  checkout/model/assignment, plan policy and approval, the exact direction, the
-  owner's launch observation, owner state (pending/failed/paused/discarding/
-  discarded), handoff-read and discard stamps. It names the Worker
-  invocation it directs by `invocationId` and never holds what the Worker
-  produced (control writes reject report/question/handoff/session fields).
-- A **manus** writes the same record with `kind: "manus"` (no separate store or
-  prefix). It is just as complete, so every reader — including a Pi still
-  running the previous release — validates it instead of failing the list: it
-  carries its label, Task plus captured `assignment` (or its brief), needsAlgorant,
-  starter `{core, terminal}`, the Pi session it was launched with, base HEAD and
-  the captured integration, with `planRequired: false` and `model` stating the
-  exact `provider/model:thinking` its own `manus` role resolved. A historical
-  record written before that change may still say `pi-default`; it stays a
-  valid record (no migration, and finish/discard never re-resolve a model).
-  The Worker-only delivery fields it does not have (direction, plan approval)
-  are refused if present. Finish and discard read it like a
-  Worker's and record the same integration receipt.
-- The writer validates before writing: an incomplete record (no
-  `childSessionId`, `model` or `planRequired`) is refused at write time with a
-  clear message and nothing is stored, so no reader is poisoned later. A
-  unreadable or invalid file already in the store is skipped by the list with a
-  stderr warning naming the file, and every tool keeps working with the healthy
-  records (task-680: one bad file must never take the store down as a whole).
-- `invocation-hc-*.started.json` is the Worker's start acknowledgement and
-  `invocation-hc-*.json` its one typed handoff (question, report or failure,
-  with its real terminal and session). The Worker creates each once
-  (exclusive link); nothing rewrites them.
+- `handoff-hc-*.json` (version 8) is the owner **control** record, written only by the owning Pi: Task, owner `{core, terminal}` and session, captured checkout/model/assignment, plan policy and approval, the exact direction, launch observation, owner state (pending/failed/paused/discarding/discarded), handoff-read and discard stamps. It names the Worker invocation by `invocationId` and never holds what the Worker produced (control writes reject report/question/handoff/session fields).
+- A **manus** uses the same record with `kind: "manus"`: label, Task plus captured `assignment` (or brief), needsAlgorant, starter `{core, terminal}`, launch session, base HEAD, captured integration, `planRequired: false` and `model` = its exact resolved `provider/model:thinking` (older records may say `pi-default`; finish/discard never re-resolve a model). The Worker-only delivery fields (direction, plan approval) are refused.
+- The writer validates first: an incomplete record (no `childSessionId`, `model` or `planRequired`) is refused with nothing stored. An unreadable or invalid file in the store is skipped by the list with a stderr warning naming it.
+- `invocation-hc-*.started.json` is the Worker's start acknowledgement and `invocation-hc-*.json` its one typed handoff (question, report or failure, with real terminal and session); the Worker creates each once (exclusive link) and nothing rewrites them.
 
-Receipts stay version 2. No Herdr pane/workspace fields, no status mirror.
-Files left by the retired legacy Worker runtime are not read.
+Receipts are version 2. No Herdr pane/workspace fields or status mirror; files from the retired legacy Worker runtime are not read.
 
-- `dendra_start {kind: "worker"}` (the native Worker start) keeps the Task-backed gate (active root Task, 12k assignment limit) and refuses a second
-  active Worker for a linked Task. Task-free work has no Task gate. With default worktree:true it creates the checkout through Worktrunk's own
-  creation lifecycle, `wt switch --create <branch> --base @ --no-cd` (no
-  `--no-hooks`/`--yes`): Worktrunk refuses unapproved project hooks before it
-  creates anything, blocks on pre-switch/pre-start, and dispatches
-  post-start/post-switch in the background, so hooks run exactly once and
-  pre-start finishes before Pi starts. A lifecycle failure after creation keeps
-  the checkout for inspection. It writes the pending record, then runs
-  `hc run --bg --rm --no-notify --outlive-parent --name <worker> --cwd <checkout>
-  --label pi.worker.invocation=<id> --label kind=worker --label task=<project>:<taskId>
-  --label label=<label> -- child-exit pi <owner's -e set> --session-id <id>
-  --model <worker role> --worker-context -- <prompt>`. A failed `hc run` is
-  resolved by that atomic label; it is never retried.
-- The Worker captures its invocation from its own label (checked against name,
-  session ID, checkout and core) once, when a run starts, and uses that capture
-  until the run settles; a later label or owner change never re-binds it.
-  `worker_report` takes one short form (status, summary, files, evidence;
-  version, taskId and empty validation/blockers/risks are filled in); the
-  brief carries the matching guidance. The stored report keeps one shape.
-  `worker_report`/`worker_ask` publish the invocation's handoff and end it; at
-  settlement a run that published nothing publishes its failure (the real
-  diagnostic, including plain text without a report), one notice goes to the
-  inbox of whichever owner control currently holds the invocation, and the
-  invocation closes unless natively kept. The owner derives the delivery state
-  (question/ready/delivered/failed/paused/...) from its control record, the
-  handoff and the native terminal. The pi-herdr child `report` path is off for
-  Workers. A vanished owner cannot receive the notice; the handoff remains.
-- `worker_feedback`/`worker_answer`/`worker_resume` open a successor delivery and
-  start a NEW invocation with the SAME `--session-id`, checkout and captured
-  model; no checkout or creation hook reruns. A working invocation receives
-  in-flight feedback with `hc send --if working`. An explicitly kept settled
-  invocation is relabelled to the new invocation and continued in place; an
-  unkept live one that is still starting/closing is refused. Plan approval
-  (a plan handoff needs `approve:true` again) and question IDs are unchanged;
-  continuation announces `resumed`. Each delivery
-  records its exact direction (start prompt, feedback, approval or answer) and
-  the delivery whose typed handoff it answers; it reached the Worker exactly
-  when that invocation acknowledged its start. A refused send/launch fails the delivery, an
-  unconfirmed one stays pending; either way nothing is retried, `worker_handoff`
-  shows the direction with the prior handoff, `worker_feedback`/`worker_answer`
-  refuse, and `worker_resume` delivers exactly that direction (only a Worker that
-  already received its direction gets the generic continuation). Because owner
-  and Worker never write the same file, neither can drop the other's data.
-- `worker_recover` adopts a Worker into a new owner session/terminal (owner Pi
-  restart) without continuing it: a successor control record for the SAME
-  invocation, carrying only owner data, with no relabel, so a running
-  invocation's late handoff and notice reach the new owner. `worker_status`
-  shows its terminal, runtime and `report · delivery` state; `worker_pause`
-  marks its control paused (announced as `paused`), interrupts and confirms
-  it stopped working (a handoff published first still wins).
-- `worker_recover` also adopts a **manus** whose starter terminal a restart
-  replaced, and `worker_finish`/`worker_discard` run that same adoption in place
-  (inside their lifecycle guard, then continue with every existing gate; no prior
-  `worker_recover` call is needed). A Worker is never adopted implicitly, and
-  when the proof refuses they stop with no change. It reads only until
-  every proof holds, else refuses with no change: the old starter terminal has no
-  hc record; the record's own child terminal is live and is this manus (recorded
-  address, name, `kind=manus`, `--session-id` equal to the record's, Task/label);
-  its `starter=` label names nothing or this owner; its `herdr.space` label is
-  this owner's space, where the Herdr app lists the manus and this owner is the
-  sole terminal of the one tab named `main`; this owner's checkout is the
-  manus's project. Then it creates one successor control record for the same
-  invocation (id `<previous>-recovered`, so a racing second owner fails on the
-  exclusive create). Nothing is launched, merged or removed, the `starter=`
-  label is not rewritten (`inbox exited` finds a manus by its recorded child
-  terminal and control-record chain, so a finish by the new owner is still seen as
-  handled), and an in-flight manus's brief still names the old route.
-  Receipts of the former owner stay valid for this child's chain. A manus whose
-  terminal is gone has no such proof and stays with its recorded starter.
-- A ready `worker_report` runs the checks once in the Worker checkout
-  (`git diff --check` from the captured base plus the project's rule check
-  commands) and records their exit codes against the reported HEAD in the
-  immutable report (`checks`; a failure is recorded, not hidden). Its owner notice carries the report,
-  the diffstat and a short diff (at most 120 lines / 8000 characters, with a
-  `[diff cut: …]` marker naming the full `git diff` command), so the owner can
-  review and call `worker_finish` without another read.
-- There is no auto-finish: the owner checks a ready notice and calls `worker_finish` itself.
-- `worker_finish` and `worker_discard` keep the merge-once and discard receipts:
-  checks that passed at worker_report on the same HEAD are reused (any other
-  HEAD or a recorded failure reruns them), `wt merge --no-remove` once, the receipt
-  records the accepted outcome, then only the captured terminal is ended and only the captured checkout is
-  removed with foreground `wt remove`; Worktrunk refuses dirty source checkouts.
-  Before each attempt discard revalidates the captured branch-to-checkout mapping.
-  The receipt accepts completion only when Worktrunk reports
-  `branch_outcome: deleted`.
-  A retry resumes unfinished steps only.
-  Removal stamps its intent first; a retry after a lost marker accepts the step
-  only from that intent plus observed Git state (checkout unregistered and
-  gone), never from absence alone. A Task-backed `worker_discard` requires
-  `outcome` (`retry`, `landed` or `dropped`), checked before any side effect; a
-  Task-free one refuses it. One
-  owner's lifecycle tools for the same Worker run one at a time.
-- The merge itself is serialized per repository across every owner Pi on the
-  machine (`integrateSource`, `pi-agency/workers/shared.ts`): `flock(1)` runs one
-  POSIX script that re-verifies the checked source HEAD and a clean source,
-  samples the target tip, runs `wt merge --no-remove`, then samples the real
-  source and target tips, so `mergeRange` and `revert` stay exact. The lock lives
-  on a descriptor that script, wt, git and hooks inherit, so it cannot drop while
-  any of them can still mutate, even if the owner Pi dies. No polling or service.
-  Abort is honoured only before the call spawns; once queued or running the merge
-  settles normally. An unreadable tip after a successful merge is a distinct
-  error (no receipt; do not retry the merge blindly). Not covered: other Git
-  writers into the target, other machines, `worktree:false` and removal.
-- Both tools also take a **manus** record. Its inbox delivery is the handoff, so
-  the Worker-only gates are skipped: no typed report and no invocation-id match;
-  its accepted outcome is the integration itself, with the changed files. CrashSummary applies only to a Worker. The
-  worktree half is the same code: validate the captured checkout, refuse a dirty
-  source, `wt merge --no-remove`, write the receipt, close the terminal with `hc
-  kill` then `hc rm` (the Herdr tab follows its terminal; pi never calls an app
-  tab command), foreground `wt remove`; discard force-removes with `--force
-  --force-delete`. A live manus whose terminal is working is refused until it
-  delivers. A manus belongs to the starter's core and terminal rather than one
-  Pi session, so a starter that resumes a new session still finishes it, while
-  any other Pi is refused by name. Finish runs the baseline diff-check plus the
-  project's rule check commands at the manus HEAD; a failing check blocks the merge.
-- Explicit worktree:false refuses a second active worktree-less Worker on the same checkout. Source and target are that checkout, launch HEAD is the diff base. Finish accepts committed work there without merging and closes only its child; finish/discard retain shared checkout/branch and uncommitted work. No lock or queue. The shared accepted range covers commits since dispatch; owners coordinate other actors there.
-- Tasks move with their agents (below). needsAlgorant and originating thread survive recovery. worker_status/handoff/recover/resume accept an unambiguous label or hc name; recovery taskId is optional and must match when supplied. Receipts retain label, optional Task, originating thread, accepted git range and revert. Uncommitted work cannot be ready: it is preserved and reported needs-input.
+**Start.** `dendra_start {kind:"worker"}` keeps the Task-backed gate (active root Task, 12k assignment limit) and refuses a second active Worker for a linked Task; Task-free has no Task gate. With `worktree:true` the checkout comes from `wt switch --create <branch> --base @ --no-cd` (no `--no-hooks`/`--yes`): Worktrunk refuses unapproved project hooks before creating anything, blocks on pre-switch/pre-start and runs post-start/post-switch in the background. A lifecycle failure after creation keeps the checkout. The pending record is written, then `hc run --bg --rm --no-notify --outlive-parent --name <worker> --cwd <checkout> --label pi.worker.invocation=<id> --label kind=worker --label task=<project>:<taskId> --label label=<label> -- child-exit pi <owner's -e set> --session-id <id> --model <worker role> --worker-context -- <prompt>`; a failed `hc run` is resolved by that atomic label, never retried. Workers inherit the owner's `--no-extensions`/`-e` selection. `worktree:false` refuses a second active worktree-less Worker on the same checkout; source and target are that checkout and the launch HEAD is the diff base; finish accepts committed work without merging and closes only its child.
 
-### Tasks move with their agents (task-887)
+**Worker side.** The Worker captures its invocation from its own label (checked against name, session ID, checkout and core) once per run; later label or owner changes never re-bind it. `worker_report` takes one short form (status, summary, files, evidence; version, taskId and empty validation/blockers/risks filled in). `worker_report`/`worker_ask` publish the handoff and end the invocation; a run that published nothing publishes its failure at settlement (the real diagnostic), one notice goes to whichever owner control holds the invocation, and the invocation closes unless kept. The owner derives delivery state from its control record, the handoff and the terminal. The child `report` tool is off for Workers; a vanished owner cannot receive the notice but the handoff remains. The brief says the Worker is the last delegation level. Uncommitted work cannot be ready: it is preserved and reported needs-input.
 
-pi-herdr never names the task list. After each step is saved it sends one typed
-in-process announcement, `AGENT_MOMENT_EVENT` (`pi-agency/agent-moments.ts`):
-moment, board (the project checkout), Task id, agent name and role, plus the
-handoff kind, reason or summary, the finish receipt's merge range, target tip and
-revert, and a discard's outcome. Only Task-backed Workers and manus announce;
-Task-free and helper launches send nothing. The announcement awaits its listeners,
-so a Worker that closes right after its report cannot cut the write short. The
-listener is pi-tandem's `agent-moments.ts`, which runs one tandem command per moment.
-Seven places announce:
+**Continuation.** `worker_feedback`/`worker_answer`/`worker_resume` open a successor delivery and start a NEW invocation with the SAME `--session-id`, checkout and captured model (no checkout or hook reruns). A working invocation gets in-flight feedback via `hc send --if working`; a kept settled one is relabelled and continued in place; an unkept live one still starting/closing is refused. Plan approval (`approve:true` again for a plan handoff) and question IDs are unchanged; it announces `resumed`. Each delivery records its exact direction and the delivery it answers, and reached the Worker when that invocation acknowledged its start. A refused send/launch fails the delivery, an unconfirmed one stays pending; nothing is retried; `worker_handoff` shows the direction, `worker_feedback`/`worker_answer` refuse, and `worker_resume` delivers exactly that direction. `worker_pause` marks the control paused, interrupts and confirms it stopped (a handoff published first wins). `worker_status/handoff/recover/resume` accept an unambiguous label or hc name.
+
+**Recovery.** `worker_recover` adopts a Worker into a new owner session/terminal without continuing it: a successor control record for the SAME invocation with only owner data and no relabel, so a running invocation's late handoff reaches the new owner. It also adopts a **manus** whose starter terminal a restart replaced; `worker_finish`/`worker_discard` run that adoption in place (a Worker is never adopted implicitly; when proof refuses they stop unchanged). Proof, read-only until all hold: the old starter terminal has no hc record; the record's child terminal is live and is this manus (address, name, `kind=manus`, `--session-id`, Task/label); its `starter=` names nothing or this owner; its `herdr.space` is this owner's space and this owner is the sole terminal of the one tab named `main`; this owner's checkout is the manus's project. It then creates one successor record (`<previous>-recovered`; a racing owner fails on the exclusive create). Nothing is launched, merged or removed, `starter=` is not rewritten (`inbox exited` follows the control-record chain), and an in-flight brief still names the old route. A manus whose terminal is gone stays with its recorded starter.
+
+**Ready and finish.** A ready `worker_report` runs the checks once in the Worker checkout (`git diff --check` from the captured base plus the project's rule check commands) and records exit codes against the reported HEAD in the immutable report (`checks`; failures are recorded). The owner notice carries the report, diffstat and a short diff (at most 120 lines / 8000 characters, a `[diff cut: …]` marker naming the full command). There is no auto-finish. `worker_finish`/`worker_discard` keep merge-once and discard receipts: checks that passed at report time on the same HEAD are reused (any other HEAD or recorded failure reruns them), `wt merge --no-remove` runs once, the receipt records the outcome, then only the captured terminal is ended and only the captured checkout removed with foreground `wt remove` (Worktrunk refuses dirty sources). Discard revalidates the captured branch-to-checkout mapping; the receipt accepts completion only for `branch_outcome: deleted`. A retry resumes unfinished steps only; removal stamps its intent first and a retry accepts the step only from that intent plus observed Git state (checkout unregistered and gone), never from absence alone. A Task-backed `worker_discard` requires `outcome` (`retry`, `landed`, `dropped`) checked before any side effect; Task-free refuses it. One owner's lifecycle tools run one at a time per Worker. Receipts retain label, optional Task, originating thread, accepted git range and revert; `needsAlgorant` and the thread survive recovery.
+
+The merge is serialized per repository across every owner Pi on the machine (`integrateSource`, `pi-agency/workers/shared.ts`): `flock(1)` runs one POSIX script that re-verifies the checked source HEAD and a clean source, samples the target tip, runs `wt merge --no-remove`, then samples the real tips, so `mergeRange` and `revert` stay exact. The lock lives on a descriptor that script, wt, git and hooks inherit, so it cannot drop while any can still mutate, even if the owner dies. Abort is honoured only before the call spawns. An unreadable tip after a successful merge is a distinct error (no receipt; do not retry blindly). Not covered: other Git writers into the target, other machines, `worktree:false`, removal.
+
+Both tools also take a **manus** record: its inbox delivery is the handoff, so Worker-only gates (typed report, invocation-id match, CrashSummary) are skipped and its accepted outcome is the integration with changed files. Same worktree half (validate the checkout, refuse a dirty source, `wt merge --no-remove`, receipt, `hc kill` then `hc rm`, foreground `wt remove`; discard force-removes with `--force --force-delete`). A manus whose terminal is working is refused until it delivers. It belongs to the starter's core and terminal rather than one Pi session, so the starter resumed in a new session still finishes it and any other Pi is refused by name. Finish runs the baseline diff-check plus the project's rule checks at the manus HEAD; a failure blocks the merge.
+
+### Tasks move with their agents
+
+pi-herdr never names the task list: after each saved step it sends one typed in-process `AGENT_MOMENT_EVENT` (`pi-agency/agent-moments.ts`) with moment, board, Task id, agent name and role, plus the handoff kind, reason/summary, the finish receipt's merge range, target tip and revert, or a discard's outcome. Only Task-backed Workers and manus announce; Task-free and helper launches send nothing. It awaits its listeners; the listener is pi-tandem's `agent-moments.ts`, one tandem command per moment.
 
 | Where | Moment |
 |---|---|
-| `dendra_start` Worker launch | `started` |
-| `manus_start` launch | `started` |
-| Worker handoff saved (`worker_report`, `worker_ask`; a turn that ended without either, unless paused or discarding) | `handed-back` with `ready`, `plan`, `needs-input`, `question` or `crashed` |
+| `dendra_start` Worker launch, `manus_start` launch | `started` |
+| Worker handoff saved (`worker_report`, `worker_ask`; a turn that ended with neither, unless paused/discarding) | `handed-back` with `ready`, `plan`, `needs-input`, `question` or `crashed` |
 | `worker_pause` (only when it actually paused) | `paused` |
-| `worker_feedback`, `worker_answer`, `worker_resume` new delivery cycle | `resumed` |
-| `worker_finish` (the call that completes it; an already-finished receipt announces nothing) | `finished` |
+| `worker_feedback`, `worker_answer`, `worker_resume` | `resumed` |
+| `worker_finish` (the completing call; an already-finished receipt announces nothing) | `finished` |
 | `worker_discard` | `discarded` with `outcome` |
 
-A listener's one-line outcome ("<task> → done." or "task not moved: …") is appended to
-the tool's result and shown on its card; a failed write never fails a launch, merge
-or discard. A crash outcome, having no tool result, is shown as a notification.
-A manus reports "blocked" with an ordinary message, so it blocks its own Task with
-the tandem command itself.
+A listener's one-line outcome ("<task> → done." or "task not moved: …") is appended to the tool result and card; a failed write never fails a launch, merge or discard; a crash outcome is a notification. A manus blocks its own Task with the tandem command itself. Every native Worker tool draws the pi-ui Worker card through a load-time renderer resolver (rows rebuilt by `/reload` stay boxed), showing the actual terminal and runtime or "no invocation", never a Herdr workspace.
 
-Every native Worker tool (owner and Worker side) draws the pi-ui Worker card,
-also through a load-time renderer resolver, so rows rebuilt by `/reload` or a
-resumed session before `session_start` registers the tools stay boxed. Native
-cards show the actual terminal and its runtime, or "no invocation", never a
-Herdr workspace. The native Worker brief says it is the last delegation level:
-it starts no Subagents, Reviewers, Workers or other agents and asks its owner
-with `worker_ask` instead.
+## Source map
 
-Workers inherit the owner's explicit `--no-extensions`/`-e` selection so owner
-and Worker run one protocol version. `worker_feedback` routes in-flight
-direction; `worker_pause` interrupts.
-
-## Migration boundary
-
-Inbox (including `machine/terminal` routes), idle-compaction, native read-only
-profiles, native Workers and Scriptify work-tab splits are enabled under HC, the single
-current path. A Pi outside HC registers nothing native. The legacy Herdr
-integration (pi-herdr, pane-backed Subagents/Workers, Herdra widget, naming and
-lead hooks, SSH pane routing) was removed in task-551 and lives only in Git
-history.
-
-The name `pi-herdr` was reused on 2026-11-10 for this extension, which was called
-`pi-hc` until then: `hc` is herdr-core, and naming the extension after the CLI it
-drives was the confusing half. Commits, Tandem records and plan documents from
-before that date that say `pi-herdr` mean the retired pane integration above, and
-anything that says `pi-hc` means this extension.
-
-Shared model selection remains registered by
-pi-agency. Helpers keep HC's default parent lifetime; Workers use `--outlive-parent`
-(see `plan/hc-parent-lifetime.md`). Tandem and Worktrunk remain the policy, Task
-and checkout authorities.
+| File | Owns |
+|---|---|
+| `index.ts` | Registration order of every module below |
+| `core.ts` | hc access, `child-exit` path, kickoff flag, `piBackground` |
+| `app-host.ts` | Herdr app host resolution for manus/ceph/Scriptify |
+| `dispatch.ts` | `dendra_start`, `manus_start`, `ceph_start` |
+| `workers.ts` | Worker/manus tools: `worker_*`, records, receipts, finish/discard, `HANDED_KEY` |
+| `profile.ts`, `report.ts` | `--agency-profile` startup and 429 recovery; child `report` and outcome delivery |
+| `compaction.ts` | Idle compaction |
+| `scriptify.ts`, `scriptify-job.sh`, `scriptify-prompt.sh` | Scriptify split, runner outcome, prompt signal |
+| `reload.ts`, `reload-summary.ts`, `fingerprint.ts` | `/pi-reload`, self-reload, sweep card, source fingerprint |
+| `model-cutover.ts`, `model.ts` | Typed `pi-model` receiver and card; `pi.model` label and model-window refresh |
+| `turn-label.ts`, `handed.ts` | `pi.turn`/`pi.say` labels; manus `handed=` |
+| `omarchy-pi.ts` | Startup notice when Omarchy's bundled Pi extensions differ from `../omarchy/reviewed.json` |
+| `../../scripts/{child-exit,whois,inbox,live-pis}` | Child exit notice, naming, inbox CLI, shared live inventory |
+| `../pi-agency/` | Inbox contracts, Worker records/brief, model roles (its README) |

@@ -2,7 +2,7 @@ import { createBoxedToolRenderer } from "../core/card";
 import { durationLabel, fieldLine, joinTitleParts, section, statusIcon, toolName, truncatePlain } from "../core/text";
 
 export type HcReportArgs = { text?: string; question?: boolean };
-export type HcReportDetails = { parent: string; terminal: string; session?: string; file?: string; message?: string; question: boolean; kept: boolean };
+export type HcReportDetails = { parent: string; terminal: string; session?: string; message?: string; question: boolean; kept: boolean };
 
 /** Native child outcome, queued as a labelled message in the parent's durable inbox. */
 export function createHcReportRenderer() {
@@ -16,7 +16,6 @@ export function createHcReportRenderer() {
       body: [theme.fg("muted", `${args.question ? "question" : "final"}${d?.terminal && d?.parent ? ` · ${d.terminal} → ${d.parent} inbox` : " → native parent inbox"}${d?.message ? ` · ${d.message}` : ""}`)],
       sections: error ? [section("Error", [theme.fg("error", truncatePlain(text, 600))])] : [section("Report", [
         theme.fg("toolOutput", truncatePlain(args.text ?? "", options.expanded ? 3000 : 180)),
-        d?.file ? fieldLine(theme, "file", d.file, "muted") : undefined,
         options.expanded && d?.session ? fieldLine(theme, "session", d.session, "dim") : undefined,
       ])],
     };

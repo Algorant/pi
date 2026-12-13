@@ -24,6 +24,10 @@ export type LimitState = {
 	retryAt?: number;
 	retrySource?: "retry-after" | "local-backoff";
 	planType?: OpenAIPlanType;
+	plan?: string;
+	planFetchedAt?: number;
+	planAttemptedAt?: number;
+	planError?: string;
 	failureAt?: number;
 	error?: string;
 };
@@ -42,7 +46,32 @@ export function parseOpenAIPlanType(value: unknown): OpenAIPlanType | undefined 
 }
 
 /** Everything `/limits` renders for one provider. */
-export type ProviderLimits = { windows: RateWindow[]; money?: MoneyLine[]; balance?: BalanceInfo; planType?: OpenAIPlanType };
+export type ProviderLimits = { windows: RateWindow[]; money?: MoneyLine[]; balance?: BalanceInfo; planType?: OpenAIPlanType } & PlanInfo;
+
+/**
+ * The Claude / Grok plan label is its own read with its own status: `plan` is the
+ * last label read, `planFetchedAt` when, and a failed read leaves `planError`
+ * (with `planAttemptedAt`) beside the previous label instead of costing the limits.
+ */
+export type PlanInfo = { plan?: string; planFetchedAt?: number; planAttemptedAt?: number; planError?: string };
+const PLAN_LABEL_PROVIDERS = ["anthropic", "xai"];
+const PLAN_OK_MS = 6 * 60 * 60_000;
+const PLAN_RETRY_MS = 60 * 60_000;
+
+export function planInfoOf(source: PlanInfo | undefined): PlanInfo {
+	if (!source) return {};
+	const { plan, planFetchedAt, planAttemptedAt, planError } = source;
+	return {
+		...(typeof plan === "string" && plan ? { plan } : {}),
+		...(typeof planFetchedAt === "number" ? { planFetchedAt } : {}),
+		...(typeof planAttemptedAt === "number" ? { planAttemptedAt } : {}),
+		...(typeof planError === "string" && planError ? { planError } : {}),
+	};
+}
+
+function planFieldsFor(provider: string, source: PlanInfo | undefined): PlanInfo {
+	return PLAN_LABEL_PROVIDERS.includes(provider) ? planInfoOf(source) : {};
+}
 
 export type UsageProvider = "openai" | "anthropic" | "xai" | "google-antigravity";
 
@@ -290,6 +319,7 @@ export function readCachedLimits(provider: string): (LimitState & Pick<ProviderL
 			money: Array.isArray(parsed.money) ? parsed.money : undefined,
 			balance: parsed.balance && typeof parsed.balance === "object" ? parsed.balance : undefined,
 			...(planType ? { planType } : {}),
+			...planFieldsFor(provider, parsed),
 			fetchedAt: typeof parsed.fetchedAt === "number" ? parsed.fetchedAt : undefined,
 			attemptedAt: typeof parsed.attemptedAt === "number" ? parsed.attemptedAt : undefined,
 			failureAt: typeof parsed.failureAt === "number" ? parsed.failureAt : undefined,
@@ -323,7 +353,7 @@ export function writeCachedLimits(provider: string, data: ProviderLimits): void 
 			: {};
 		const { windows, money, balance } = data;
 		const planType = provider === "openai" ? parseOpenAIPlanType(data.planType) : undefined;
-		writeCacheFile(provider, { fetchedAt: Date.now(), windows, money, balance, ...(planType ? { planType } : {}), ...deadline });
+		writeCacheFile(provider, { fetchedAt: Date.now(), windows, money, balance, ...(planType ? { planType } : {}), ...planFieldsFor(provider, data), ...deadline });
 	} catch {
 		// Cache failures should not affect the UI.
 	}
@@ -345,6 +375,7 @@ export function reserveLimitsAttempt(provider: string, attemptedAt = Date.now())
 		money: current?.money,
 		balance: current?.balance,
 		...(provider === "openai" && current?.planType ? { planType: current.planType } : {}),
+		...planFieldsFor(provider, current),
 		attemptedAt: Math.max(current?.attemptedAt ?? 0, attemptedAt),
 		...(current?.failureAt !== undefined ? { failureAt: current.failureAt } : {}),
 		...(current?.retryAt !== undefined ? { retryAt: current.retryAt, retrySource: current.retrySource } : {}),
@@ -363,6 +394,7 @@ function recordLimitsFailure(provider: string, failedAt: number, deadline: { ret
 		money: current?.money,
 		balance: current?.balance,
 		...(provider === "openai" && current?.planType ? { planType: current.planType } : {}),
+		...planFieldsFor(provider, current),
 		attemptedAt: Math.max(current?.attemptedAt ?? 0, failedAt),
 		failureAt: Math.max(current?.failureAt ?? 0, failedAt),
 		...retry,
@@ -816,7 +848,49 @@ async function getAnthropicUserAgent(): Promise<string> {
 	return `claude-code/${cachedClaudeCodeVersion || "unknown"}`;
 }
 
-export async function fetchAnthropicLimits(signal?: AbortSignal): Promise<RateWindow[]> {
+/** Whether the plan label needs a read now: missing or past 6h, and not retried within an hour of a failure. */
+function planReadDue(cached: PlanInfo | undefined, now = Date.now()): boolean {
+	if (cached?.plan && cached.planFetchedAt !== undefined && now - cached.planFetchedAt < PLAN_OK_MS) return false;
+	return !(cached?.planError && cached.planAttemptedAt !== undefined && now - cached.planAttemptedAt < PLAN_RETRY_MS);
+}
+
+/** Read the plan label when due; a failure is recorded as `planError` and never throws. */
+async function resolvePlan(provider: string, read: () => Promise<string>): Promise<PlanInfo> {
+	const cached = readCachedLimits(provider);
+	if (!planReadDue(cached)) return planInfoOf(cached);
+	const attemptedAt = Date.now();
+	try {
+		const plan = await read();
+		return { plan, planFetchedAt: Date.now(), planAttemptedAt: attemptedAt };
+	} catch (error) {
+		const detail = error instanceof UsageHttpError ? `HTTP ${error.status}` : error instanceof Error ? error.message : "plan unavailable";
+		return { ...planInfoOf(cached), planAttemptedAt: attemptedAt, planError: detail };
+	}
+}
+
+async function getJson(url: string, init: RequestInit, signal: AbortSignal): Promise<any> {
+	const res = await fetch(url, { ...init, signal });
+	if (!res.ok) throw createUsageHttpError(res);
+	return await res.json();
+}
+
+/** organization_type "claude_pro" -> "Pro"; "claude_max" with rate_limit_tier "..._max_20x" -> "Max 20x". */
+export function mapAnthropicPlan(data: any): string {
+	const org = data?.organization;
+	const type = typeof org?.organization_type === "string" ? org.organization_type.replace(/^claude_/, "") : "";
+	if (!type) throw new Error("no plan in profile");
+	const multiple = typeof org.rate_limit_tier === "string" ? org.rate_limit_tier.match(/_(\d+x)$/)?.[1] : undefined;
+	return type.charAt(0).toUpperCase() + type.slice(1) + (multiple ? ` ${multiple}` : "");
+}
+
+export function mapXaiPlan(data: any): string {
+	for (const value of [data?.subscription_tier_display, data?.subscription_tier]) {
+		if (typeof value === "string" && value.trim()) return value.trim();
+	}
+	throw new Error("no plan in settings");
+}
+
+export async function fetchAnthropicLimits(signal?: AbortSignal): Promise<ProviderLimits> {
 	const { accessToken } = loadAnthropicCredentials();
 	if (!accessToken) throw new MissingUsageCredentialsError("anthropic");
 	const controller = new AbortController();
@@ -836,13 +910,24 @@ export async function fetchAnthropicLimits(signal?: AbortSignal): Promise<RateWi
 			signal: controller.signal,
 		});
 		if (!res.ok) throw createUsageHttpError(res);
-		return mapAnthropicUsage(await res.json() as AnthropicUsageResponse);
+		const windows = mapAnthropicUsage(await res.json() as AnthropicUsageResponse);
+		const plan = await resolvePlan("anthropic", async () => mapAnthropicPlan(await getJson("https://api.anthropic.com/api/oauth/profile", {
+			method: "GET",
+			headers: {
+				Authorization: `Bearer ${accessToken}`,
+				"anthropic-beta": "oauth-2025-04-20",
+				"User-Agent": await getAnthropicUserAgent(),
+				"Content-Type": "application/json",
+			},
+		}, controller.signal)));
+		return { windows, ...plan };
 	} finally {
 		clearTimeout(timeout);
 	}
 }
 
 const XAI_CLI_USER_URL = "https://cli-chat-proxy.grok.com/v1/user";
+const XAI_CLI_SETTINGS_URL = "https://cli-chat-proxy.grok.com/v1/settings";
 const XAI_CLI_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const XAI_CLIENT_IDENTIFIER = "grok-shell";
 const XAI_CLIENT_VERSION = "0.2.101";
@@ -926,7 +1011,7 @@ export function mapXaiUsage(data: any): RateWindow[] {
 	}];
 }
 
-export async function fetchXaiLimits(signal?: AbortSignal): Promise<RateWindow[]> {
+export async function fetchXaiLimits(signal?: AbortSignal): Promise<ProviderLimits> {
 	const { accessToken } = loadXaiCredentials();
 	if (!accessToken) throw new MissingUsageCredentialsError("xai");
 	const controller = new AbortController();
@@ -948,7 +1033,12 @@ export async function fetchXaiLimits(signal?: AbortSignal): Promise<RateWindow[]
 			signal: controller.signal,
 		});
 		if (!billingRes.ok) throw createUsageHttpError(billingRes);
-		return mapXaiUsage(await billingRes.json());
+		const windows = mapXaiUsage(await billingRes.json());
+		const plan = await resolvePlan("xai", async () => mapXaiPlan(await getJson(XAI_CLI_SETTINGS_URL, {
+			headers: xaiProxyHeaders(accessToken, userId),
+			redirect: "error",
+		}, controller.signal)));
+		return { windows, ...plan };
 	} finally {
 		clearTimeout(timeout);
 		signal?.removeEventListener("abort", abort);

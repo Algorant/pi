@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { hcEndpoint, hcFind, hcJson, hcText } from "../extensions/pi-herdr/core.ts";
-import { messages, readEvents } from "../extensions/pi-agency/inbox/envelope.ts";
+import { findMessage } from "../extensions/pi-agency/inbox/retention.ts";
 import { stateDir, tandemShow } from "../extensions/pi-agency/state.ts";
 import { handoffRecordDirectory } from "../extensions/pi-agency/workers/handoff-record.ts";
 
@@ -186,7 +186,7 @@ export async function whois(id: string, options: { cwd?: string } = {}): Promise
   const cwd = resolve(options.cwd ?? process.cwd());
   const key = id.trim();
   if (MESSAGE_ID.test(key)) {
-    const view = messages(readEvents()).get(key);
+    const view = findMessage(key);
     if (!view) throw new Error(`No inbox message ${key} in this machine's log.`);
     return { label: view.headline, kind: "message", project: projectOfTask(view.task), id: key };
   }

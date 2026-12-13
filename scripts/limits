@@ -156,9 +156,19 @@ type LimitsProviderReading = {
   status: "cached" | "ready" | "error" | "unconfigured";
   windows: Array<{ label: string; usedPercent: number; resetAt: string | null }>;
   planType?: string;
+  plan?: string;
+  planFetchedAt?: string | null;
+  planError?: string;
   error?: string;
   [key: string]: unknown;
 };
+
+/** Claude / Grok plan label: its own read, so a failure shows as planError beside the last label. */
+const planRow = (source: { plan?: string; planFetchedAt?: number; planError?: string }) => ({
+  ...(source.plan ? { plan: source.plan } : {}),
+  ...(source.planFetchedAt === undefined ? {} : { planFetchedAt: iso(source.planFetchedAt) }),
+  ...(source.planError ? { planError: source.planError } : {}),
+});
 
 const providers: LimitsProviderReading[] = configured.map((provider) => {
   const hold = held.get(provider);
@@ -188,6 +198,7 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
       resetAt: window.resetAt ?? null,
     })),
     ...(provider === "openai" && source.planType ? { planType: source.planType } : {}),
+    ...((provider === "anthropic" || provider === "xai") ? planRow(source) : {}),
     ...(source.money?.length ? { money: source.money } : {}),
     ...(source.balance ? { balance: source.balance } : {}),
     ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : status === "error" && view?.error ? { error: view.error } : {}),

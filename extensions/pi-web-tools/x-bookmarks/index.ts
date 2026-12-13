@@ -7,7 +7,7 @@ import { FORBIDDEN_TITLE_CHARS, layoutFor } from "./paths.ts";
 import { runRead } from "./read.ts";
 import { DEEP_PAGE_SIZE, NORMAL_PAGE_SIZE, runSync, SAFETY_CAP } from "./sync.ts";
 import { MAX_NOTES_PER_CALL, MAX_TAGS_PER_NOTE } from "./tags.ts";
-import { XurlError } from "./xurl.ts";
+import { withXurlSession, XurlError } from "./xurl.ts";
 
 // x_bookmarks: save X bookmarks as notes in Agentic/bookmarks/posts (read-only toward X; the vault is the only
 // record of progress), curate them (title, summary, tags, status, related links), and read one saved note back.
@@ -61,7 +61,7 @@ export function registerXBookmarks(pi: ExtensionAPI): void {
 			}
 			if (params.notes !== undefined) throw new Error('"notes" applies to action "curate" only.');
 			try {
-				return result(await runSync({ client, exec: (command, args, options) => pi.exec(command, args, options), layout, deep: params.deep === true, signal }));
+				return result(await withXurlSession(signal, (xurl) => runSync({ client, xurl, layout, deep: params.deep === true, signal })));
 			} catch (error) {
 				if (error instanceof XurlError) throw new Error(`X bookmarks sync failed (${error.kind}): ${error.message}`);
 				throw error;

@@ -5,14 +5,26 @@ description: "Driving the browser for agent web work: the user's real Chromium t
 
 # Browsing
 
-One browser product: **browse**, driving the user's real Chromium through its paired extension, in whichever
-paired profile Chromium is running. A machine can have several paired profiles and each has its own sessions,
-sign-ins and extensions — on workstation: `chromium-desktop` (`~/.config/chromium`, profile **Default**, which holds
-his Proton Pass) and `chromium-desktop-2` (the agent profile `~/.local/share/chromium-agent`). Pairing ties the
-extension to the local relay; it does not create a profile, and it does not copy a session between profiles.
+One browser product: **browse**, driving the user's real Chromium through its paired extension. On desktop there
+is exactly **one** browse profile: Chromium's **Default** profile (`~/.config/chromium`, paired as
+`chromium-desktop`, holds his Proton Pass and every agent sign-in). Algorant does not browse in Chromium himself
+(Zen is his browser), so Default *is* the agent browser. There is no separate agent profile: never launch Chromium
+with `--user-data-dir` for browse work (an unknown dir silently creates an empty, unpaired profile), and never pair a
+second profile. `~/.config/chromium` and `~/.local/share/browse` are protected: never delete, move or reset them
+(Algorant, 2026-12-13, task-1003). Pairing ties the extension to the local relay; it does not create a profile.
 Never open a second visible window of one profile, never run a browser besides his paired Chromium, and never install or drive Playwright, Puppeteer or Selenium. Web search and
 `fetch_content` stay separate; use browse when a page needs JavaScript, interaction, real layout or a
 signed-in session.
+
+browse is **off by default** (`"enabled": false` in `~/.pi/agent/mcp.json`), so no `mcp__browse__*` tools exist
+until it is turned on for the current project only. Ask Algorant to pick `/mcp` → browse → **Enable in this project**
+(it edits the project's `.pi/mcp.json` in place and applies at once), or add the entry yourself: merge
+`"browse": {"enabled": true}` under `mcpServers` in the working directory's `.pi/mcp.json`, keeping any other servers,
+then ask him to run `/reload`. The project file loads only in a trusted project; if the tools still do not appear,
+ask him to run `/trust` and never grant trust yourself. Never commit `.pi/mcp.json`: if `git check-ignore` does not
+list it, add it to `.git/info/exclude`. Never plain **Enable** in `/mcp`: it writes the global `mcp.json`, switching
+browse on for every session. Confirm it is on with `searchTools(…, { namespace: "mcp__browse" })`. When the browser
+work is done, remove only the `browse` entry (or **Disable in this project**) and have him `/reload`.
 
 Its tools are codemode-deferred: call `tools.mcp__browse__status`, `tools.mcp__browse__execute` and
 `tools.mcp__browse__tabs` from a `codemode` script, finding them with
@@ -25,13 +37,9 @@ Call `status` and read `nextStep`.
 
 - Connected: go on.
 - Relay up, extension **unpaired**: tell the user to open Extensions → browse → Options → **Pair with a code**, run `browse pair` in their own terminal, then enter the printed code in Options and click Connect. You never read, relay or store that code.
-- Paired but browser disconnected: you open that Chromium yourself, on the machine browse runs on, in the paired profile (currently Default) — never ask Algorant to open it, and never ask browse or him for permission to. Opening it is not a second browser: it is the same paired profile.
-  1. Look first: if a Chromium for that profile is already running, do not launch another; just re-check `status`.
-  2. Launch without taking focus. On the Hyprland desktop (0.56): `hyprctl dispatch 'hl.dsp.exec_cmd("exec chromium --profile-directory=Default", { workspace = "3 silent" })'` (verified: opens on workspace 3, active window and workspace unchanged). On another browse host use that host's own focus-preserving launcher for the same paired profile; if it has none, report that as the blocker.
-  3. Observe `status` a few times over a bounded window (tens of seconds); the extension reconnects by itself. Do not re-launch blindly.
-  4. Work only once `status` says connected. If it does not, report exactly what you saw (launch result, running or not, `status` text) and stop — without asking him to open the browser.
+- Paired but browser disconnected: on workstation run `~/.pi/agent/scripts/browse-chromium` yourself — never ask Algorant to open Chromium, and never ask browse or him for permission to. It is the only launcher: it starts Default on workspace 3 without taking focus when it is not already running, then exits 0 only once browse reports connected (`--check` checks without launching). Work only after it exits 0; if it fails, report its output and stop, without asking him to open the browser. On another browse host use that host's own focus-preserving launcher for its paired profile; if it has none, report that as the blocker.
 
-  If relay or extension is missing, report it and stop. Pick the paired profile that has the session at the start of the work and stay in it; never switch profiles or accounts mid-task, and never reinstall.
+  If relay or extension is missing, report it and stop. Never switch accounts mid-task, and never reinstall.
 
 ## Work on a page
 
@@ -58,6 +66,10 @@ Use `tabs` to list, name, group and close. Prefer one tab per flow and reuse it.
 did not open; touch an existing tab only when the user explicitly lends it to you for this task, and
 give it back rather than closing it. Close the tabs you opened and name them in the report.
 
+**Tab hygiene.** Open every tab with `group` set to `<board>-task-<N>` (for example `home-task-32`). Before you
+report done, close your own group with `tabs` (`action: "close"`, that `group`). Never close a lent tab or one you did
+not open. Set `keepOpen` only when the task says so. `herdra clean browse` catches what is missed.
+
 ## Local files
 
 Read local files with Pi's own file tools, never `file://` URLs or the browser as a file reader. Uploads can use only absolute paths inside browse's file roots and are limited to 50 MB per call.
@@ -65,18 +77,13 @@ Read local files with Pi's own file tools, never `file://` URLs or the browser a
 ## Signed-in work, logins, challenges
 
 - **Try agentic sign-in before handing over a manual login.** In order:
-  1. **Existing session, in every paired profile.** Sign-ins persist per browser profile, not per person, so a
-     "Log In" in one profile says nothing about another. List the paired browsers (`tabs`, or `status`), open the
-     site in **each** one — launching a disconnected one yourself as *Check the connection first* says — and use
-     the profile that is already signed in: `tabs`'s `browser` option (and the tab id) pins every later call to it.
-     Only when no paired profile has a session is a sign-in actually needed. Never ask him to sign in again before
-     checking the others; a session he already created is the first thing to look for.
+  1. **Existing session.** Open the site in the paired Default profile first; a session he already created is
+     the first thing to look for. Only when it has no session is a sign-in actually needed.
   2. **Proton Pass lookup:** he keeps his logins in Proton Pass (`pass-cli`, via the `utils` skill's Secrets section — value-free metadata only; never print, log or type a stored credential). If an item for the site exists, use `handoff(message)` naming the item: he fills it in the tab with one paste or his passkey, then clicks Continue. Say in chat first: "Proton Pass item <name> fills this; your passkey handles the rest."
   3. **Ask him whether an item exists at all** ("is Namecheap in your Proton Pass?") before ever instructing a from-scratch manual login. If it's not there, the ask is "create/save the item in Proton Pass and sign in once" — one ask, and the session persists afterwards until the site expires it.
 - Never instruct him to "just log in" as the first step, and never walk him through typing credentials by hand when a stored login or passkey can fill it. `handoff(message)` for the 2FA/captcha/passkey moments only; he acts in that tab, then clicks Continue.
-- The session he creates persists in that profile afterwards, until the site expires it or he clears it. When
-  you do need a new sign-in, name the profile it goes in ("in the chromium-desktop-2 window, the one already
-  open") so it lands where the next agent looks for it.
+- The session he creates persists in that profile afterwards, until the site expires it or he clears it. Every
+  new sign-in goes in the Default profile window, where the next agent looks for it.
 - Never complete a payment, put credentials in a tool call, or echo cookie or storage values.
 - When navigation reports a bot challenge, hand the interactive one over; never solve it or retry in a
   loop.

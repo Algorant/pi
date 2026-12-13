@@ -7,7 +7,7 @@ import { describePost, NO_THREAD, provisionalTitle, renderAuthor, renderPost, ty
 import { authorPath, cardPath, postPath, statusIdOf, TITLE_RULE, type Layout } from "./paths.ts";
 import { MAX_NOTES_PER_CALL, MAX_TAGS_PER_NOTE, parseTagCounts, preferredTags, TAG_RULE } from "./tags.ts";
 import { readThread } from "./thread.ts";
-import { bookmarksPage, whoami, XurlError, type XurlExec } from "./xurl.ts";
+import { bookmarksPage, whoami, XurlError, type XurlSession } from "./xurl.ts";
 
 // Sync: page X bookmarks newest first, skip posts already saved, and write one note per new post (plus the
 // author note on the first sighting of a handle). Read-only toward X. The vault is the only record of progress.
@@ -78,7 +78,7 @@ function sourceSection(note: NoteReport, remaining: number): SourceSection {
 
 type Run = {
 	client: ObsidianClient;
-	exec: XurlExec;
+	xurl: XurlSession;
 	layout: Layout;
 	signal?: AbortSignal;
 	titles: Set<string>;
@@ -118,7 +118,7 @@ async function saveOne(run: Run, tweet: ApiTweet, includes: Includes, savedOn: D
 
 	let thread: Thread = NO_THREAD;
 	if (parts.threadable) {
-		const read = await readThread(run.exec, parts.tweetId, parts.conversationId, parts.handle, run.signal);
+		const read = await readThread(run.xurl, parts.tweetId, parts.conversationId, parts.handle, run.signal);
 		thread = read.thread;
 		if (read.failure) run.warnings.push(`Thread lookup warning for ${parts.source}: ${read.failure}`);
 	}
@@ -151,8 +151,8 @@ async function saveOne(run: Run, tweet: ApiTweet, includes: Includes, savedOn: D
 	};
 }
 
-export async function runSync(options: { client: ObsidianClient; exec: XurlExec; layout: Layout; deep: boolean; signal?: AbortSignal }): Promise<SyncOutcome> {
-	const { client, exec, layout, deep, signal } = options;
+export async function runSync(options: { client: ObsidianClient; xurl: XurlSession; layout: Layout; deep: boolean; signal?: AbortSignal }): Promise<SyncOutcome> {
+	const { client, xurl, layout, deep, signal } = options;
 	const pageSize = deep ? DEEP_PAGE_SIZE : NORMAL_PAGE_SIZE;
 	await client.verifyVault(signal);
 	const baseState = await ensureBookmarksBase(client, layout, signal);
@@ -165,7 +165,7 @@ export async function runSync(options: { client: ObsidianClient; exec: XurlExec;
 	}
 	const run: Run = {
 		client,
-		exec,
+		xurl,
 		layout,
 		signal,
 		titles: new Set(existing.map((e) => e.path.slice(layout.posts.length + 1).replace(/\.md$/, "").toLowerCase())),
@@ -173,7 +173,7 @@ export async function runSync(options: { client: ObsidianClient; exec: XurlExec;
 		authorsCreated: [],
 		warnings: [],
 	};
-	const user = await whoami(exec, signal);
+	const user = await whoami(xurl, signal);
 
 	const created: NoteReport[] = [];
 	let pages = 0;
@@ -189,7 +189,7 @@ export async function runSync(options: { client: ObsidianClient; exec: XurlExec;
 
 	try {
 		for (;;) {
-			const page = await bookmarksPage(exec, user.id, pageSize, token, signal);
+			const page = await bookmarksPage(xurl, user.id, pageSize, token, signal);
 			if (page.errors?.length) run.warnings.push(`Bookmarks page returned ${page.errors.length} item-level error(s); valid partial data was retained.`);
 			pages++;
 			read += page.data.length;

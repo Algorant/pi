@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# browse-chromium: the one way agents open the browse browser on workstation.
+# Chromium's Default profile (~/.config/chromium, paired as chromium-desktop) is the
+# only browse profile. Starts it on workspace 3 without taking focus when it is not
+# running, then exits 0 only once `browse status` reports the extension connected.
+#   browse-chromium          launch if needed, then check
+#   browse-chromium --check  check only, never launch
+set -euo pipefail
+
+profile_dir="$HOME/.config/chromium"
+check_only=false
+[[ "${1:-}" == "--check" ]] && check_only=true
+
+connected() { browse status 2>/dev/null | grep -Eq '^Extension:[[:space:]]+connected'; }
+
+# A Chromium on the Default data dir is one without --user-data-dir (or with it set to
+# ~/.config/chromium) that is not headless.
+default_running() {
+  local pid args
+  for pid in $(pidof chromium /usr/lib/chromium/chromium 2>/dev/null); do
+    args=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || continue
+    [[ "$args" == *--type=* || "$args" == *--headless* ]] && continue
+    if [[ "$args" != *--user-data-dir=* || "$args" == *"--user-data-dir=$profile_dir "* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+if connected; then
+  echo "browse-chromium: connected ($(browse status | sed -n 's/^Browser:[[:space:]]*//p'))"
+  exit 0
+fi
+
+if ! default_running; then
+  if $check_only; then
+    echo "browse-chromium: not connected and Default Chromium is not running" >&2
+    exit 1
+  fi
+  hyprctl dispatch 'hl.dsp.exec_cmd("exec chromium --profile-directory=Default", { workspace = "3 silent" })' >/dev/null
+  echo "browse-chromium: launched Chromium Default on workspace 3"
+fi
+
+# The extension re-dials the relay by itself; give it a bounded window.
+for _ in $(seq 1 30); do
+  if connected; then
+    echo "browse-chromium: connected ($(browse status | sed -n 's/^Browser:[[:space:]]*//p'))"
+    exit 0
+  fi
+  sleep 2
+done
+
+echo "browse-chromium: Default Chromium is running but browse is not connected after 60s:" >&2
+browse status >&2 || true
+exit 1

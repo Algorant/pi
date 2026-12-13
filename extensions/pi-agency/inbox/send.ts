@@ -1,8 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appendEvent, inboxDir, inboxKey, localMachine, newId, splitHeadline, type Envelope } from "./envelope.ts";
+import { appendEvent, appendEventLocked, inboxDir, inboxKey, localMachine, newId, splitHeadline, withInboxLock, type Envelope } from "./envelope.ts";
 import { hcFind, hcJson, hcMachine, hcMachines, hcText, piBackground } from "../../pi-herdr/core.ts";
 import { hcAddress, terminalWho } from "../../../scripts/whois.ts";
 import { writeAtomic } from "../state.ts";
@@ -11,12 +13,29 @@ import { listHcWorkerRecords } from "../workers/hc-record.ts";
 export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"]; task?: string; state?: Envelope["state"] };
 type VerifiedState = { task: string; authority: "bound" };
 
-/** Shared atomic local drop; callers record the same send event after success. */
-export function dropLocalEnvelope(env: Envelope): string {
-  const file = join(inboxDir(inboxKey(env.to)), `${env.id}.json`);
-  writeAtomic(file, JSON.stringify(env), 0o644);
-  return file;
+export class DropOutcomeError extends Error {
+  constructor(readonly outcome: "not-enqueued" | "unknown", message: string) { super(message); }
 }
+
+function localDrop(env: Envelope, recordSend: boolean): string {
+  const file = join(inboxDir(inboxKey(env.to)), `${env.id}.json`);
+  let queued = false;
+  try {
+    return withInboxLock(() => {
+      if (existsSync(`${file}.claim`) || existsSync(file)) throw new DropOutcomeError("unknown", `inbox queue entry or claim already exists: ${file}`);
+      writeAtomic(file, JSON.stringify(env), 0o644);
+      queued = true;
+      if (recordSend) appendEventLocked({ op: "send", env });
+      return file;
+    });
+  } catch (error) {
+    if (error instanceof DropOutcomeError) throw error;
+    throw new DropOutcomeError(queued ? "unknown" : "not-enqueued", error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** Local queue insertion takes the shared lock before any queue effect and refuses to replace an entry. */
+export function dropLocalEnvelope(env: Envelope): string { return localDrop(env, false); }
 
 /**
  * The receiving machine runs these same Pi resources at the same path below
@@ -36,25 +55,54 @@ function peerInboxCli(): string {
  * native `hc exec --on`), into the same atomic queue its Pi watches.
  * `env.to` is replaced by the resolved recipient; returns where it landed.
  */
-export async function dropHcEnvelope(env: Envelope, terminal: string): Promise<string> {
+export async function dropHcEnvelope(env: Envelope, terminal: string, recordSend = false): Promise<string> {
   const slash = terminal.indexOf("/");
   if (slash < 0) {
     env.to = { machine: env.from.machine, ...await hcAddress(terminal) };
-    return dropLocalEnvelope(env);
+    return localDrop(env, recordSend);
   }
   const name = terminal.slice(0, slash);
   const remote = terminal.slice(slash + 1);
   if (!name || !remote || remote.includes("/")) throw new Error(`HC address ${terminal} must be machine/terminal.`);
   const peer = await hcMachine(name);
   env.to = { machine: peer.name, terminal: remote, core: peer.id, label: "" };
-  let landed;
-  try {
-    landed = JSON.parse(await hcText(["exec", "--on", peer.name, "-i", "--timeout", "10", "--", peerInboxCli(), "drop"], JSON.stringify(env)));
-  } catch (error) {
-    throw new Error(`on ${peer.name}: ${error instanceof Error ? error.message : error}`);
-  }
+  const landed = await remoteDrop(env, true);
   env.to = landed.env.to;
+  if (recordSend) {
+    try { appendEvent({ op: "send", env }); }
+    catch (error) { throw new DropOutcomeError("unknown", `remote enqueue was acknowledged, but the local send journal could not be recorded: ${error}`); }
+  }
   return `${peer.name}:${landed.file}`;
+}
+
+async function remoteDrop(env: Envelope, allowTerminalResolution = false): Promise<{ env: Envelope; file: string }> {
+  const cli = peerInboxCli();
+  const payload = JSON.stringify(env);
+  try {
+    const landed = JSON.parse(await hcText(["exec", "--on", env.to.machine, "-i", "--timeout", "10", "--", cli, "drop"], payload));
+    const landedTerminal = landed?.env?.to?.terminal;
+    const expectedTo = { ...env.to, label: landed?.env?.to?.label,
+      ...(allowTerminalResolution ? { terminal: landedTerminal } : {}) };
+    if (typeof landed?.file !== "string" || !landed.file || typeof landedTerminal !== "string" || !landedTerminal
+      || !isDeepStrictEqual(landed.env, { ...env, to: expectedTo })) {
+      throw new Error("peer drop acknowledgment did not match the exact envelope and allowed address resolution");
+    }
+    return landed;
+  } catch (error) {
+    throw new DropOutcomeError("unknown", `on ${env.to.machine}: remote drop outcome unknown after invocation: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/** Queue the exact reserved native address. Never resolve a route again into a different core. */
+export async function dropResolvedEnvelope(env: Envelope): Promise<void> {
+  if (env.to.core === env.from.core) {
+    const live = await hcAddress(env.to.terminal);
+    if (live.core !== env.to.core || live.terminal !== env.to.terminal) throw new Error("reserved recipient no longer matches the live terminal");
+    dropLocalEnvelope(env);
+    return;
+  }
+  const landed = await remoteDrop(env);
+  env.to = landed.env.to;
 }
 
 /**
@@ -271,15 +319,13 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
   }
   let file: string;
   try {
-    file = await dropHcEnvelope(env, target);
+    file = await dropHcEnvelope(env, target, true);
   } catch (error) {
-    // The send event is the only place this body is stored, so a failed drop still records it, with
-    // the failure beside it: `inbox recent`/`thread` then show what was not delivered and why.
     const reason = error instanceof Error ? error.message : String(error);
-    appendEvent({ op: "send", env });
-    appendEvent({ op: "fail", id: env.id, at: new Date().toISOString(), note: reason });
-    throw new Error(`Delivery not confirmed to terminal ${target}; inspect ${env.id} before retrying (${env.id}): ${reason}`);
+    if (error instanceof DropOutcomeError && error.outcome === "unknown") {
+      throw new Error(`Outcome unknown to terminal ${target}; do not resend; inspect inbox ${env.id}: ${reason}`);
+    }
+    throw new Error(`Message ${env.id} was not enqueued for terminal ${target}: ${reason}`);
   }
-  appendEvent({ op: "send", env });
   return { env, file, ...(interruptOutcome ? { interruptOutcome } : {}), ...(rebound ? { rebound } : {}) };
 }

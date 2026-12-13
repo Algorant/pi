@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { BalanceInfo, MoneyLine, ProviderLimits, RateWindow, UsageProvider } from "./quota-service.ts";
-import { CACHE_TTL_MS, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, readCachedLimits, refreshLimitsProvider, writeCachedLimits } from "./quota-service.ts";
+import { CACHE_TTL_MS, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, planInfoOf, readCachedLimits, refreshLimitsProvider, writeCachedLimits } from "./quota-service.ts";
 import { isCodexLoginNeeded } from "./codex-auth.ts";
 import { fetchAntigravityLimits } from "../antigravity/quota.ts";
 export { fetchAntigravityLimits };
@@ -33,6 +33,10 @@ export type ProviderView = {
   status: "loading" | "ready" | "error" | "cached";
   windows: RateWindow[];
   planType?: ProviderLimits["planType"];
+  plan?: string;
+  planFetchedAt?: number;
+  planAttemptedAt?: number;
+  planError?: string;
   money?: MoneyLine[];
   balance?: BalanceInfo;
   fetchedAt?: number;
@@ -98,6 +102,7 @@ export class LimitsController {
         status: "loading",
         windows: cached?.windows ?? [],
         ...(provider === "openai" && cached?.planType ? { planType: cached.planType } : {}),
+        ...planInfoOf(cached),
         money: cached?.money ?? [],
         balance: cached?.balance,
         fetchedAt: cached?.fetchedAt,
@@ -140,9 +145,10 @@ export class LimitsController {
             const { windows, money, balance, planType } = Array.isArray(raw)
               ? { windows: filterPowerbarWindows(raw), money: [], balance: undefined, planType: undefined }
               : { windows: filterPowerbarWindows(raw.windows), money: raw.money ?? [], balance: raw.balance, planType: provider === "openai" ? raw.planType : undefined };
+            const planInfo = Array.isArray(raw) ? {} : planInfoOf(raw);
             if (controller.signal.aborted) return;
-            this.views.set(provider, { provider, status: "ready", windows, money, balance, ...(planType ? { planType } : {}), fetchedAt });
-            writeCache(provider, { windows, money, balance, ...(planType ? { planType } : {}) });
+            this.views.set(provider, { provider, status: "ready", windows, money, balance, ...(planType ? { planType } : {}), ...planInfo, fetchedAt });
+            writeCache(provider, { windows, money, balance, ...(planType ? { planType } : {}), ...planInfo });
           },
           { maxAgeMs: this.deps.maxAgeMs, force: provider === this.deps.forceProvider, now, signal: controller.signal },
         );
