@@ -6,6 +6,7 @@ import { registerExplicitModelFlag } from "./launch-model.ts";
 import { registerDelegation } from "./delegation.ts";
 import registerNoSleep from "./conduct.ts";
 import { registerTaskMove } from "./task-move.ts";
+import { registerToolFailures } from "./tool-failures.ts";
 
 /**
  * pi-agency's own registrations: shared model and usage policy. Native HC
@@ -20,4 +21,5 @@ export default function piAgency(pi: ExtensionAPI): void {
   registerDelegation(pi);
   registerNoSleep(pi);
   registerTaskMove(pi);
+  registerToolFailures(pi);
 }
