@@ -18,7 +18,7 @@ import { discoverModels } from "./models.ts";
 
 type Rpc = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: any; result?: any; error?: any };
 type Pending = { resolve(value: any): void; reject(error: Error): void };
-type McpOutput = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+type McpOutput = { content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>; isError?: boolean };
 type ImageBlock = { type: "image"; mimeType: string; data: string };
 type Parked = { name: string; args: Record<string, unknown>; callId?: string; resolve(output: McpOutput): void };
 type Notice = { id: string; name: string; args: Record<string, unknown> };
@@ -63,13 +63,6 @@ function promptUsage(result: any): PromptUsage {
   }
   return { input, output, cacheRead, cacheWrite, totalTokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
-function addPromptUsage(left: PromptUsage, right: PromptUsage): PromptUsage {
-  return {
-    input: left.input + right.input, output: left.output + right.output, cacheRead: left.cacheRead + right.cacheRead,
-    cacheWrite: left.cacheWrite + right.cacheWrite, totalTokens: left.totalTokens + right.totalTokens,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
 function completedPrompt(request: Promise<any>): Promise<PromptUsage> { return request.then(promptUsage); }
 
 type PromptPart = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
@@ -95,11 +88,6 @@ function usersSinceLastAssistant(messages: TranscriptContext["messages"]): UserP
   }
   return collectUserPrompt(messages, start);
 }
-function userPromptAfterResult(messages: TranscriptContext["messages"], id: string): UserPrompt | undefined {
-  const index = messages.findIndex((message) => message.role === "toolResult" && (message as any).toolCallId === id);
-  return index < 0 ? undefined : collectUserPrompt(messages, index + 1);
-}
-
 function send(managed: Managed, message: Rpc): void {
   if (managed.closed || !managed.child.stdin.writable) throw new Error("agy ACP process is not available.");
   managed.child.stdin.write(`${JSON.stringify(message)}\n`);
@@ -208,14 +196,22 @@ function watchRetries(managed: Managed): { failure: Promise<never>; close(): voi
   managed.retryWatcher = watcher;
   return { failure, close, drain };
 }
-function close(managed: Managed): void {
-  if (managed.closed) return;
-  managed.closed = true;
+function cancelCalls(managed: Managed): void {
   for (const call of [...managed.parked.splice(0), ...managed.awaiting.values()]) {
     proof(managed.proofPath, { event: "tool-resumed", tool: call.name, ...(call.callId ? { callId: call.callId } : {}), at: Date.now(), isError: true });
     call.resolve({ content: [{ type: "text", text: "Pi cancelled this turn" }], isError: true });
   }
-  managed.awaiting.clear(); managed.retryWatcher?.close(); managed.retryWatcher = undefined; managed.bridge.close();
+  managed.awaiting.clear(); managed.notices.length = 0;
+}
+// A failed turn leaves agy's original prompt alive but unobservable: cancel it and release every held MCP call so the next turn starts clean.
+function abandonPrompt(managed: Managed): void {
+  if (managed.sessionId && !managed.closed) { try { send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } }); } catch {} }
+  cancelCalls(managed); managed.prompting = undefined;
+}
+function close(managed: Managed): void {
+  if (managed.closed) return;
+  managed.closed = true;
+  cancelCalls(managed); managed.retryWatcher?.close(); managed.retryWatcher = undefined; managed.bridge.close();
   for (const pending of managed.pending.values()) pending.reject(new Error("agy ACP process closed."));
   managed.pending.clear(); managed.child.kill();
 }
@@ -236,9 +232,8 @@ function toolSet(tools: any[]): { key: string; advertised: any[]; appendix: stri
   return { key, advertised, appendix };
 }
 
-function emitToolCall(managed: Managed, notice: Notice, parked: Parked): void {
-  const stream = managed.stream; const message = managed.message;
-  if (!stream || !message) { managed.parked.unshift(parked); managed.notices.unshift(notice); return; }
+function emitToolCall(managed: Managed, stream: AssistantMessageEventStream, message: AssistantMessage, notice: Notice, parked: Parked): void {
+  proof(managed.proofPath, { event: "tool-parked", tool: notice.name, callId: notice.id, at: Date.now() });
   const call: ToolCall = { type: "toolCall", id: notice.id, name: notice.name, arguments: parked.args };
   const index = message.content.length; message.content.push(call);
   stream.push({ type: "toolcall_start", contentIndex: index, partial: message });
@@ -253,13 +248,16 @@ function emitToolCall(managed: Managed, notice: Notice, parked: Parked): void {
     stream.push({ type: "done", reason: "toolUse", message }); stream.end();
   }
 }
+// Pairs only while a turn's stream is open; otherwise calls and notices stay queued and streamSimple drains them
+// once it sets managed.stream/message. Each pass of the loop consumes one parked call and one notice, so it ends.
 function pairCalls(managed: Managed): void {
+  const { stream, message } = managed;
+  if (!stream || !message) return;
   while (managed.parked.length && managed.notices.length) {
     const call = managed.parked[0]; const index = managed.notices.findIndex((notice) => notice.name === call.name);
     if (index < 0) return;
     const [parked] = managed.parked.splice(0, 1); const [notice] = managed.notices.splice(index, 1);
-    proof(managed.proofPath, { event: "tool-parked", tool: call.name, callId: notice.id, at: Date.now() });
-    emitToolCall(managed, notice, parked);
+    emitToolCall(managed, stream, message, notice, parked);
   }
 }
 function park(managed: Managed, name: string, args: Record<string, unknown>): Promise<McpOutput> {
@@ -286,36 +284,25 @@ function toolPath(update: any): string {
   }
   return "(path unavailable)";
 }
-function resolvePiResult(managed: Managed, id: string, result: any): { text: string; images: ImageBlock[] } | undefined {
-  const parked = managed.awaiting.get(id); if (!parked) return;
+// Images and user messages steered in while the tool ran travel inside the pending MCP result: a second concurrent
+// session/prompt on agy's conversation is what froze turns, so none is ever sent.
+function resolvePiResult(managed: Managed, id: string, result: any, steered: PromptPart[]): boolean {
+  const parked = managed.awaiting.get(id); if (!parked) return false;
   managed.awaiting.delete(id);
   const isError = result.isError === true;
   const text = resultText(result);
   const images: ImageBlock[] = Array.isArray(result.content) ? result.content.filter((part: any) => part?.type === "image") : [];
-  proof(managed.proofPath, { event: "tool-resumed", tool: parked.name, callId: id, at: Date.now(), isError, imageCount: images.length, images: images.map((image) => ({ mimeType: image.mimeType, bytes: Buffer.byteLength(image.data, "base64") })) });
-  const output = images.length ? [text, "Pi delivers the tool result's images in its next message"].filter(Boolean).join("\n\n") : text || "Pi tool finished with no output";
-  parked.resolve({ content: [{ type: "text", text: output }], ...(images.length ? {} : isError ? { isError: true } : {}) });
-  return { text, images };
-}
-
-function promptToolFollowup(managed: Managed, text: string, images: ImageBlock[], userParts: PromptPart[], previous?: Promise<PromptUsage>): Promise<PromptUsage> {
-  const fallbackPrompt: PromptPart[] = [{ type: "text", text: text || "Pi tool result images follow" }, ...images, ...userParts];
-  const prompt = previous ? [...images, ...userParts] : fallbackPrompt;
-  const answer = completedPrompt(request(managed, "session/prompt", { sessionId: managed.sessionId, prompt }));
-  if (!previous) return answer;
-  return (async () => {
-    try {
-      const [earlierUsage, answerUsage] = await Promise.all([previous, answer]);
-      return addPromptUsage(earlierUsage, answerUsage);
-    } catch (error) {
-      if (error instanceof InvalidPromptUsage) throw error;
-      try { send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } }); } catch {}
-      const [earlier, attempted] = await Promise.allSettled([previous, answer]);
-      const priorUsage = [earlier, attempted].filter((result): result is PromiseFulfilledResult<PromptUsage> => result.status === "fulfilled").map((result) => result.value);
-      const fallbackUsage = await completedPrompt(request(managed, "session/prompt", { sessionId: managed.sessionId, prompt: fallbackPrompt }));
-      return priorUsage.reduce(addPromptUsage, fallbackUsage);
-    }
-  })();
+  proof(managed.proofPath, { event: "tool-resumed", tool: parked.name, callId: id, at: Date.now(), isError, imageCount: images.length, images: images.map((image) => ({ mimeType: image.mimeType, bytes: Buffer.byteLength(image.data, "base64") })), steeredParts: steered.length });
+  const content: McpOutput["content"] = [];
+  if (text) content.push({ type: "text", text });
+  for (const image of images) content.push({ type: "image", data: image.data, mimeType: image.mimeType });
+  if (steered.length) {
+    content.push({ type: "text", text: "The user sent this message while this tool ran:\n\n" });
+    for (const part of steered) content.push(part.type === "text" ? { type: "text", text: part.text } : { type: "image", data: part.data, mimeType: part.mimeType });
+  }
+  if (!content.length) content.push({ type: "text", text: "Pi tool finished with no output" });
+  parked.resolve({ content, ...(isError ? { isError: true } : {}) });
+  return true;
 }
 
 function launch(sessionKey: string, modelId: string, instructions: string, tools: any[], key: string, notify: (message: string) => void): Managed {
@@ -454,29 +441,16 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
     try {
       await ensureSession(managed, model, thinkingLevel);
       stream.push({ type: "start", partial: message });
-      let resumedResult = false;
-      for (const [id] of managed.awaiting) {
-        const result = resultFor(context.messages, id);
-        if (!result) continue;
-        const previous = managed.prompting;
-        const resolved = resolvePiResult(managed, id, result);
-        resumedResult ||= resolved !== undefined;
-        const resumedUsers = userPromptAfterResult(context.messages, id);
-        const followupParts = resumedUsers?.parts ?? [];
-        const presentUsers = pendingUsers.messageCount;
-        if (resolved && (resolved.images.length || followupParts.length)) {
-          const sentUsers = resumedUsers?.messageCount ?? 0;
-          managed.prompting = promptToolFollowup(managed, resolved.text, resolved.images, followupParts, previous);
-          managed.promptCount++;
-          proof(managed.proofPath, { event: "prompt-sent", sessionId: managed.sessionId, promptCount: managed.promptCount, userMessagesSent: sentUsers, userMessagesPresentSinceLastAssistant: presentUsers, followup: true });
-        }
-      }
+      pairCalls(managed);
+      const ready = [...managed.awaiting.keys()].filter((id) => resultFor(context.messages, id));
+      if (ready.length && !managed.prompting) { cancelCalls(managed); throw new Error("agy's pending prompt is gone after Pi returned a tool result; the turn cannot continue."); }
+      for (const id of ready) resolvePiResult(managed, id, resultFor(context.messages, id), id === ready[ready.length - 1] ? pendingUsers.parts : []);
       if (managed.prompting) {
         awaitedPrompt = managed.prompting;
         const result = await awaitedPrompt;
         message.usage = result;
         if (managed.prompting === awaitedPrompt) managed.prompting = undefined;
-      } else if (!resumedResult) {
+      } else {
         const included = managed.promptCount === 0;
         const promptContent: PromptPart[] = included
           ? [{ type: "text", text: `Pi's session instructions:\n\n${instructions}${spec.appendix}` }, ...pendingUsers.parts]
@@ -505,11 +479,12 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
         managed.refusalMessage = undefined;
       }
       if (message.stopReason !== "toolUse") {
+        if (managed.awaiting.size || managed.parked.length) { cancelCalls(managed); throw new Error("agy finished its prompt while Pi tool calls were still pending."); }
         if (message.content[0]?.type === "text") stream.push({ type: "text_end", contentIndex: 0, content: message.content[0].text, partial: message });
         message.stopReason = "stop"; stream.push({ type: "done", reason: "stop", message });
       }
     } catch (error) {
-      if (managed.prompting === awaitedPrompt) managed.prompting = undefined;
+      if (awaitedPrompt && managed.prompting === awaitedPrompt) abandonPrompt(managed);
       message.stopReason = options.signal?.aborted ? "aborted" : "error"; message.errorMessage = managed.refusalMessage || (error instanceof Error ? error.message : String(error));
       managed.refusalMessage = undefined;
       stream.push({ type: "error", reason: message.stopReason, error: message });
