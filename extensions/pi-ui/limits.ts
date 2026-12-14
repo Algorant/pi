@@ -1,12 +1,20 @@
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import { Key, getCapabilities, hyperlink, matchesKey, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetchers, providerConfigured, windowResetText, type LimitsProvider, type ProviderView } from "../pi-providers/quota/index.ts";
 
 export { LimitsController } from "../pi-providers/quota/index.ts";
 
 const METER_WIDTH = 18;
 const PROVIDER_DISPLAY_ORDER = ["google-antigravity", "anthropic", "openai", "opencode-go", "xai", "radius"];
+const PROVIDER_USAGE_URLS: Record<string, string> = {
+  anthropic: "https://claude.ai/settings/usage",
+  openai: "https://chatgpt.com/codex/settings/usage",
+  "opencode-go": "https://opencode.ai/console/go",
+  xai: "https://grok.com/?s=billing",
+  "google-antigravity": "https://one.google.com/ai",
+  radius: "https://radius.earendil.com/o/-/billing",
+};
 
 export const OVERLAY_OPTIONS = {
   overlay: true,
@@ -57,19 +65,30 @@ function meterRow(label: string, usedPercent: number, detail: string | undefined
 
 function moneyRow(label: string, text: string, labelWidth: number, theme: Theme, width: number): string {
   const padded = theme.fg("text", label.padEnd(labelWidth));
-  return truncateToWidth(`  ${padded}  ${theme.fg("secondary", text)}`, width);
+  return truncateToWidth(`  ${padded}  ${theme.fg("muted", text)}`, width);
+}
+
+function usageLinkRow(provider: string, theme: Theme): string | undefined {
+  const url = PROVIDER_USAGE_URLS[provider];
+  if (!url) return undefined;
+  const label = theme.fg("muted", theme.underline("Usage"));
+  return `  ${getCapabilities().hyperlinks ? hyperlink(label, url) : label}`;
 }
 
 export function renderProviderSection(view: ProviderView, width: number, theme: Theme, now: number, labelWidth = labelColumnWidth([view])): string[] {
   const lines = [theme.bold(theme.fg("accent", view.label ?? LABELS[view.provider as LimitsProvider] ?? view.provider))];
+  const withUsage = (section: string[]): string[] => {
+    const usage = usageLinkRow(view.provider, theme);
+    return usage ? [...section, usage] : section;
+  };
   const hasData = view.windows.length > 0 || (view.money?.length ?? 0) > 0 || view.balance !== undefined;
   if (view.status === "loading" && !hasData) {
     lines.push(theme.fg("dim", "  loading…"));
-    return lines;
+    return withUsage(lines);
   }
   if (!hasData) {
     lines.push(theme.fg("warning", `  ${view.loginNeeded ? LIMITS_LOGIN_HINT : "usage unavailable"}`));
-    return lines;
+    return withUsage(lines);
   }
 
   for (const window of view.windows) {
@@ -97,7 +116,7 @@ export function renderProviderSection(view: ProviderView, width: number, theme: 
       : stale ? `stale · ${age}` : `updated ${age}`;
     lines.push(theme.fg(stale ? "warning" : "dim", `  ${stamp}`));
   }
-  return lines;
+  return withUsage(lines);
 }
 
 export function renderLimitsView(views: ProviderView[], width: number, theme: Theme, now: number): string[] {
