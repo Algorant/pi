@@ -76,12 +76,23 @@ Read local files with Pi's own file tools, never `file://` URLs or the browser a
 
 ## Signed-in work, logins, challenges
 
-- **Try agentic sign-in before handing over a manual login.** In order:
-  1. **Existing session.** Open the site in the paired Default profile first; a session he already created is
-     the first thing to look for. Only when it has no session is a sign-in actually needed.
-  2. **Proton Pass lookup:** he keeps his logins in Proton Pass (`pass-cli`, via the `utils` skill's Secrets section — value-free metadata only; never print, log or type a stored credential). If an item for the site exists, use `handoff(message)` naming the item: he fills it in the tab with one paste or his passkey, then clicks Continue. Say in chat first: "Proton Pass item <name> fills this; your passkey handles the rest."
-  3. **Ask him whether an item exists at all** ("is Namecheap in your Proton Pass?") before ever instructing a from-scratch manual login. If it's not there, the ask is "create/save the item in Proton Pass and sign in once" — one ask, and the session persists afterwards until the site expires it.
-- Never instruct him to "just log in" as the first step, and never walk him through typing credentials by hand when a stored login or passkey can fill it. `handoff(message)` for the 2FA/captcha/passkey moments only; he acts in that tab, then clicks Continue.
+- **Is Algorant logged in here?** Logins are global: one Default profile serves every project; "project" only
+  means whether browse is enabled there. Check before signed-in work; first match wins:
+  1. browse is not enabled in this project → stop and turn it on for this project as described at the top of this skill.
+  2. The extension is not connected → follow *Check the connection first* (`~/.pi/agent/scripts/browse-chromium`).
+  3. A read-only probe tab (`tabs new` with `readOnly`, your task `group`, then `snapshot`) shows an account
+     marker (account menu, avatar, URL not a login page) → logged in: close the probe and go ahead; name the
+     marker you saw in your report.
+  4. It shows a sign-in page, 2FA or an interactive challenge → hand off to him once (steps below); when he clicks Continue, probe again
+     and apply rules 3–5 to that result, with no second handoff.
+  5. Anything else: the handoff ends `timeout`, `closed` or `cancelled`, the re-probe still shows no marker,
+     or the page matches neither → close the probe and report `pending`
+     "<site> sign-in · Algorant". Never retry in a loop.
+  Never touch credentials, cookies, storage or page scripts (`evaluate`, `network`) to decide this.
+- **Handing a sign-in over.** In order:
+  1. **Proton Pass lookup:** he keeps his logins in Proton Pass (`pass-cli`, via the `utils` skill's Secrets section — value-free metadata only; never print, log or type a stored credential). If an item for the site exists, use `handoff(message)` naming the item: he fills it in the tab with one paste or his passkey, then clicks Continue. Say in chat first: "Proton Pass item <name> fills this; your passkey handles the rest."
+  2. **Ask him whether an item exists at all** ("is Namecheap in your Proton Pass?") before ever instructing a from-scratch manual login. If it's not there, the ask is "create/save the item in Proton Pass and sign in once" — one ask, and the session persists afterwards until the site expires it.
+- Never instruct him to "just log in" as the first step, and never walk him through typing credentials by hand when a stored login or passkey can fill it. `handoff(message)` only for sign-in, 2FA, captcha and passkey moments; he acts in that tab, then clicks Continue.
 - The session he creates persists in that profile afterwards, until the site expires it or he clears it. Every
   new sign-in goes in the Default profile window, where the next agent looks for it.
 - Never complete a payment, put credentials in a tool call, or echo cookie or storage values.
