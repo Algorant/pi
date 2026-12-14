@@ -596,7 +596,7 @@ export const tandemAccordParameters = Type.Object(
 );
 export type ReviewParams = Cwd & {
 	id: string;
-	criterion: string;
+	criterion?: string;
 	note: string;
 	reviewer?: string;
 };
@@ -604,11 +604,10 @@ export function buildReviewArgs(p: ReviewParams) {
 	const a = [
 		"review",
 		required(p.id, "tandem_review requires id"),
-		"--criterion",
-		required(p.criterion, "tandem_review requires criterion"),
 		"--note",
 		required(p.note, "tandem_review requires note"),
 	];
+	optional(a, "--criterion", p.criterion);
 	optional(a, "--reviewer", p.reviewer);
 	a.push("--json");
 	return a;
@@ -794,6 +793,7 @@ const TOOL_GUIDANCE: Record<string, { snippet: string; guidelines: string[] }> =
 			snippet: "Escalate a Tandem record for deliberate human review.",
 			guidelines: [
 				"Use review when correctness requires human judgment, product direction, or taste.",
+				"Root asks (ask-tagged) move through task_move (review, answer), never tandem_review; use tandem_review for other records.",
 				"tandem_review is root-only: a Subtask (task-N-M) fails with `Subtasks cannot be reviewed`; do not retry or emulate it, block the Subtask with tandem_accord and a note naming the pending decision instead.",
 			],
 		},
@@ -1007,12 +1007,12 @@ export default function piTandem(pi: ExtensionAPI) {
 	tool(
 		"tandem_review",
 		"Tandem Review",
-		"Escalate a record for review with a criterion and note.",
+		"Escalate a record for review with a note and an optional criterion.",
 		Type.Object({
 			cwd: Type.Optional(Type.String()),
 			timeoutMs: Type.Optional(Type.Number()),
 			id: Type.String(),
-			criterion: Type.String(),
+			criterion: Type.Optional(Type.String()),
 			note: Type.String(),
 			reviewer: Type.Optional(Type.String()),
 		}),

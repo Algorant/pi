@@ -318,7 +318,7 @@ function creationSections(args: TandemToolInput, data: Record<string, any> | und
 function reviewSections(args: TandemToolInput, data: Record<string, any> | undefined, theme: Theme, expanded: boolean): ToolUiSectionModel[] {
 	return [section("Review", [
 		fieldLine(theme, "task", args.id, "accent"),
-		fieldLine(theme, "criterion", truncatePlain(args.criterion, expanded ? 280 : 150), "toolOutput"),
+		args.criterion ? fieldLine(theme, "criterion", truncatePlain(args.criterion, expanded ? 280 : 150), "toolOutput") : undefined,
 		fieldLine(theme, "note", truncatePlain(args.note, expanded ? 280 : 150), "toolOutput"),
 		args.reviewer ? fieldLine(theme, "reviewer", args.reviewer, "muted") : undefined,
 		...(data ? orderedObjectLines(data, ["status", "reviewer", "criterion", "note", "recordWritten"], theme) : []),
