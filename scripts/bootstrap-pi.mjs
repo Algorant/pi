@@ -8,13 +8,17 @@
  * command. Unrelated machine-local settings and package entries are preserved;
  * credentials, trust decisions, sessions, and caches are never read or copied.
  *
+ * The settings read, merge and write is one short synchronous transaction under
+ * Pi's own settings.json.lock directory lock; it is released before any
+ * `pi install` runs.
+ *
  * This is not a routine settings synchronizer. A checkout that already has the
  * required registrations and artifacts causes no settings write and no `pi`
  * invocation, so rerunning it is safe.
  */
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,17 +71,84 @@ function artifactPresent(agentDir, source) {
   return existsSync(path.join(agentDir, "npm", "node_modules", ...name.split("/"), "package.json"));
 }
 
-async function writeSettings(settingsPath, value) {
-  const info = existsSync(settingsPath) ? await stat(settingsPath) : { mode: 0o600 };
-  await mkdir(path.dirname(settingsPath), { recursive: true });
+function writeSettings(settingsPath, value) {
+  const info = existsSync(settingsPath) ? statSync(settingsPath) : { mode: 0o600 };
   const temporary = path.join(path.dirname(settingsPath), `.${path.basename(settingsPath)}.${process.pid}.tmp`);
   try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: info.mode });
-    await chmod(temporary, info.mode);
-    await rename(temporary, settingsPath);
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: info.mode });
+    chmodSync(temporary, info.mode);
+    renameSync(temporary, settingsPath);
   } catch (error) {
-    await unlink(temporary).catch(() => {});
+    try {
+      unlinkSync(temporary);
+    } catch {}
     throw error;
+  }
+}
+
+const LOCK_ATTEMPTS = 20;
+const LOCK_DELAY_MS = 20;
+const LOCK_DELAY_MAX_MS = 200;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Run `transaction` while holding the same lock Pi takes around settings.json:
+ * the proper-lockfile directory protocol (realpath: false), i.e. an exclusive
+ * mkdir of the literal `<settings.json>.lock`. Every failed attempt, held
+ * directory or race, counts against one bound; a held directory also backs
+ * off. Anything else at that path (a regular file, a symlink) is not a lock:
+ * it is refused and left for inspection. Another holder's lock is never
+ * removed, and no extra file is created inside it. The transaction is
+ * synchronous and short. On release the path must still be the very directory
+ * this process created (same type, dev and ino); a replaced lock is refused,
+ * not removed. A transaction failure is never masked by a release failure.
+ */
+function withSettingsLock(settingsPath, transaction) {
+  const lockPath = `${settingsPath}.lock`;
+  let acquired;
+  for (let attempt = 1; !acquired; attempt += 1) {
+    try {
+      mkdirSync(lockPath);
+      acquired = lstatSync(lockPath, { bigint: true });
+      if (!acquired.isDirectory()) throw new Error("not a directory after mkdir");
+      break;
+    } catch (error) {
+      if (acquired !== undefined || error?.code !== "EEXIST") throw new Error(`could not take settings lock ${lockPath}: ${error.message}`);
+    }
+    let held;
+    try {
+      held = lstatSync(lockPath);
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw new Error(`could not inspect settings lock ${lockPath}: ${error.message}`);
+    }
+    if (held && !held.isDirectory()) throw new Error(`${lockPath} exists and is not a lock directory (${held.isSymbolicLink() ? "symlink" : "regular file"}); it was left untouched, inspect it before doing anything`);
+    if (attempt >= LOCK_ATTEMPTS) throw new Error(`could not take settings lock ${lockPath} after ${attempt} attempts; it is held by another process or kept changing`);
+    if (held) sleepSync(Math.min(LOCK_DELAY_MS * attempt, LOCK_DELAY_MAX_MS));
+  }
+
+  const release = () => {
+    const current = lstatSync(lockPath, { bigint: true });
+    if (!current.isDirectory() || current.dev !== acquired.dev || current.ino !== acquired.ino) {
+      throw new Error(`settings lock ${lockPath} was replaced while held; left untouched, inspect it`);
+    }
+    rmdirSync(lockPath);
+  };
+  let failure;
+  try {
+    return transaction();
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    try {
+      release();
+    } catch (releaseError) {
+      if (failure === undefined) throw new Error(`could not release settings lock ${lockPath}: ${releaseError.message}`);
+      throw new AggregateError([failure, releaseError], `${failure.message}; also could not release settings lock: ${releaseError.message}`);
+    }
   }
 }
 
@@ -118,42 +189,47 @@ export async function bootstrap({
     if (typeof source !== "string" || !source.trim()) throw new Error(`${manifestPath}: package entries must be non-empty strings`);
   }
 
-  let settings;
-  if (existsSync(settingsPath)) {
-    try {
-      settings = JSON.parse(await readFile(settingsPath, "utf8"));
-    } catch (error) {
-      throw new Error(`could not parse ${settingsPath}: ${error.message}`);
-    }
-  } else {
-    settings = {};
-  }
-  if (!isRecord(settings)) throw new Error(`${settingsPath} must contain a JSON object`);
-  if (settings.packages !== undefined && !Array.isArray(settings.packages)) throw new Error(`${settingsPath}: packages must be an array`);
-  for (const entry of settings.packages ?? []) {
-    if (packageSource(entry) === undefined) throw new Error(`${settingsPath}: each packages entry must be a string or an object with a string source`);
-  }
-
-  // Apply only the manifest's operational settings leaves. Object values merge
-  // into existing objects; every unrelated leaf is left untouched.
-  const next = structuredClone(settings);
-  const settingsChanged = [];
-  const apply = (target, source, prefix = []) => {
-    for (const [key, value] of Object.entries(source)) {
-      const settingPath = [...prefix, key].join(".");
-      if (isRecord(value)) {
-        if (target[key] !== undefined && !isRecord(target[key])) throw new Error(`${settingsPath}: cannot set ${settingPath}; existing value is not an object`);
-        if (!isRecord(target[key])) target[key] = {};
-        apply(target[key], value, [...prefix, key]);
-      } else if (!jsonEqual(target[key], value)) {
-        settingsChanged.push(settingPath);
-        target[key] = value;
+  // The settings read, merge and write is one short synchronous transaction
+  // under Pi's settings lock; nothing slow runs while it is held.
+  const { next, settingsChanged } = withSettingsLock(settingsPath, () => {
+    let settings;
+    if (existsSync(settingsPath)) {
+      try {
+        settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+      } catch (error) {
+        throw new Error(`could not parse ${settingsPath}: ${error.message}`);
       }
+    } else {
+      settings = {};
     }
-  };
-  apply(next, manifest.settings ?? {});
+    if (!isRecord(settings)) throw new Error(`${settingsPath} must contain a JSON object`);
+    if (settings.packages !== undefined && !Array.isArray(settings.packages)) throw new Error(`${settingsPath}: packages must be an array`);
+    for (const entry of settings.packages ?? []) {
+      if (packageSource(entry) === undefined) throw new Error(`${settingsPath}: each packages entry must be a string or an object with a string source`);
+    }
 
-  if (settingsChanged.length > 0) await writeSettings(settingsPath, next);
+    // Apply only the manifest's operational settings leaves. Object values merge
+    // into existing objects; every unrelated leaf is left untouched.
+    const next = structuredClone(settings);
+    const settingsChanged = [];
+    const apply = (target, source, prefix = []) => {
+      for (const [key, value] of Object.entries(source)) {
+        const settingPath = [...prefix, key].join(".");
+        if (isRecord(value)) {
+          if (target[key] !== undefined && !isRecord(target[key])) throw new Error(`${settingsPath}: cannot set ${settingPath}; existing value is not an object`);
+          if (!isRecord(target[key])) target[key] = {};
+          apply(target[key], value, [...prefix, key]);
+        } else if (!jsonEqual(target[key], value)) {
+          settingsChanged.push(settingPath);
+          target[key] = value;
+        }
+      }
+    };
+    apply(next, manifest.settings ?? {});
+
+    if (settingsChanged.length > 0) writeSettings(settingsPath, next);
+    return { next, settingsChanged };
+  });
 
   const registrations = (next.packages ?? []).map((entry) => ({ entry, source: packageSource(entry) }));
   const required = (manifest.packages ?? []).map((source) => ({ source, name: packageName(source) }));
