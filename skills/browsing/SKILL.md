@@ -21,7 +21,7 @@ until it is turned on for the current project only. Ask Algorant to pick `/mcp` 
 (it edits the project's `.pi/mcp.json` in place and applies at once), or add the entry yourself: merge
 `"browse": {"enabled": true}` under `mcpServers` in the working directory's `.pi/mcp.json`, keeping any other servers,
 then ask him to run `/reload`. The project file loads only in a trusted project; if the tools still do not appear,
-ask him to run `/trust` and never grant trust yourself. Never commit `.pi/mcp.json`: if `git check-ignore` does not
+ask him to trust this project only (never suggest blanket trust) and never grant trust yourself. Never commit `.pi/mcp.json`: if `git check-ignore` does not
 list it, add it to `.git/info/exclude`. Never plain **Enable** in `/mcp`: it writes the global `mcp.json`, switching
 browse on for every session. Confirm it is on with `searchTools(…, { namespace: "mcp__browse" })`. When the browser
 work is done, remove only the `browse` entry (or **Disable in this project**) and have him `/reload`.
@@ -78,27 +78,49 @@ Read local files with Pi's own file tools, never `file://` URLs or the browser a
 
 - **Is Algorant logged in here?** Logins are global: one Default profile serves every project; "project" only
   means whether browse is enabled there. Check before signed-in work; first match wins:
-  1. browse is not enabled in this project → stop and turn it on for this project as described at the top of this skill.
-  2. The extension is not connected → follow *Check the connection first* (`~/.pi/agent/scripts/browse-chromium`).
-  3. A read-only probe tab (`tabs new` with `readOnly`, your task `group`, then `snapshot`) shows an account
-     marker (account menu, avatar, URL not a login page) → logged in: close the probe and go ahead; name the
-     marker you saw in your report.
-  4. It shows a sign-in page, 2FA or an interactive challenge → hand off to him once (steps below); when he clicks Continue, probe again
-     and apply rules 3–5 to that result, with no second handoff.
-  5. Anything else: the handoff ends `timeout`, `closed` or `cancelled`, the re-probe still shows no marker,
-     or the page matches neither → close the probe and report `pending`
-     "<site> sign-in · Algorant". Never retry in a loop.
+  1. The account is not covered by Algorant's explicit scope or established approval for agent use of that
+     site/account (the task, his message or a recorded rule) → no probe and no handoff. A signed-in tab, a stored
+     login or the profile's existing session is not approval. Route the question through your normal owner
+     channel and report `pending` "<site> account approval · Algorant". Never create an account. Work he already
+     authorized needs no new approval.
+  2. browse is not enabled in this project, or its tools or connection are missing → stop and state exactly what is
+     missing; no probe. Fix only what is yours: enable it project-only as described at the top of this skill, or run
+     `~/.pi/agent/scripts/browse-chromium` (*Check the connection first*). Report `pending` only for what waits on
+     Algorant (pairing code, enable pick, `/reload`, project `/trust`); any other failure is a blocker, not pending.
+  3. Open a read-only probe with its URL in one call, `tabs` `{action: "new", url, readOnly: true, group}`: a
+     read-only tab can take snapshots and screenshots and read page information, but refuses clicks, typing, uploads
+     and navigation, so it cannot be steered to another URL. Take a `snapshot`. It counts as logged in only on
+     affirmative evidence of an authenticated page: an account or profile menu, a sign-out control or account
+     settings link, or authenticated-only content. Not enough on its own: a generic avatar or icon, an account
+     picker or saved-account chip on a login page, the URL (a URL that is merely not a login page is not proof), or
+     a user name visible without signing in. A sign-in wall, 2FA or challenge in the page, or in navigation's
+     `challenge` field, overrides any apparent marker. Logged in: close the probe and go ahead; name the marker
+     type only (for example "account menu"), never the identity or email.
+  4. A sign-in page, 2FA or an interactive challenge (including `challenge` in the navigation result) → one
+     handoff (below). When he clicks Continue, re-probe once (a new snapshot of the same tab, or one fresh
+     read-only probe at the site URL) and apply only rule 3 or 5 to that result, never rule 4 again.
+  5. Anything else: the handoff ends `timeout`, `closed` or `cancelled`, the re-probe still shows no affirmative
+     marker, or the page matches neither → close the probe and report `pending` "<site> sign-in · Algorant",
+     naming the reason (no marker, timeout, closed, cancelled, challenge unresolved). Never retry in a loop.
   Never touch credentials, cookies, storage or page scripts (`evaluate`, `network`) to decide this.
-- **Handing a sign-in over.** In order:
-  1. **Proton Pass lookup:** he keeps his logins in Proton Pass (`pass-cli`, via the `utils` skill's Secrets section — value-free metadata only; never print, log or type a stored credential). If an item for the site exists, use `handoff(message)` naming the item: he fills it in the tab with one paste or his passkey, then clicks Continue. Say in chat first: "Proton Pass item <name> fills this; your passkey handles the rest."
-  2. **Ask him whether an item exists at all** ("is Namecheap in your Proton Pass?") before ever instructing a from-scratch manual login. If it's not there, the ask is "create/save the item in Proton Pass and sign in once" — one ask, and the session persists afterwards until the site expires it.
-- Never instruct him to "just log in" as the first step, and never walk him through typing credentials by hand when a stored login or passkey can fill it. `handoff(message)` only for sign-in, 2FA, captcha and passkey moments; he acts in that tab, then clicks Continue.
+- **Handing a sign-in over.** One handoff, with no question to him first and no assumption that a stored login or
+  passkey exists. Say in chat first, naming the site: "Finish the <site> sign-in or check in the tab, then click
+  Continue." The one way to call it: inside `execute`, `browse.handoff({tab, message})` with the probe tab and that same
+  sentence, default timeout, in a `try`/`catch`. The outcome is `continued`, `timeout`, `closed` or `cancelled`,
+  either returned or raised as an error naming it. `timeout`, `closed` and `cancelled` (returned or caught) go to
+  rule 5. `continued` is not proof: re-check once (rule 4). A refusal or any other tool failure is a blocker: report
+  it, with no second attempt. He acts in that tab, then clicks Continue. Use it only for sign-in, 2FA, captcha and
+  passkey moments; never walk him through typing credentials by hand. **Limit:** browse's documentation does not
+  say whether `handoff` is accepted on a `readOnly` tab. Call it on the probe; if browse refuses it, stop and
+  report that limit as a blocker. Never open or switch to a writable tab, or interact with the page yourself, to
+  get around it.
+- **Proton Pass is his, not the agent's.** For browse sign-ins never run `pass-cli` or `fnox`, look up or list items,
+  name an item, or ask him whether one exists or to create or save one. Secret rules live only in the `utils`
+  skill's Secrets section (item creation is an operator action there); this skill adds none.
 - The session he creates persists in that profile afterwards, until the site expires it or he clears it. Every
   new sign-in goes in the Default profile window, where the next agent looks for it.
 - Never complete a payment, put credentials in a tool call, or echo cookie or storage values.
-- When navigation reports a bot challenge, hand the interactive one over; never solve it or retry in a
-  loop.
-- Ask before touching an account that is not already approved for agent use.
+- A bot challenge reported by navigation takes rule 4's single handoff; never solve it or retry in a loop.
 
 ## Leave his settings alone
 
@@ -110,4 +132,4 @@ self-updater would fight the package manager.
 ## Report
 
 URL and behaviour tested, actions taken, observed result, console or network failures, screenshot
-evidence when visuals mattered, any limit that leaves the result inconclusive, and the tabs you closed.
+evidence when visuals mattered, any limit that leaves the result inconclusive, for a sign-in check the marker type or the pending reason (never identity or email), and the tabs you closed.
