@@ -9,7 +9,7 @@ import { hcProfileRequested } from "../pi-agency/subagents/profile.ts";
 import { describeSelection, explicitFlagArgs, explicitLaunchArgs, selectLaunchModel, type LaunchOverride, type LaunchSelection } from "../pi-agency/launch-model.ts";
 import { THINKING_LEVELS } from "../pi-agency/subagents/profile.ts";
 import { WORKER_CONTEXT_FLAG } from "../pi-agency/workers/context.ts";
-import { command, diagnosticText, MAX_PROMPT_LENGTH, captureWorkerAssignment, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch, checkoutBranch, requireActiveTask, tandemShow } from "../pi-agency/workers/shared.ts";
+import { command, diagnosticText, MAX_PROMPT_LENGTH, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch, checkoutBranch, requireActiveTask, tandemShow } from "../pi-agency/workers/shared.ts";
 import { createHcManusRecord, updateHcWorkerRecord, type HcWorkerIntegration } from "../pi-agency/workers/hc-record.ts";
 import { newId } from "../pi-agency/state.ts";
 import { assertRootTaskId } from "../pi-agency/task-move.ts";
@@ -269,7 +269,6 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
       assertRootTaskId(task.id);
       if (!String(task.body ?? "").trim()) throw new Error(`Task ${task.id} has an empty body; write its scope first. Nothing was started.`);
     }
-    const assignment = task ? await captureWorkerAssignment(task, repo.repoRoot) : undefined;
     if (!self.space) throw new Error(`This terminal (${self.address}) has no herdr.space label: a manus opens in its starter's own app space. Nothing was started.`);
     const membership = await resolveAppSpace(self.space, self.tab, self.core, self.address);
     const { space, host } = membership;
@@ -315,7 +314,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     const integration: HcWorkerIntegration = worktree
       ? { repoKey: repo.repoKey, worktree: true, baseHead, source: { checkoutPath: cwd, branch }, target: { checkoutPath: repo.repoRoot, branch: targetBranch } }
       : { repoKey: repo.repoKey, worktree: false, baseHead, source: { checkoutPath: repo.repoRoot, branch: targetBranch }, target: { checkoutPath: repo.repoRoot, branch: targetBranch } };
-    const record = await createHcManusRecord({ label, ...(task ? { taskId: task.id, assignment } : { brief: params.brief! }), needsAlgorant, ...(params.from ? { from: params.from } : {}),
+    const record = await createHcManusRecord({ label, ...(task ? { taskId: task.id } : { brief: params.brief! }), needsAlgorant, ...(params.from ? { from: params.from } : {}),
       model: manusModel.argument,
       ownerSessionId: ctx.sessionManager.getSessionId(), owner: { core: self.core, terminal: self.address }, childAgent: name, childSessionId, integration });
     // The existing starter brief/label bind the one local note before the child starts.

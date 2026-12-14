@@ -173,6 +173,12 @@ async function keptSessionStart({ record, started }: WorkerView): Promise<HcWork
   return readHcWorkerStart(prior.invocationId);
 }
 
+/** The discard receipt when the captured checkout, its Git registration and its branch were all absent and this discard never asked to remove them. */
+const CHECKOUT_ALREADY_ABSENT = "Captured checkout, Git registration and branch were already absent when discard ran; nothing was removed.";
+
+/** Which tool is adopting a manus whose starter is gone. Only a discard may adopt one whose own terminal is gone too. */
+type ManusAdoption = "recover" | "finish" | "discard";
+
 /**
  * A manus belongs to its starter terminal, which a restart replaces. Recovery adopts it only on
  * record-specific native proof, every part read now and any doubt or lookup error refusing:
@@ -182,8 +188,15 @@ async function keptSessionStart({ record, started }: WorkerView): Promise<HcWork
  * terminal; its `herdr.space` label (the starter's own space at start) is this owner's space, where
  * the app lists the manus and this owner is the one terminal of the one tab named main; and this
  * owner's checkout is the manus's project. A role or name alone proves nothing. Reads only.
+ *
+ * Discard only: when the manus's own terminal is gone too (hc has no live terminal at its recorded
+ * address and none live under its name), nothing is left to read its space or starter from. The
+ * starter is still proven gone, and the caller must itself be the sole terminal of the one `main` tab
+ * of its own app space in the manus's project: the project's main-tab owner. That is the only
+ * identity proof then; the discard it permits closes nothing live and removes only the record's
+ * captured checkout, if it still exists.
  */
-async function proveOrphanedManus(previous: HcWorkerRecord, owner: Owner, cwd: string): Promise<void> {
+async function proveOrphanedManus(previous: HcWorkerRecord, owner: Owner, cwd: string, adoption: ManusAdoption): Promise<void> {
   const refuse = (why: string) => new Error(`Manus ${previous.childAgent} belongs to its starter terminal ${previous.owner.terminal} (core ${previous.owner.core}) and cannot be adopted by ${owner.terminal}: ${why}. Nothing changed.`);
   if (previous.owner.core !== owner.core) throw refuse("it was started on another core");
   const former = await hcFind(previous.owner.terminal);
@@ -191,7 +204,13 @@ async function proveOrphanedManus(previous: HcWorkerRecord, owner: Owner, cwd: s
   const recorded = previous.child;
   if (!recorded || recorded.core !== owner.core) throw refuse("its record names no child terminal on this core");
   const child = await hcFind(recorded.terminal);
-  if (!child || child.state !== "live") throw refuse(`its recorded terminal ${recorded.terminal} is not live, so nothing proves which space and starter it belonged to`);
+  if (!child || child.state !== "live") {
+    if (adoption !== "discard") throw refuse(`its recorded terminal ${recorded.terminal} is not live, so nothing proves which space and starter it belonged to; only worker_discard adopts a manus whose terminal is gone`);
+    const named = await hcFind(previous.childAgent);
+    if (named?.state === "live") throw refuse(`its recorded terminal ${recorded.terminal} is gone, but live terminal ${named.address} now holds its name ${previous.childAgent}`);
+    await proveMainTabOwner(previous, owner, cwd, refuse, undefined);
+    return;
+  }
   const argv: unknown[] = Array.isArray(child.argv) ? child.argv : [];
   const labels = child.labels ?? {};
   const taskLabel = previous.taskId ? labels.task === `${basename(dirname(previous.integration.repoKey))}:${previous.taskId}` : labels[LABEL_KEY] === previous.label;
@@ -203,14 +222,20 @@ async function proveOrphanedManus(previous: HcWorkerRecord, owner: Owner, cwd: s
   if (typeof starter !== "string" || !starter) throw refuse("the manus terminal carries no starter label");
   const named = await hcFind(starter);
   if (named && named.address !== owner.terminal) throw refuse(`its starter label ${starter} now names another terminal (${named.address})`);
+  await proveMainTabOwner(previous, owner, cwd, refuse, child);
+}
+
+/** This owner is the sole terminal of the one `main` tab of its own app space, in the manus's project;
+ * with a live manus terminal, that space is the one the manus was started in and lists it. */
+async function proveMainTabOwner(previous: HcWorkerRecord, owner: Owner, cwd: string, refuse: (why: string) => Error, child: any | undefined): Promise<void> {
   const self = await hcJson(["get", process.env.HC_TERMINAL_ID!]);
-  const spaceId = labels["herdr.space"];
+  const spaceId = child ? child.labels?.["herdr.space"] : self.labels?.["herdr.space"];
   if (typeof spaceId !== "string" || !spaceId || self.labels?.["herdr.space"] !== spaceId) throw refuse("this owner is not in the space the manus was started in");
   const { space, tab } = await resolveAppSpace(spaceId, self.labels?.["herdr.tab"], owner.core, owner.terminal);
   if (tab.name !== "main" || space.tabs.filter((entry: any) => entry.name === "main").length !== 1 || tab.terminals?.length !== 1) {
     throw refuse(`this owner is not the sole terminal of the space's one main tab (tab ${tab.name}, ${tab.terminals?.length ?? 0} terminals)`);
   }
-  if (!space.tabs.some((entry: any) => entry.terminals?.some((item: any) => appCoreId(space.machine, item.terminal) === child.address))) throw refuse("the Herdr app does not list the manus terminal in this space");
+  if (child && !space.tabs.some((entry: any) => entry.terminals?.some((item: any) => appCoreId(space.machine, item.terminal) === child.address))) throw refuse("the Herdr app does not list the manus terminal in this space");
   if ((await nativeProjectIdentity(cwd)).repoKey !== previous.integration.repoKey) throw refuse("this owner's checkout is another project");
 }
 
@@ -527,12 +552,13 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
 
   /** `adoptManus` (worker_finish and worker_discard only, inside their lifecycle guard): a manus whose starter a
    * restart replaced is adopted in place by the same read-only proof and successor record worker_recover uses; a
-   * refusing proof changes nothing. A Worker is never adopted implicitly. */
-  async function ownedWorker(agent: string, ctx: ExtensionContext, adoptManus = false): Promise<{ owner: Owner; worker: WorkerView }> {
+   * refusing proof changes nothing. Only "discard" may adopt a manus whose own terminal is gone too. A Worker is
+   * never adopted implicitly. */
+  async function ownedWorker(agent: string, ctx: ExtensionContext, adoptManus?: ManusAdoption): Promise<{ owner: Owner; worker: WorkerView }> {
     const owner = await currentOwner(ctx);
     let record = await currentRecord(agent, owner.core);
     if (!ownedBy(record, owner)) {
-      if (adoptManus && isManusRecord(record)) record = (await recoverWorker({ agent }, ctx, true)).record;
+      if (adoptManus && isManusRecord(record)) record = (await recoverWorker({ agent }, ctx, adoptManus)).record;
       else throw new Error(isManusRecord(record)
         ? `Manus ${agent} belongs to its starter terminal ${record.owner.terminal} (core ${record.owner.core}); only that starter acts on it, or, if that terminal is gone after a restart, the replacement main-tab owner through worker_finish, worker_discard or worker_recover. Nothing changed.`
         : `Worker ${agent} belongs to owner ${record.owner.terminal} session ${record.ownerSessionId}. Use worker_recover to adopt it explicitly.`);
@@ -818,7 +844,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
         ...(planPending && !answering ? { plan: params.approve ? "approved" : "revise" } : {}), ...(answering ? { questionId: params.questionId, answer: params.message.trim() } : {}) }), moved);
   }
 
-  async function recoverWorker(params: { taskId?: string; agent: string }, ctx: ExtensionContext, manus = false) {
+  async function recoverWorker(params: { taskId?: string; agent: string }, ctx: ExtensionContext, manus?: ManusAdoption) {
     const owner = await currentOwner(ctx);
     const current = leaves(await workerChain(params.agent, owner.core));
     if (params.taskId !== undefined && current.some((record) => record.taskId !== params.taskId)) throw new Error("Recovery taskId differs from the captured Worker contract; nothing changed.");
@@ -827,7 +853,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     if (ownedBy(previous, owner)) return { record: previous, adopted: false };
     if (isManusRecord(previous) && !manus) throw new Error(`Manus ${params.agent} belongs to its starter terminal ${previous.owner.terminal} (core ${previous.owner.core}); worker_finish and worker_discard adopt it when its starter is gone. Nothing changed.`);
     if (["discarding", "discarded"].includes(previous.state)) throw new Error(`${isManusRecord(previous) ? "Manus" : "Worker"} ${params.agent} is ${previous.state}; recovery made no changes.`);
-    if (isManusRecord(previous)) await proveOrphanedManus(previous, owner, ctx.cwd);
+    if (isManusRecord(previous)) await proveOrphanedManus(previous, owner, ctx.cwd, manus!);
     else {
       await validateCapturedCheckout(previous.integration.source, previous.integration.repoKey, "Worker source");
       await validateCapturedCheckout(previous.integration.target, previous.integration.repoKey, "Captured Worker target");
@@ -1047,7 +1073,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       ...createWorkerToolRenderer("recover"),
       async execute(_id: string, params: { taskId?: string; agent: string }, _signal: AbortSignal | undefined, _update: unknown, ctx: ExtensionContext) {
         return withHcWorkerLifecycle(params.agent, async () => {
-          const { record, adopted } = await recoverWorker(params, ctx, true);
+          const { record, adopted } = await recoverWorker(params, ctx, "recover");
           const worker = await view(record);
           const manus = isManusRecord(record);
           const live = await liveChild(worker);
@@ -1146,7 +1172,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     },
     {
       name: "worker_discard", label: "Discard Worker",
-      description: "Discard an unintegrated owned attempt (Worker or manus) with resumable receipt: close captured child, remove only captured worktree/branch. Worktrunk refuses dirty or untracked changes. With a linked task, outcome is required and moves it: retry → back to up next, landed (the work landed elsewhere) → done, dropped → canceled; a Task-free attempt takes no outcome. worktree:false preserves shared checkout/branch and changes. Integrated work is refused.",
+      description: "Discard an unintegrated owned attempt (Worker or manus) with resumable receipt: close captured child, remove only captured worktree/branch. Worktrunk refuses dirty or untracked changes. With a linked task, outcome is required and moves it: retry → back to up next, landed (the work landed elsewhere) → done, dropped → canceled; a Task-free attempt takes no outcome. worktree:false preserves shared checkout/branch and changes. A captured checkout and branch already absent are recorded as such, not as a removal. A manus whose starter and own terminal are both gone is adopted only by the sole terminal of its project's one main tab. Integrated work is refused.",
       promptSnippet: "Discard only a disposable Worker attempt; the receipt retries only unfinished steps.",
       parameters: DiscardParameters,
       ...createWorkerToolRenderer("discard"),
@@ -1157,7 +1183,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
   ];
 
   async function finishWorker(params: { agent: string; crashSummary?: string }, signal: AbortSignal | undefined, ctx: ExtensionContext) {
-    const { owner, worker } = await ownedWorker(params.agent, ctx, true);
+    const { owner, worker } = await ownedWorker(params.agent, ctx, "finish");
     const { record } = worker;
     // A manus record has no typed handoff, assignment or invocation label: finish and discard
     // act on its captured checkout and terminal, and skip the Worker-only gates.
@@ -1324,7 +1350,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     if (linked && (params.outcome === "landed" || params.outcome === "dropped") && await taskIsAsk(linked, dirname(linkedRecord.integration.repoKey))) {
       throw new Error(`${params.agent} works on ${linked}, an ask: ask Algorant to close it (Herdra places a Final). Outcome ${params.outcome} refused; use retry. Nothing changed.`);
     }
-    const { owner, worker } = await ownedWorker(params.agent, ctx, true);
+    const { owner, worker } = await ownedWorker(params.agent, ctx, "discard");
     const current = worker.record;
     const manus = isManusRecord(current);
     const kindName = manus ? "manus" : "Worker";
@@ -1335,9 +1361,10 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     const base = { host: "hc", agent: params.agent, kind: current.kind ?? "worker", taskId: current.taskId, deliveryId: current.deliveryId, disposition: "discarded", ...(params.outcome ? { outcome: params.outcome } : {}), branch: integration.source.branch, worktreePath: integration.source.checkoutPath };
     const branchDeleted = (record: HcWorkerRecord) => hasWorktree(record) && Boolean(record.discardRemovalCompletedAt) &&
       (/\"branch_outcome\"\s*:\s*\"deleted\"/.test(record.discardRemovalResult ?? "") || /branch no longer exist/i.test(record.discardRemovalResult ?? ""));
-    if (current.state === "discarded") return text(`${kindName} ${params.agent} was already discarded; receipt ${current.deliveryId} made no changes.`, { ...base, state: "closed", removed: hasWorktree(current), branchDeleted: branchDeleted(current), checkoutRetained: !hasWorktree(current), alreadyDiscarded: true });
+    if (current.state === "discarded") return text(`${kindName} ${params.agent} was already discarded; receipt ${current.deliveryId} made no changes.`, { ...base, state: "closed", removed: hasWorktree(current) && current.discardRemovalResult !== CHECKOUT_ALREADY_ABSENT, branchDeleted: branchDeleted(current), checkoutRetained: !hasWorktree(current), alreadyDiscarded: true });
     await validateCapturedCheckout(integration.target, integration.repoKey, "Captured Worker target");
-    if (!current.discardRemovalRequestedAt) await validateCapturedCheckout(integration.source, integration.repoKey, "Worker source");
+    // Checkout, Git registration and branch all absent right now: nothing exists to validate or remove.
+    if (!current.discardRemovalRequestedAt && await nativeCheckoutPresent(integration.target.checkoutPath, integration.source, true)) await validateCapturedCheckout(integration.source, integration.repoKey, "Worker source");
     const deliveryId = current.deliveryId;
     // Every step re-reads this owner's control record: its stamps are the receipt.
     let record = await updateHcWorkerRecord(deliveryId, (latest) => ({ ...latest, state: "discarding", discardNote: latest.discardNote ?? `discarded: ${note}`, discardDiagnostic: undefined }));
@@ -1358,8 +1385,10 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       if (!record.discardRemovalCompletedAt && !hasWorktree(record)) await save({ discardRemovalResult: "Shared checkout retained; no merge, branch deletion or removal", discardRemovalCompletedAt: Date.now() });
       if (!record.discardRemovalCompletedAt) {
         if (!await nativeCheckoutPresent(cwd, integration.source, true)) {
-          if (record.discardRemovalRequestedAt === undefined) throw new Error(`Captured checkout ${integration.source.checkoutPath} and branch ${integration.source.branch} are already gone, but this discard never requested their removal; it records no removal.`);
-          await save({ discardRemovalResult: "Requested Worktrunk removal observed complete: the captured checkout and branch no longer exist.", discardRemovalCompletedAt: Date.now() });
+          // Absent without this discard ever requesting removal: record that plainly, never as a removal it did.
+          await save(record.discardRemovalRequestedAt === undefined
+            ? { discardRemovalResult: CHECKOUT_ALREADY_ABSENT, discardRemovalCompletedAt: Date.now() }
+            : { discardRemovalResult: "Requested Worktrunk removal observed complete: the captured checkout and branch no longer exist.", discardRemovalCompletedAt: Date.now() });
         } else {
           await validateCapturedCheckout(integration.source, integration.repoKey, "Worker source before discard removal");
           const mappedPath = await nativeWorktreeForBranch(cwd, integration.source.branch);
@@ -1375,8 +1404,9 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       throw new Error(`${kindName} ${workerName(record)} discard receipt ${deliveryId} was preserved; retry resumes only unfinished steps. ${diagnosticText(error)}`);
     }
     const moved = await announceRecordMoment(pi, record, { moment: "discarded", outcome: params.outcome, reason: note });
-    return withTaskMoves(text(`Discarded ${kindName} ${workerName(record)}: ${closedTerminal ? `closed its terminal ${closedTerminal}` : closedEarlier ? "its invocation was already closed" : "no invocation was running"}, and ${hasWorktree(record) ? `removed captured checkout ${integration.source.branch} through Worktrunk` : "retained shared checkout/branch and changes (no removal)"}.`,
-      { ...base, state: "closed", terminal: closedTerminal, removed: hasWorktree(record), branchDeleted: branchDeleted(record), checkoutRetained: !hasWorktree(record), worktree: hasWorktree(record), presentationClosed: true, integration }), moved);
+    const absent = hasWorktree(record) && record.discardRemovalResult === CHECKOUT_ALREADY_ABSENT;
+    return withTaskMoves(text(`Discarded ${kindName} ${workerName(record)}: ${closedTerminal ? `closed its terminal ${closedTerminal}` : closedEarlier ? "its invocation was already closed" : "no invocation was running"}, and ${absent ? `found captured checkout ${integration.source.branch} and its branch already absent (nothing was removed)` : hasWorktree(record) ? `removed captured checkout ${integration.source.branch} through Worktrunk` : "retained shared checkout/branch and changes (no removal)"}.`,
+      { ...base, state: "closed", terminal: closedTerminal, removed: hasWorktree(record) && !absent, checkoutAlreadyAbsent: absent, branchDeleted: branchDeleted(record), checkoutRetained: !hasWorktree(record), worktree: hasWorktree(record), presentationClosed: true, integration }), moved);
   }
 
   /** Each result names its Worker by its whois label (from the Worker's record) for the card. */

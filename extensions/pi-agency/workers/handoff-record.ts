@@ -96,6 +96,12 @@ function reportStringArray(value: unknown, name: string): string[] {
   return value.map((item, index) => reportString(item, `${name}[${index}]`));
 }
 
+function reportBody(value: unknown, name: string): string {
+  if (typeof value !== "string" || /\u0000/.test(value)) throw new Error(`Invalid Worker report ${name} body.`);
+  if (value.length > 16_000) throw new Error(`Invalid Worker report ${name} body: ${value.length.toLocaleString("en-US")} characters, limit 16,000.`);
+  return value;
+}
+
 function reportTaskDefinition(value: unknown, name: string): WorkerTaskDefinition {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Invalid Worker report ${name}.`);
   const definition = value as Record<string, unknown>;
@@ -106,9 +112,7 @@ function reportTaskDefinition(value: unknown, name: string): WorkerTaskDefinitio
   return {
     id: definition.id,
     title: reportString(definition.title, `${name} title`),
-    body: typeof definition.body === "string" && definition.body.length <= 16_000 && !/\u0000/.test(definition.body)
-      ? definition.body
-      : (() => { throw new Error(`Invalid Worker report ${name} body.`); })(),
+    body: reportBody(definition.body, name),
     state: definition.state,
     priority: definition.priority,
     blockers: reportStringArray(definition.blockers, `${name} blockers`),

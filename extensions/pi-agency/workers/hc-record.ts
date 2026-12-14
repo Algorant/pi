@@ -104,6 +104,7 @@ export type HcWorkerRecord = {
   /** Present only for a Worker launched with an explicit model or thinking override. */
   selection?: HcWorkerSelection;
   integration: HcWorkerIntegration;
+  /** A Worker's captured assignment. A manus record carries none: it names its Task and reads it from Tandem. */
   assignment?: WorkerAssignment;
   planRequired: boolean;
   state: HcWorkerControlState;
@@ -235,8 +236,13 @@ export function validateHcWorkerRecord(value: unknown): HcWorkerRecord {
   }
   if (typeof record.planRequired !== "boolean") throw new Error("Invalid native plan policy.");
   if (record.taskId) {
-    record.assignment = validateWorkerAssignment(record.assignment);
-    if (record.assignment.root.id !== record.taskId || record.brief !== undefined) throw new Error("Native assignment differs from captured Task.");
+    // A Worker captures its Task's assignment. A manus names its Task and reads it from Tandem, so its
+    // record carries none (a long Task body is never copied); an older manus record that has one is still checked.
+    if (record.brief !== undefined) throw new Error("Native assignment differs from captured Task.");
+    if (record.assignment !== undefined || !isManusRecord(record)) {
+      record.assignment = validateWorkerAssignment(record.assignment);
+      if (record.assignment.root.id !== record.taskId) throw new Error("Native assignment differs from captured Task.");
+    }
   } else if (record.assignment !== undefined || typeof record.brief !== "string" || !record.brief.trim() || !record.label || typeof record.needsAlgorant !== "boolean") {
     throw new Error("Task-free work requires a label, brief and needsAlgorant, not a fabricated Task assignment.");
   }
@@ -339,7 +345,6 @@ export type HcManusRecordParams = {
   label: string;
   taskId?: string;
   brief?: string;
-  assignment?: WorkerAssignment;
   needsAlgorant: boolean;
   from?: string;
   ownerSessionId: string;
@@ -362,7 +367,7 @@ export async function createHcManusRecord(params: HcManusRecordParams): Promise<
     version: 8, kind: "manus", deliveryId: createHcDeliveryId(), invocationId: createHcInvocationId(),
     childAgent: params.childAgent, label: params.label, needsAlgorant: params.needsAlgorant,
     childSessionId: params.childSessionId, model: params.model, planRequired: false,
-    ...(params.taskId ? { taskId: params.taskId, assignment: params.assignment } : { brief: params.brief }),
+    ...(params.taskId ? { taskId: params.taskId } : { brief: params.brief }),
     ...(params.from ? { from: params.from } : {}),
     ownerSessionId: params.ownerSessionId, owner: params.owner, createdAt: now, updatedAt: now, state: "pending", integration: params.integration,
   };
