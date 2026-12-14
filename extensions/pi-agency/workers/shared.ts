@@ -477,6 +477,32 @@ export async function validateCapturedCheckout(identity: { checkoutPath: string;
   return branch;
 }
 
+/** `capturedTip` is set only when the checkout is on another branch and `refs/heads/<captured>` was proven contained. */
+export type SharedCheckoutState = { branch: string; head: string; capturedTip?: string };
+
+/** Finish of a no-receipt shared-checkout (`worktree:false`) manus only; Workers and worktree children keep `validateCapturedCheckout`: the shared checkout may have moved off the captured branch.
+ * Same captured repository and path, an attached HEAD, and either the captured branch or a real local
+ * `refs/heads/<captured>` whose tip contains the launch base and is an ancestor of the current HEAD (git proves both). */
+export async function validateSharedCheckout(integration: { repoKey: string; baseHead?: string; source: { checkoutPath: string; branch: string }; target: { checkoutPath: string; branch: string } }, label: string): Promise<SharedCheckoutState> {
+  const { source, target } = integration;
+  if (source.checkoutPath !== target.checkoutPath || source.branch !== target.branch) throw new Error(`${label}: a shared checkout must capture one path and branch, not ${source.checkoutPath}@${source.branch} and ${target.checkoutPath}@${target.branch}. Finish made no changes.`);
+  const actualRepoKey = await checkoutRepoKey(source.checkoutPath, label);
+  const capturedRepoKey = integration.repoKey.endsWith("/.git") ? integration.repoKey : `${integration.repoKey}/.git`;
+  if (actualRepoKey !== capturedRepoKey) throw new Error(`${label} checkout ${source.checkoutPath} belongs to ${actualRepoKey}, not captured repository ${integration.repoKey}. Finish made no changes.`);
+  const branch = await checkoutBranch(source.checkoutPath, label);
+  const head = await nativeHead(source.checkoutPath, label);
+  if (branch === source.branch) return { branch, head };
+  const base = integration.baseHead;
+  if (!base) throw new Error(`${label} branch changed to ${branch}; expected captured branch ${source.branch}, and no launch base was captured to prove containment. Finish made no changes.`);
+  let tip: string;
+  try { tip = (await command("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${source.branch}^{commit}`], source.checkoutPath)).trim(); }
+  catch { throw new Error(`${label} branch changed to ${branch}; captured branch ${source.branch} no longer exists as a local branch, so nothing proves its work is contained. Finish made no changes.`); }
+  const ancestor = async (older: string, newer: string) => command("git", ["merge-base", "--is-ancestor", older, newer], source.checkoutPath).then(() => true, () => false);
+  if (!await ancestor(base, tip)) throw new Error(`${label} captured branch ${source.branch} (${tip}) does not contain the launch base ${base}. Finish made no changes.`);
+  if (!await ancestor(tip, head)) throw new Error(`${label} branch changed to ${branch}; captured branch ${source.branch} (${tip}) is not contained in its HEAD ${head}. Integrate it first. Finish made no changes.`);
+  return { branch, head, capturedTip: tip };
+}
+
 export async function requireCleanCheckout(checkoutPath: string, label: string): Promise<void> {
   let status: string;
   try {

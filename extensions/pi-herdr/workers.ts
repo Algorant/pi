@@ -24,7 +24,7 @@ import {
   approvedHookTypes, captureWorkerAssignment, checkInNotifier, checkoutBranch, checkoutRepoKey, command, diagnosticText, formatWorkerDiff, integrateSource, IntegrationError, workerDiff,
   latestTodoList, nativeCheckoutPresent, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch,
   providerErrorDiagnostic, rejectedReportDiagnostic, removeNativeWorkerCheckout, requireActiveTask, requireCleanCheckout, sourceAlreadyIntegrated, tandemCounts, tandemShow,
-  taskPlanRequired, validateCapturedCheckout, validateNativeRemovalResult, validateWorkerDispatch,
+  taskPlanRequired, validateCapturedCheckout, validateNativeRemovalResult, validateSharedCheckout, type SharedCheckoutState, validateWorkerDispatch,
   withCheckIn, benchmarkWorkerModelArgument, type WorkerReportInput,
 } from "../pi-agency/workers/shared.ts";
 import { hcProfileRequested } from "../pi-agency/subagents/profile.ts";
@@ -1204,8 +1204,11 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     const target = integration.target.checkoutPath;
     // The captured target branch matters only to a merge. A saved receipt means the merge is done and the target
     // checkout is just a git cwd (its branch may have moved on), so only prove it is still the captured repository.
-    if (!outcome) await validateCapturedCheckout(integration.target, integration.repoKey, "Integration target");
-    else {
+    // A no-receipt worktree:false manus is validated once, below, as a shared checkout; every other child keeps the strict check.
+    const sharedManus = manus && !hasWorktree(record);
+    if (!outcome) {
+      if (!sharedManus) await validateCapturedCheckout(integration.target, integration.repoKey, "Integration target");
+    } else {
       const targetRepoKey = await checkoutRepoKey(target, "Integration target");
       if (targetRepoKey !== (integration.repoKey.endsWith("/.git") ? integration.repoKey : `${integration.repoKey}/.git`)) throw new Error(`Integration target checkout ${target} belongs to ${targetRepoKey}, not captured repository ${integration.repoKey}. Finish made no changes.`);
     }
@@ -1232,7 +1235,10 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       if (liveTip !== outcome.sourceTip) throw new Error(`Worker ${params.agent} saved receipt integrated source ${outcome.sourceTip}, but its checkout is now at ${liveTip}; finish refuses to report the later commit as integrated. Review it and integrate it separately.`);
     }
     if (!outcome) {
-      await validateCapturedCheckout(integration.source, integration.repoKey, "Worker source");
+      // One snapshot of a shared manus's checkout: captured branch or a contained one (never switched, merged or removed).
+      let shared: SharedCheckoutState | undefined;
+      if (sharedManus) shared = await validateSharedCheckout(integration, "Shared manus");
+      else await validateCapturedCheckout(integration.source, integration.repoKey, "Worker source");
       await requireCleanCheckout(integration.source.checkoutPath, "Worker source");
       // One capture: the ready-SHA gate, recorded-check reuse and the locked recheck all use this same HEAD.
       const checkedHead = await nativeHead(integration.source.checkoutPath, "Worker source");
@@ -1251,7 +1257,18 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       let before = integration.baseHead!;
       let result: string;
       let tips = await sourceAlreadyIntegrated(integration);
-      if (!hasWorktree(record)) {
+      if (shared) {
+        // The checks ran for minutes: branch, HEAD and the captured tip must still be exactly what was proven.
+        const again = await validateSharedCheckout(integration, "Shared manus");
+        if (again.branch !== shared.branch || again.head !== shared.head || again.head !== checkedHead || again.capturedTip !== shared.capturedTip) {
+          throw new Error(`Shared checkout ${target} changed during finish checks (${shared.branch}@${shared.head} → ${again.branch}@${again.head}); nothing was recorded. Finish made no changes.`);
+        }
+        alreadyMerged = true;
+        tips = { sourceTip: again.head, targetTip: again.head };
+        result = again.capturedTip
+          ? `worktree:false: captured branch ${integration.source.branch} is contained in ${again.branch}@${again.head}; no merge, no switch`
+          : "worktree:false: commit already on target; no merge";
+      } else if (!hasWorktree(record)) {
         alreadyMerged = true;
         tips = { sourceTip: await nativeHead(target, "Shared checkout"), targetTip: await nativeHead(target, "Shared checkout") };
         result = "worktree:false: commit already on target; no merge";
