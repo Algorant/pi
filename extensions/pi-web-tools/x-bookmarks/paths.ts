@@ -3,10 +3,10 @@
 export const BOOKMARKS_FOLDER = "Agentic/bookmarks";
 export const BASE_NAME = "Bookmarks.base";
 
-export type Layout = { folder: string; posts: string; authors: string; media: string; base: string };
+export type Layout = { folder: string; posts: string; authors: string; base: string };
 
 export function layoutFor(folder = BOOKMARKS_FOLDER): Layout {
-	return { folder, posts: `${folder}/posts`, authors: `${folder}/authors`, media: `${folder}/media`, base: `${folder}/${BASE_NAME}` };
+	return { folder, posts: `${folder}/posts`, authors: `${folder}/authors`, base: `${folder}/${BASE_NAME}` };
 }
 
 export function postPath(layout: Layout, title: string): string {
@@ -16,11 +16,6 @@ export function postPath(layout: Layout, title: string): string {
 export function authorPath(layout: Layout, handle: string): string {
 	if (!/^[A-Za-z0-9_]{1,15}$/.test(handle)) throw new Error(`Unsafe handle for a note name: ${JSON.stringify(handle)}`);
 	return `${layout.authors}/@${handle}.md`;
-}
-
-export function cardPath(layout: Layout, tweetId: string): string {
-	if (!/^\d+$/.test(tweetId)) throw new Error(`Unsafe tweet id for a file name: ${JSON.stringify(tweetId)}`);
-	return `${layout.media}/${tweetId}.png`;
 }
 
 /** Status id of a canonical `https://x.com/<handle>/status/<id>` source (quotes around it tolerated). */

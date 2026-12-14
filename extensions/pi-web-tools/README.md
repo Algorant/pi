@@ -98,11 +98,11 @@ Ketch can exit successfully while warning that one page could not be fetched. Th
 | `index.ts` | `registerXBookmarks(pi)`: tool schema and action dispatch |
 | `xurl.ts` | one `fnox … exec -- node xurl-runner.mjs` launch per sync; its read-only xurl GETs (`whoami`, bookmarks page, conversation search) and error kinds |
 | `xurl-runner.mjs` | the process fnox starts: runs each allowlisted read-only xurl argv received on stdin one at a time, answers on stdout, exits at stdin EOF or SIGTERM |
-| `sync.ts` | page newest→oldest, skip saved status ids, write post/author notes, create or update `Bookmarks.base` (tool-owned), report each note's saved source text within the per-note/per-report caps plus the curate rules |
+| `sync.ts` | page newest→oldest, skip saved status ids, write each page's post/author notes in one Obsidian batch, create or update `Bookmarks.base` (tool-owned), report each note's saved source text within the per-note/per-report caps plus the curate rules |
 | `note.ts` | post/author note rendering, provisional title and summary, Saved text callout |
 | `thread.ts` | fold the author's own follow-ups into a thread |
-| `cover.ts`, `card.ts` | pick a cover from media/quotes/articles/link previews; render a PNG card for text-only posts |
-| `curate.ts` | plan-then-write title rename, summary, tags, status, related links |
+| `cover.ts` | pick a cover from media/quotes/articles/link previews; a text-only post gets `cover: ""` (no generated image) |
+| `curate.ts` | plan-then-write title rename, summary, tags, status, related links (one batched write; a failed note is reported, the rest stand) |
 | `read.ts` | read one saved post note by title or path (exact text, bounded to Pi's tool-output limit) |
 | `paths.ts`, `tags.ts`, `base.ts` | vault layout and titles, tag validation/preference, the Bookmarks Base definition |
 

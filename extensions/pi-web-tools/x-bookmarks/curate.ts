@@ -1,18 +1,21 @@
-import type { ObsidianClient } from "../../lib/obsidian-cli.ts";
+import type { BatchOp, ObsidianClient } from "../../lib/obsidian-cli.ts";
 import { escapeMarkdown, yamlString } from "./note.ts";
 import { checkTitle, postPath, resolvePostNote, type Layout } from "./paths.ts";
 import { MAX_NOTES_PER_CALL, MAX_TAGS_PER_NOTE, parseTagCounts, validateTag } from "./tags.ts";
 
 // Curate: give saved posts their final title (a rename that keeps links intact), summary (frontmatter and lede),
-// ordered tags, status, and Algorant-approved related links. Every note is read and the whole batch is planned
-// and validated before the first write. The `## Notes` section and everything after the lede is never touched.
+// ordered tags, status, and Algorant-approved related links. Every note is read (one Obsidian call) and the whole
+// batch is planned and validated before the first write; the writes then go out together in one batch, one unit per
+// note (content, then rename), so a failed note never takes the others with it and each outcome is reported by name.
+// The `## Notes` section and everything after the lede is never touched.
 
 export const STATUSES = ["inbox", "active", "archived"] as const;
 export const MAX_SUMMARY = 400;
 
 export type CurateRequest = { path: string; title?: string; summary?: string; tags?: string[]; status?: string; related?: string[] };
 
-export type CuratedNote = { from: string; path: string; renamed: boolean; changes: string[]; written: boolean };
+/** `written`: everything planned took effect. `contentWritten` without it: the text changed but the rename did not. */
+export type CuratedNote = { from: string; path: string; renamed: boolean; changes: string[]; written: boolean; contentWritten: boolean; error?: string; unknown?: boolean };
 export type CurateOutcome = { text: string; details: Record<string, unknown> };
 
 function message(error: unknown): string {
@@ -122,11 +125,13 @@ export async function runCurate(options: { client: ObsidianClient; layout: Layou
 	await client.verifyVault(signal);
 
 	// Plan phase: read every note and check the whole batch before any write.
-	const postFiles = new Set((await client.listMarkdown(layout.posts, false, signal)).map((f) => f.path.toLowerCase()));
+	const snapshot = await client.listAndRead(layout.posts, requests.map((r) => r.resolved), signal);
+	const postFiles = new Set(snapshot.files.map((path) => path.toLowerCase()));
 	const claimed = new Set<string>();
 	const plans: Plan[] = [];
-	for (const request of requests) {
-		const text = await client.read(request.resolved, signal);
+	for (const [index, request] of requests.entries()) {
+		const text = snapshot.texts[index];
+		if (text === null) throw new Error(`File not found: ${request.resolved}`);
 		const doc = splitNote(text, request.resolved);
 		const handle = /\[\[@([A-Za-z0-9_]+)\]\]/.exec(readScalar(doc.fm, "author") ?? "")?.[1];
 		if (!handle) throw new Error(`${request.resolved} has no author link; it is not a v0.2 post note.`);
@@ -200,34 +205,47 @@ export async function runCurate(options: { client: ObsidianClient; layout: Layou
 		}
 	}
 
-	// Write phase: content first (guarded against concurrent edits), then the rename.
-	const results: CuratedNote[] = plans.map((p) => ({ from: p.request.resolved, path: p.target, renamed: p.target !== p.request.resolved, changes: p.changes, written: false }));
-	let failure: string | undefined;
-	for (const [index, plan] of plans.entries()) {
-		try {
-			const next = joinNote(plan.doc);
-			if (next !== plan.text) await client.replaceIfUnchanged(plan.request.resolved, plan.text, next, signal);
-			if (plan.target !== plan.request.resolved) await client.rename(plan.request.resolved, plan.target, signal);
-			results[index].written = true;
-		} catch (error) {
-			failure = `${plan.request.resolved}: ${message(error)}`;
-			break;
+	// Write phase: one batch, one unit per note: content first (guarded against concurrent edits), then the rename.
+	const results: CuratedNote[] = plans.map((p) => ({ from: p.request.resolved, path: p.target, renamed: p.target !== p.request.resolved, changes: p.changes, written: false, contentWritten: false }));
+	const units: BatchOp[][] = plans.map((plan) => {
+		const unit: BatchOp[] = [];
+		const next = joinNote(plan.doc);
+		if (next !== plan.text) unit.push({ op: "replaceIfUnchanged", path: plan.request.resolved, expected: plan.text, next });
+		if (plan.target !== plan.request.resolved) unit.push({ op: "rename", from: plan.request.resolved, to: plan.target });
+		return unit;
+	});
+	const outcomes = units.some((u) => u.length) ? await client.batch(units.filter((u) => u.length), signal) : [];
+	let at = 0;
+	for (const [index, unit] of units.entries()) {
+		if (!unit.length) {
+			results[index].written = true; // nothing to change: already as requested
+			continue;
+		}
+		const outcome = outcomes[at++];
+		results[index].written = outcome.ok;
+		results[index].contentWritten = unit[0].op === "replaceIfUnchanged" && outcome.completed >= 1;
+		if (!outcome.ok) {
+			results[index].error = outcome.error;
+			results[index].unknown = outcome.unknown;
 		}
 	}
+	const failed = results.filter((r) => !r.written);
 	const done = results.filter((r) => r.written);
 	const lines = [
-		failure
-			? `Curate STOPPED by an error after ${done.length}/${results.length} note(s): ${failure}`
+		failed.length
+			? `Curate PARTIAL: ${done.length}/${results.length} note(s) written, ${failed.length} not fully written (listed below); the other notes are as reported.`
 			: `Curated ${done.length} note(s).`,
 		...results.map((r) => {
-			const label = r.written ? (r.changes.length ? r.changes.join(", ") : "unchanged") : "NOT written";
-			return `- ${r.renamed ? `${r.from} → ${r.path}` : r.path}: ${label}`;
+			const where = r.renamed ? `${r.from} → ${r.path}` : r.path;
+			if (r.written) return `- ${where}: ${r.changes.length ? r.changes.join(", ") : "unchanged"}`;
+			const state = r.unknown ? "OUTCOME UNKNOWN (check the note)" : r.contentWritten ? "content written but NOT renamed (still at the old path)" : "NOT written";
+			return `- ${where}: ${state}: ${r.error ?? "unknown error"}`;
 		}),
 	];
 	const appliedNew = new Set<string>();
 	const appliedReused = new Set<string>();
 	for (const [index, plan] of plans.entries()) {
-		if (!results[index].written || !plan.request.tags) continue;
+		if (!(results[index].written || results[index].contentWritten) || !plan.request.tags) continue;
 		for (const tag of plan.request.tags) (newTags.has(tag) ? appliedNew : appliedReused).add(tag);
 	}
 	if (known) lines.push(appliedNew.size ? `New tags (not previously in the vault; list them for Algorant): ${[...appliedNew].join(", ")}` : "No new tags introduced.");
@@ -238,10 +256,10 @@ export async function runCurate(options: { client: ObsidianClient; layout: Layou
 			action: "curate",
 			noteCount: results.length,
 			writtenCount: done.length,
-			notes: results.map((r, i) => ({ path: r.path, handle: plans[i].handle, renamed: r.renamed, changes: r.changes, written: r.written })),
+			notes: results.map((r, i) => ({ path: r.path, handle: plans[i].handle, renamed: r.renamed, changes: r.changes, written: r.written, contentWritten: r.contentWritten, error: r.error, unknown: r.unknown })),
 			newTags: [...appliedNew],
 			reusedTags: [...appliedReused],
-			error: failure,
+			failedCount: failed.length,
 		},
 	};
 }

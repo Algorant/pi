@@ -131,13 +131,6 @@ export function localDate(date: Date): string {
 	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** `Aug 24, 2026`, in local time. */
-export function longDate(date: Date): string {
-	return `${MONTHS[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`;
-}
-
 function parseDate(iso: string | undefined): Date | undefined {
 	if (!iso) return undefined;
 	const date = new Date(iso);
@@ -187,13 +180,10 @@ export type Parts = {
 	source: string;
 	kind: Kind;
 	posted?: string;
-	postedLabel?: string;
 	/** One-line plain text for the provisional summary and lede. */
 	excerpt: string;
 	/** Raw text the provisional title is cut from. */
 	titleSeed: string;
-	/** Plain text for the generated card (no URLs). */
-	cardText: string;
 	ownBlock: string[];
 	refBlocks: string[][];
 	/** Plain-text twins of `ownBlock` and `refBlocks` (no Markdown escaping) for the sync report. */
@@ -312,10 +302,8 @@ export function describePost(tweet: ApiTweet, includes: Includes): Parts {
 		source,
 		kind,
 		posted: postedAt ? localDate(postedAt) : undefined,
-		postedLabel: postedAt ? longDate(postedAt) : undefined,
 		excerpt: excerpt || `Post by @${handle}`,
 		titleSeed: seed,
-		cardText: oneLine(ownText.plain),
 		ownBlock,
 		refBlocks,
 		ownPlain,

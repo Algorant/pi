@@ -237,6 +237,55 @@ function spawnCli(command: string, args: string[], options: { signal?: AbortSign
 	});
 }
 
+/**
+ * One step of a batched write unit (see `ObsidianClient.batch`). `createIfAbsent` leaves an existing file alone and
+ * reports `existed`; `create` fails on an existing path; `replaceIfUnchanged` fails when the text moved on; `rename`
+ * keeps links intact and fails on an existing target. Missing parent folders are created.
+ */
+export type BatchOp =
+	| { op: "create"; path: string; text: string }
+	| { op: "createIfAbsent"; path: string; text: string }
+	| { op: "replaceIfUnchanged"; path: string; expected: string; next: string }
+	| { op: "rename"; from: string; to: string };
+
+/**
+ * Outcome of one unit. `completed` counts its leading ops that took effect; `error` names why the rest did not.
+ * `values` holds each completed op's result (`created`/`existed` for createIfAbsent), empty when it was reconstructed
+ * by the follow-up check (`verified`). `unknown`: neither the call nor the check could establish what happened.
+ */
+export type BatchResult = { ok: boolean; completed: number; values: string[]; error?: string; verified?: boolean; unknown?: boolean };
+
+export const BATCH_MAX_UNITS = 25;
+// Per-eval share of the payload bound: the verify eval resends the same units, so each chunk is kept well below it.
+const BATCH_CHUNK_BASE64_CHARS = 90_000;
+
+const MK_PARENTS = `const mk=async(t)=>{${makeParents("t")}};`;
+// Evaluated inside Obsidian; no backslashes (see header). Each unit's failure is caught and recorded, not thrown.
+const BATCH_BODY = [
+	MK_PARENTS,
+	"const out=[];for(const u of p.units){const r={completed:0,values:[]};",
+	"try{for(const o of u){",
+	"if(o.op==='create'||o.op==='createIfAbsent'){",
+	"if(app.vault.getAbstractFileByPath(o.path)){if(o.op==='create')throw new Error('File already exists: '+o.path);r.values.push('existed');}",
+	"else{await mk(o.path);await app.vault.create(o.path,o.text);r.values.push('created');}}",
+	"else if(o.op==='replaceIfUnchanged'){const f=app.vault.getFileByPath(o.path);if(!f)throw new Error('File not found: '+o.path);",
+	"await app.vault.process(f,d=>{if(d!==o.expected)throw new Error('Note changed since it was read: '+o.path);return o.next;});r.values.push('replaced');}",
+	"else if(o.op==='rename'){const f=app.vault.getFileByPath(o.from);if(!f)throw new Error('File not found: '+o.from);",
+	"if(app.vault.getAbstractFileByPath(o.to))throw new Error('File already exists: '+o.to);await mk(o.to);await app.fileManager.renameFile(f,o.to);r.values.push('renamed');}",
+	"else throw new Error('Unknown batch op: '+o.op);",
+	"r.completed++;}}catch(e){r.error=String(e&&e.message||e);}",
+	"out.push(r);}return out;",
+].join("");
+// Read-only: per unit, per op, whether its postcondition holds now. A file written by an op may since have been moved by a later rename of it in the same unit.
+const VERIFY_BODY = [
+	"const textOf=async(path)=>{const f=app.vault.getFileByPath(path);return f?await app.vault.read(f):null;};",
+	"const out=[];for(const u of p.units){const r=[];for(let i=0;i<u.length;i++){const o=u[i];let ok=false;",
+	"if(o.op==='rename')ok=app.vault.getFileByPath(o.to)!==null&&app.vault.getAbstractFileByPath(o.from)===null;",
+	"else{const where=[o.path];for(const l of u.slice(i+1))if(l.op==='rename'&&l.from===where[where.length-1])where.push(l.to);",
+	"for(const w of where){const t=await textOf(w);if(t!==null&&(o.op==='createIfAbsent'||t===(o.op==='create'?o.text:o.next)))ok=true;}}",
+	"r.push(ok);}out.push(r);}return out;",
+].join("");
+
 const CREATE_GUARD = "if(app.vault.getAbstractFileByPath(p.path))throw new Error('File already exists: '+p.path);";
 function makeParents(target: string): string {
 	return [
@@ -441,17 +490,6 @@ export class ObsidianClient {
 		);
 	}
 
-	/** Create a new binary file (for example a PNG), creating missing parent folders. Throws if the path exists. */
-	async createBinary(path: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
-		await this.mutate(
-			`createBinary ${path}`,
-			`${CREATE_GUARD}${MAKE_PARENTS}const bin=Uint8Array.from(atob(p.data),c=>c.charCodeAt(0));await app.vault.createBinary(p.path,bin.buffer);`,
-			{ path, data: Buffer.from(bytes).toString("base64") },
-			{ body: "return app.vault.getFileByPath(p.path)!==null;", payload: { path }, check: (exists: boolean) => (exists ? undefined : `${path} does not exist`) },
-			signal,
-		);
-	}
-
 	/** Rename or move a file with app.fileManager.renameFile, which keeps links to it intact. Creates missing parent folders of the target. Throws if the target exists. */
 	async rename(from: string, to: string, signal?: AbortSignal): Promise<void> {
 		await this.mutate(
@@ -490,6 +528,92 @@ export class ObsidianClient {
 			"const f=app.vault.getFileByPath(p.path);if(!f)throw new Error('File not found: '+p.path);await app.vault.process(f,d=>{if(d!==p.expected)throw new Error('Note changed since it was read: '+p.path);return p.next;});",
 			{ path, expected, next },
 			textEquals(path, next),
+			signal,
+		);
+	}
+
+	/**
+	 * Run write units in as few Obsidian calls as possible: every unit is a short list of ops executed in order
+	 * inside one eval. A failing op ends only its own unit; later units still run. Every unit gets a result, never
+	 * silence: when the eval returns nothing or breaks, one read-only eval checks what each unit left behind, and a
+	 * unit whose outcome cannot be established is reported `unknown`, never as success. Calls are chunked under the
+	 * payload bound and BATCH_MAX_UNITS so each eval stays short.
+	 */
+	async batch(units: BatchOp[][], signal?: AbortSignal): Promise<BatchResult[]> {
+		const results: BatchResult[] = [];
+		let chunk: BatchOp[][] = [];
+		let size = 0;
+		const flush = async () => {
+			if (chunk.length) results.push(...(await this.batchChunk(chunk, signal)));
+			chunk = [];
+			size = 0;
+		};
+		for (const unit of units) {
+			const weight = Math.ceil((Buffer.byteLength(JSON.stringify(unit), "utf8") * 4) / 3);
+			if (weight > MAX_PAYLOAD_BASE64_CHARS - 2_000) {
+				throw new ObsidianCliError(`A batched write is too large for the Obsidian CLI (about ${Math.floor((weight * 3) / 4 / 1000)} KB; limit about ${Math.floor((MAX_PAYLOAD_BASE64_CHARS * 3) / 4 / 1000)} KB). Split it into smaller notes.`);
+			}
+			if (chunk.length && (chunk.length >= BATCH_MAX_UNITS || size + weight > BATCH_CHUNK_BASE64_CHARS)) await flush();
+			chunk.push(unit);
+			size += weight;
+		}
+		await flush();
+		return results;
+	}
+
+	private async batchChunk(units: BatchOp[][], signal?: AbortSignal): Promise<BatchResult[]> {
+		let problem: string;
+		try {
+			const raw = await this.evalJson<Array<{ completed: number; values: string[]; error?: string }>>(BATCH_BODY, { units }, signal);
+			return raw.map((r, i) => ({ ok: !r.error && r.completed === units[i].length, completed: r.completed, values: r.values, error: r.error }));
+		} catch (error) {
+			if (signal?.aborted) throw error;
+			problem = error instanceof Error ? error.message : String(error);
+		}
+		// The eval returned nothing or failed as a whole: it may still have run, so look at the result.
+		let state: boolean[][];
+		try {
+			state = await this.evalJson<boolean[][]>(VERIFY_BODY, { units }, signal);
+		} catch (error) {
+			if (signal?.aborted) throw error;
+			const why = `Obsidian outcome unknown (${problem}; the follow-up check also failed: ${error instanceof Error ? error.message : String(error)})`;
+			return units.map((unit) => ({ ok: false, completed: 0, values: [], error: why, unknown: true }));
+		}
+		return units.map((unit, i) => {
+			const completed = state[i].findIndex((done) => !done);
+			const done = completed < 0 ? unit.length : completed;
+			return done === unit.length
+				? { ok: true, completed: done, values: [], verified: true }
+				: { ok: false, completed: done, values: [], error: `${problem}; the follow-up check found ${done} of ${unit.length} step(s) in effect`, verified: true };
+		});
+	}
+
+	/** One eval: the text of each existing path (null when missing) and every markdown file path under `folder`. */
+	listAndRead(folder: string, paths: string[], signal?: AbortSignal): Promise<{ files: string[]; texts: Array<string | null> }> {
+		return this.evalJson(
+			[
+				"const prefix=p.folder+'/';",
+				"const files=app.vault.getMarkdownFiles().filter(f=>f.path.startsWith(prefix)).map(f=>f.path).sort();",
+				"const texts=[];for(const path of p.paths){const f=app.vault.getFileByPath(path);texts.push(f?await app.vault.read(f):null);}",
+				"return {files,texts};",
+			].join(""),
+			{ folder, paths },
+			signal,
+		);
+	}
+
+	/** One eval: `frontmatterValues` for `folder` plus the exact text of `path` (null when it does not exist). */
+	async frontmatterValuesAndText(folder: string, key: string, path: string, signal?: AbortSignal): Promise<{ values: Array<{ path: string; value: string | null }>; text: string | null }> {
+		return this.evalJson(
+			[
+				"const prefix=p.folder+'/';const values=[];",
+				"for(const f of app.vault.getMarkdownFiles()){if(!f.path.startsWith(prefix)||f.path.indexOf('/',prefix.length)>=0)continue;",
+				"const lines=(await app.vault.read(f)).split(String.fromCharCode(10));let value=null;",
+				"if(lines[0]==='---'){for(let i=1;i<lines.length&&lines[i]!=='---';i++){if(lines[i].startsWith(p.key+':')){value=lines[i].slice(p.key.length+1).trim();break;}}}",
+				"values.push({path:f.path,value});}",
+				"const g=app.vault.getFileByPath(p.path);return {values,text:g?await app.vault.read(g):null};",
+			].join(""),
+			{ folder, key, path },
 			signal,
 		);
 	}

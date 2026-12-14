@@ -1,14 +1,14 @@
 import { httpUrl, type ApiMedia, type ApiTweet, type ApiUrl, type Includes } from "./note.ts";
 
 // Cover lookup. Order: the post's own photo/video thumbnail/GIF, media of the quoted or replied-to post, an X
-// article's cover image, the preview image of the first expanded link; only a genuinely text-only post gets a
-// generated card. A post that should have a cover but whose lookup yields nothing is a failure, never a card.
+// article's cover image, the preview image of the first expanded link. A genuinely text-only post has no cover
+// (`cover: ""`, no generated image). A post that should have a cover but whose lookup yields nothing is a failure.
 
 export type CoverSource = "media" | "quoted media" | "article" | "link";
 
 export type Cover =
 	| { kind: "url"; url: string; from: CoverSource }
-	| { kind: "card" }
+	| { kind: "none" }
 	| { kind: "failed"; reason: string };
 
 const X_HOST = /^https?:\/\/(?:www\.)?(?:x|twitter)\.com\//i;
@@ -67,5 +67,5 @@ export function resolveCover(tweet: ApiTweet, includes: Includes): Cover {
 		if (url) return { kind: "url", url, from: "link" };
 	}
 
-	return missing.length ? { kind: "failed", reason: missing[0] } : { kind: "card" };
+	return missing.length ? { kind: "failed", reason: missing[0] } : { kind: "none" };
 }

@@ -80,14 +80,18 @@ const canonical = (value: unknown): unknown =>
 			? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]))
 			: value;
 
-/** Create the base when absent, or replace it when its parsed definition differs from the generated one. */
-export async function ensureBookmarksBase(client: ObsidianClient, layout: Layout, signal?: AbortSignal): Promise<"created" | "updated" | "current"> {
+/**
+ * Create the base when absent, or replace it when its parsed definition differs from the generated one. `current` is
+ * the base's text as the sync's single vault snapshot read it (null when the file does not exist), so no extra
+ * Obsidian call is spent on a base that is already current.
+ */
+export async function ensureBookmarksBase(client: ObsidianClient, layout: Layout, current: string | null, signal?: AbortSignal): Promise<"created" | "updated" | "current"> {
 	const wanted = bookmarksBase(layout.folder);
-	if ((await client.stat(layout.base, signal)) === null) {
+	if (current === null) {
 		await client.create(layout.base, wanted, signal);
 		return "created";
 	}
-	const same = JSON.stringify(canonical(Bun.YAML.parse(await client.read(layout.base, signal)))) === JSON.stringify(canonical(Bun.YAML.parse(wanted)));
+	const same = JSON.stringify(canonical(Bun.YAML.parse(current))) === JSON.stringify(canonical(Bun.YAML.parse(wanted)));
 	if (same) return "current";
 	await client.overwrite(layout.base, wanted, signal);
 	return "updated";
