@@ -50,7 +50,9 @@ Everything uses Algorant's Verdigris palette (`~/Projects/verdigris`;
 canonical data in `palette/verdigris.json`). Verdigris is a dark theme:
 design dark first, and offer light only as an optional convenience (for
 example `prefers-color-scheme`), never as a default, a first option or a
-recommended pick.
+recommended pick. Never show Algorant a light-mode render, screenshot or
+mockup unless he asks for one (AGENTS.md *Dark mode only*): capture apps and
+pages in their dark mode.
 
 | Core | Hex | Role |
 | --- | --- | --- |
