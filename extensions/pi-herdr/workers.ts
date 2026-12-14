@@ -21,7 +21,7 @@ import {
 import {
   DiscardParameters, FeedbackParameters, MAX_PROMPT_LENGTH, PauseParameters, REJECTED_REPORT_SUFFIX,
   WorkerAnswerParameters, WorkerAskParameters, WorkerReportParameters,
-  approvedHookTypes, captureWorkerAssignment, checkInNotifier, checkoutBranch, command, diagnosticText, formatWorkerDiff, integrateSource, IntegrationError, workerDiff,
+  approvedHookTypes, captureWorkerAssignment, checkInNotifier, checkoutBranch, checkoutRepoKey, command, diagnosticText, formatWorkerDiff, integrateSource, IntegrationError, workerDiff,
   latestTodoList, nativeCheckoutPresent, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch,
   providerErrorDiagnostic, rejectedReportDiagnostic, removeNativeWorkerCheckout, requireActiveTask, requireCleanCheckout, sourceAlreadyIntegrated, tandemCounts, tandemShow,
   taskPlanRequired, validateCapturedCheckout, validateNativeRemovalResult, validateWorkerDispatch,
@@ -174,6 +174,7 @@ async function keptSessionStart({ record, started }: WorkerView): Promise<HcWork
 }
 
 /** The discard receipt when the captured checkout, its Git registration and its branch were all absent and this discard never asked to remove them. */
+const FINISH_CHECKOUT_ALREADY_ABSENT = "Captured checkout was already absent when finish ran; nothing was removed.";
 const CHECKOUT_ALREADY_ABSENT = "Captured checkout, Git registration and branch were already absent when discard ran; nothing was removed.";
 
 /** Which tool is adopting a manus whose starter is gone. Only a discard may adopt one whose own terminal is gone too. */
@@ -1201,7 +1202,13 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     const finishedEarlier = Boolean(outcome?.acceptedAt && outcome.presentationClosedAt && outcome.removalCompletedAt);
     const { integration } = record;
     const target = integration.target.checkoutPath;
-    await validateCapturedCheckout(integration.target, integration.repoKey, "Integration target");
+    // The captured target branch matters only to a merge. A saved receipt means the merge is done and the target
+    // checkout is just a git cwd (its branch may have moved on), so only prove it is still the captured repository.
+    if (!outcome) await validateCapturedCheckout(integration.target, integration.repoKey, "Integration target");
+    else {
+      const targetRepoKey = await checkoutRepoKey(target, "Integration target");
+      if (targetRepoKey !== (integration.repoKey.endsWith("/.git") ? integration.repoKey : `${integration.repoKey}/.git`)) throw new Error(`Integration target checkout ${target} belongs to ${targetRepoKey}, not captured repository ${integration.repoKey}. Finish made no changes.`);
+    }
     const live = await liveChild(worker);
     if (live && runtimeState(live) === "working") throw new Error(`${kindName} ${params.agent} is working; wait for its ${manus ? "delivery" : "handoff"} before finish.`);
     if (crashSummary && live) throw new Error(`Worker ${params.agent} has a live invocation (${live.address}); crashSummary applies only when none is running.`);
@@ -1273,7 +1280,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       }
     }
     // A manus has no typed report: its accepted outcome is the integration plus the files it changed.
-    const manusAccepted = manus ? await manusAcceptance(record, outcome!) : undefined;
+    const manusAccepted = manus && !outcome!.acceptedAt ? await manusAcceptance(record, outcome!) : undefined;
     const step = async (failure: string, run: () => Promise<void>) => {
       try { await run(); }
       catch (error) {
@@ -1299,8 +1306,11 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
         return;
       }
       if (!await nativeCheckoutPresent(target, integration.source, false)) {
-        // Observed gone from Git and disk: proven as this finish's own removal only when it stamped the request first.
-        if (outcome!.removalRequestedAt === undefined) throw new Error(`Captured checkout ${integration.source.checkoutPath} is already gone, but this finish never requested its removal; it records no removal.`);
+        // Observed gone from Git and disk: a removal this finish stamped first is recorded as observed complete; otherwise it is recorded as already absent, never as a removal it did.
+        if (outcome!.removalRequestedAt === undefined) {
+          await write({ ...outcome!, removalResult: FINISH_CHECKOUT_ALREADY_ABSENT, removalCompletedAt: Date.now(), finishDiagnostic: undefined });
+          return;
+        }
         await write({ ...outcome!, removalResult: "Requested Worktrunk removal observed complete: the captured checkout is no longer registered with Git or present on disk.", removalCompletedAt: Date.now(), finishDiagnostic: undefined });
         return;
       }
