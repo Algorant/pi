@@ -6,7 +6,9 @@
  * Reuses `/limits`' own provider set, fetchers and controller
  * (pi-providers/quota: providerConfigured, buildFetchers, LimitsController);
  * no second reader, endpoint or mapping. Anthropic/xAI credentials resolve
- * through Pi's ModelRegistry exactly as in a session. The OpenAI Codex-plan
+ * through Pi's ModelRegistry exactly as in a session; so does the Radius seat
+ * meter (Month window, seat tier plan, prepaid balance), whose OAuth token the
+ * registry refreshes when expired. The OpenAI Codex-plan
  * meter reads only the limits-owned sign-in written by `limits login`
  * (~/.local/state/pi-limits/codex-auth.json) through the public SDK; it never
  * reads or copies Pi's own credentials and has no ambient fallback.
@@ -107,7 +109,7 @@ if (refreshProvider !== undefined && selectedProvider === undefined && refreshPr
 const budgetMs = (maxAgeSeconds ?? 0) * 1000;
 
 const candidates = selectedProvider ? [selectedProvider as LimitsProvider] : [...LIMITS_PROVIDERS];
-const runtime = selectedProvider && !API_PROVIDERS.includes(selectedProvider as typeof API_PROVIDERS[number]) ? undefined : await ModelRuntime.create();
+const runtime = selectedProvider && selectedProvider !== "radius" && !API_PROVIDERS.includes(selectedProvider as typeof API_PROVIDERS[number]) ? undefined : await ModelRuntime.create();
 const ctx = { modelRegistry: runtime ? new ModelRegistry(runtime) : undefined } as unknown as ExtensionCommandContext;
 const started = Date.now();
 const configured = candidates.filter((provider) => providerConfigured(provider, ctx));
@@ -198,7 +200,7 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
       resetAt: window.resetAt ?? null,
     })),
     ...(provider === "openai" && source.planType ? { planType: source.planType } : {}),
-    ...((provider === "anthropic" || provider === "xai") ? planRow(source) : {}),
+    ...((provider === "anthropic" || provider === "xai" || provider === "radius") ? planRow(source) : {}),
     ...(source.money?.length ? { money: source.money } : {}),
     ...(source.balance ? { balance: source.balance } : {}),
     ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : status === "error" && view?.error ? { error: view.error } : {}),

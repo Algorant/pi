@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
 import {
-	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, fetchAntigravityLimits, filterPowerbarWindows, getUsageFailureDeadline, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError,
+	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, fetchRadiusLimits, fetchAntigravityLimits, filterPowerbarWindows, getUsageFailureDeadline, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError,
 	getUsageProvider, isCodexLoginNeeded, planInfoOf, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
 	readCachedLimits, refreshLimitsProvider, writeCachedLimits, LimitsRefreshLockError, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, windowResetText,
 	type LimitState, type ProviderLimits, type RateWindow, type UsageProvider,
@@ -16,6 +16,7 @@ const PLAN_FETCHERS: Record<UsageProvider, (ctx: ExtensionContext, signal?: Abor
 	anthropic: (_ctx, signal) => fetchAnthropicLimits(signal),
 	openai: (_ctx, signal) => fetchCodexPlanLimits(signal),
 	xai: (_ctx, signal) => fetchXaiLimits(signal),
+	radius: (ctx, signal) => fetchRadiusLimits(ctx, signal),
 	"google-antigravity": (_ctx, signal) => fetchAntigravityLimits(signal),
 };
 
@@ -310,7 +311,9 @@ export function registerPowerbar(pi: ExtensionAPI) {
 				const planInfo = Array.isArray(raw) ? {} : planInfoOf(raw);
 				const limits: LimitState = { status: "ready", windows, ...(planType ? { planType } : {}), ...planInfo, fetchedAt };
 				limitsByProvider.set(provider, limits);
-				writeCachedLimits(provider, { windows, ...(planType ? { planType } : {}), ...planInfo });
+				// The cache is shared with /limits: keep the balance and money rows a provider reads.
+				const extra = Array.isArray(raw) ? {} : { money: raw.money, balance: raw.balance };
+				writeCachedLimits(provider, { windows, ...extra, ...(planType ? { planType } : {}), ...planInfo });
 			},
 			{ signal: controller.signal },
 		)

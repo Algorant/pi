@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { BalanceInfo, MoneyLine, ProviderLimits, RateWindow, UsageProvider } from "./quota-service.ts";
-import { CACHE_TTL_MS, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, planInfoOf, readCachedLimits, refreshLimitsProvider, writeCachedLimits } from "./quota-service.ts";
+import { CACHE_TTL_MS, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchRadiusLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, planInfoOf, readCachedLimits, refreshLimitsProvider, writeCachedLimits } from "./quota-service.ts";
 import { isCodexLoginNeeded } from "./codex-auth.ts";
 import { fetchAntigravityLimits } from "../antigravity/quota.ts";
 export { fetchAntigravityLimits };
@@ -9,7 +9,7 @@ export { CACHE_TTL_MS };
 export * from "./quota-service.ts";
 export { CodexLoginCancelledError, LIMITS_AUTH_PATH, LIMITS_LOGIN_HINT, LIMITS_LOGIN_PROVIDER, MissingCodexLoginError, hasCodexLimitsLogin, isCodexLoginCancelled, isCodexLoginNeeded, loginCodexLimits } from "./codex-auth.ts";
 
-export const PLAN_PROVIDERS = ["openai", "xai", "anthropic", "google-antigravity"] as const;
+export const PLAN_PROVIDERS = ["openai", "xai", "radius", "anthropic", "google-antigravity"] as const;
 export const API_PROVIDERS = ["opencode-go", "openrouter", "baseten"] as const;
 export type LimitsProvider = (typeof PLAN_PROVIDERS)[number] | (typeof API_PROVIDERS)[number];
 export const LIMITS_PROVIDERS: readonly LimitsProvider[] = [...PLAN_PROVIDERS, ...API_PROVIDERS];
@@ -21,6 +21,7 @@ export const LABELS: Record<LimitsProvider, string> = {
   "google-antigravity": "Google Antigravity",
   openai: "OpenAI Codex plan",
   xai: "xAI Grok",
+  radius: "Radius",
   "opencode-go": "OpenCode Go",
   openrouter: "OpenRouter",
   baseten: "Baseten",
@@ -64,6 +65,7 @@ export function buildFetchers(ctx: ExtensionCommandContext): Partial<Record<Limi
     anthropic: fetchAnthropicLimits,
     openai: (signal) => fetchCodexPlanLimits(signal),
     xai: fetchXaiLimits,
+    radius: (signal) => fetchRadiusLimits(ctx, signal),
     "google-antigravity": fetchAntigravityLimits,
     "opencode-go": (signal) => fetchOpenCodeGoLimits(ctx, signal),
     openrouter: (signal) => fetchOpenRouterLimits(ctx, signal),

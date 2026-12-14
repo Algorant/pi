@@ -54,7 +54,7 @@ export type ProviderLimits = { windows: RateWindow[]; money?: MoneyLine[]; balan
  * (with `planAttemptedAt`) beside the previous label instead of costing the limits.
  */
 export type PlanInfo = { plan?: string; planFetchedAt?: number; planAttemptedAt?: number; planError?: string };
-const PLAN_LABEL_PROVIDERS = ["anthropic", "xai"];
+const PLAN_LABEL_PROVIDERS = ["anthropic", "xai", "radius"];
 const PLAN_OK_MS = 6 * 60 * 60_000;
 const PLAN_RETRY_MS = 60 * 60_000;
 
@@ -73,12 +73,13 @@ function planFieldsFor(provider: string, source: PlanInfo | undefined): PlanInfo
 	return PLAN_LABEL_PROVIDERS.includes(provider) ? planInfoOf(source) : {};
 }
 
-export type UsageProvider = "openai" | "anthropic" | "xai" | "google-antigravity";
+export type UsageProvider = "openai" | "anthropic" | "xai" | "radius" | "google-antigravity";
 
 const CACHE_PATHS: Record<string, string> = {
 	openai: join(homedir(), ".pi", "cache", "powerbar-openai-usage.json"),
 	anthropic: join(homedir(), ".pi", "cache", "powerbar-anthropic-usage.json"),
 	xai: join(homedir(), ".pi", "cache", "powerbar-xai-usage.json"),
+	radius: join(homedir(), ".pi", "cache", "powerbar-radius-usage.json"),
 	"google-antigravity": join(homedir(), ".pi", "cache", "powerbar-google-antigravity-usage.json"),
 	"opencode-go": join(homedir(), ".pi", "cache", "limits-opencode-go-usage.json"),
 	openrouter: join(homedir(), ".pi", "cache", "limits-openrouter-usage.json"),
@@ -122,6 +123,8 @@ export function getUsageProvider(ctx: Pick<ExtensionContext, "model">): UsagePro
 	// xAI subscription meters exist only for Pi-managed OAuth. An account with
 	// just an `XAI_API_KEY` is not a plan provider and must not show meters.
 	if (ctx.model?.provider === "xai" && hasUsageCredentials("xai")) return "xai";
+	// Radius seat meters exist only for Pi-managed OAuth, like xAI.
+	if (ctx.model?.provider === "radius" && hasUsageCredentials("radius")) return "radius";
 	return undefined;
 }
 
@@ -268,6 +271,24 @@ function loadXaiCredentials(): { accessToken?: string } {
 }
 
 /**
+ * Pi-managed Radius OAuth only: this is the presence check that selects the
+ * meter. The token itself comes from the model registry at fetch time, which
+ * runs Pi's own locked OAuth refresh; credentials are never copied out of
+ * `auth.json`. An API key or `RADIUS_API_KEY` is not a seat and shows no meter.
+ */
+function hasRadiusOAuth(): boolean {
+	try {
+		const authPath = join(getAgentDir(), "auth.json");
+		if (!existsSync(authPath)) return false;
+		const entry = JSON.parse(readFileSync(authPath, "utf8")).radius;
+		return entry?.type === "oauth" && typeof entry.access === "string" && entry.access.length > 0;
+	} catch {
+		// Ignore malformed auth files; the UI will show no credentials/error state.
+		return false;
+	}
+}
+
+/**
  * Pi-managed plan credentials, resolved from Pi as before; `getProviderAuth().apiKey`
  * reports OAuth accounts as unconfigured, so each loader reads its own source.
  * The OpenAI Codex-plan meter is not one of them: its limits-owned sign-in is
@@ -278,6 +299,7 @@ export function hasUsageCredentials(provider: UsageProvider): boolean {
 	if (provider === "google-antigravity") return hasAgyBinary();
 	if (provider === "anthropic") return !!loadAnthropicCredentials().accessToken;
 	if (provider === "xai") return !!loadXaiCredentials().accessToken;
+	if (provider === "radius") return hasRadiusOAuth();
 	return false;
 }
 
@@ -1039,6 +1061,71 @@ export async function fetchXaiLimits(signal?: AbortSignal): Promise<ProviderLimi
 			redirect: "error",
 		}, controller.signal)));
 		return { windows, ...plan };
+	} finally {
+		clearTimeout(timeout);
+		signal?.removeEventListener("abort", abort);
+	}
+}
+
+const RADIUS_GATEWAY = "https://radius.pi.dev";
+
+function radiusText(value: unknown, what: string): string {
+	if (typeof value !== "string" || !value) throw new Error(`no ${what} in Radius response`);
+	return value;
+}
+
+/**
+ * Map the Radius membership + billing reads to the seat's monthly allowance.
+ * `Month` is the seat's `used / allowance` (capped at 100; overflow draws on the
+ * prepaid balance) and resets at `membership.current_period_end`. The plan is the
+ * seat's tier label (Light/Pro/Heavy/Max). The prepaid credit balance is a money
+ * row. A principal without a seat, or a seat with no positive allowance, fails.
+ */
+export function mapRadiusUsage(principalId: string, membership: any, billing: any, now = Date.now()): ProviderLimits {
+	const seat = Array.isArray(membership?.seats) ? membership.seats.find((candidate: any) => candidate?.principal_id === principalId) : undefined;
+	if (!seat) throw new Error("no Radius seat for this account");
+	const allowance = nonNegative(seat.allowance);
+	const used = nonNegative(seat.used);
+	if (allowance === undefined || allowance <= 0 || used === undefined) throw new Error("no Radius seat allowance");
+	const end = Date.parse(membership?.membership?.current_period_end);
+	const hasReset = Number.isFinite(end);
+	const tier = Array.isArray(membership?.tiers) ? membership.tiers.find((candidate: any) => candidate?.id === seat.tier) : undefined;
+	const available = nonNegative(billing?.balance?.available);
+	return {
+		windows: [{
+			label: "Month",
+			usedPercent: Math.min(100, (used / allowance) * 100),
+			resetDescription: hasReset ? formatReset(new Date(end), now) : undefined,
+			resetAt: hasReset ? new Date(end).toISOString() : undefined,
+		}],
+		money: available === undefined ? undefined : [{ label: "Prepaid", text: `$${available.toFixed(2)} available` }],
+		...(typeof tier?.label === "string" && tier.label ? { plan: tier.label, planFetchedAt: now } : {}),
+	};
+}
+
+/**
+ * Radius seat meter. The OAuth access token comes from Pi's model registry, which
+ * refreshes an expired grant itself (as in a session); `/v1/context` names the
+ * organization and principal, `billing/membership` the seat and `billing` the balance.
+ */
+export async function fetchRadiusLimits(ctx: Pick<ExtensionContext, "modelRegistry">, signal?: AbortSignal): Promise<ProviderLimits> {
+	const accessToken = (await ctx.modelRegistry.getProviderAuth("radius"))?.auth?.apiKey;
+	if (!accessToken) throw new MissingUsageCredentialsError("radius");
+	const controller = new AbortController();
+	const abort = () => controller.abort();
+	if (signal?.aborted) controller.abort();
+	else signal?.addEventListener("abort", abort, { once: true });
+	const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+	try {
+		const read = (path: string) => getJson(`${RADIUS_GATEWAY}${path}`, {
+			headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+			redirect: "error",
+		}, controller.signal);
+		const context = await read("/v1/context");
+		const org = encodeURIComponent(radiusText(context?.organization?.id, "organization"));
+		const principalId = radiusText(context?.actor?.principal_id, "principal");
+		const [membership, billing] = await Promise.all([read(`/v1/organizations/${org}/billing/membership`), read(`/v1/organizations/${org}/billing`)]);
+		return mapRadiusUsage(principalId, membership, billing);
 	} finally {
 		clearTimeout(timeout);
 		signal?.removeEventListener("abort", abort);

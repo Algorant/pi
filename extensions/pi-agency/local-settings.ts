@@ -149,7 +149,7 @@ export type QuotaLimitOverride = { limit: number | null; until: string };
 export type QuotaOverrides = Readonly<Record<string, Readonly<Record<string, QuotaLimitOverride>>>>;
 
 /** The limits meters a cache reading can name; an override key is one of these. */
-const QUOTA_METERS = ["anthropic", "openai", "xai", "opencode-go", "google-antigravity"] as const;
+const QUOTA_METERS = ["anthropic", "openai", "xai", "radius", "opencode-go", "google-antigravity"] as const;
 /** The provider-wide window labels setQuota knows; an override window is one of these. */
 const QUOTA_WINDOW_LABELS = ["5h", "Day", "Week", "Month"] as const;
 

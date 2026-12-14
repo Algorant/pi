@@ -6,7 +6,7 @@ import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetcher
 export { LimitsController } from "../pi-providers/quota/index.ts";
 
 const METER_WIDTH = 18;
-const PROVIDER_DISPLAY_ORDER = ["google-antigravity", "anthropic", "openai", "opencode-go", "xai"];
+const PROVIDER_DISPLAY_ORDER = ["google-antigravity", "anthropic", "openai", "opencode-go", "xai", "radius"];
 
 export const OVERLAY_OPTIONS = {
   overlay: true,

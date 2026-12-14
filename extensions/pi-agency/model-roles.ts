@@ -219,7 +219,7 @@ export type ResolvedRoleEntry = { entry: RoleEntry; catalog: CatalogModel; skipp
  * low reading, no current window) is unknown and the entry proceeds with that
  * notice. No fetch here.
  */
-const SET_QUOTA_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai", "xai", "opencode-go"]);
+const SET_QUOTA_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai", "xai", "radius", "opencode-go"]);
 const SET_QUOTA_LIMITS: Readonly<Record<string, number>> = Object.freeze({ "5h": 0.9, Day: 0.9, Week: 0.9, Month: 0.9 });
 const SET_QUOTA_RECENT_MS = 30 * 60_000;
 
@@ -319,8 +319,8 @@ export const PROVIDER_COMPANY: Readonly<Record<string, string>> = Object.freeze(
   // xAI remains mapped for company-exclusion checks; it is not a configured reviewer candidate.
   xai: "xai",
 });
-const AGGREGATOR_PROVIDERS: ReadonlySet<string> = new Set(["github-copilot", "opencode-go"]);
-const MODEL_FAMILY_COMPANY: Readonly<Record<string, string>> = Object.freeze({ claude: "anthropic", gpt: "openai", grok: "xai", deepseek: "deepseek", gemini: "google", glm: "zhipu", kimi: "moonshot" });
+const AGGREGATOR_PROVIDERS: ReadonlySet<string> = new Set(["github-copilot", "opencode-go", "radius"]);
+const MODEL_FAMILY_COMPANY: Readonly<Record<string, string>> = Object.freeze({ claude: "anthropic", gpt: "openai", grok: "xai", deepseek: "deepseek", gemini: "google", glm: "zhipu", kimi: "moonshot", mistral: "mistral", minimax: "minimax" });
 /** Companies whose models never go through opencode-go (AGENTS.md; Algorant 2026-11-13). */
 const MAJOR_COMPANIES: ReadonlySet<string> = new Set(["anthropic", "openai", "xai"]);
 
