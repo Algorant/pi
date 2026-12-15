@@ -12,7 +12,7 @@ Delivery is an atomic file drop, a filesystem watcher and public `pi.sendMessage
 
 **Across machines.** The machine must be connected in `hc machine ls`. The sender puts the machine's permanent core id in `to.core` and pipes the envelope through `hc exec --on <machine> -i` to that machine's `inbox drop` (`.pi/agent/scripts/inbox` under its home; same resources at the same home-relative path). That core resolves its own terminal, rejects another core id or a terminal that is not live, and queues with the same atomic drop. No SSH, second store, outbox, retry or composer paste. Failures (unknown/disconnected machine, missing resources, wrong or finished terminal, changed core) go to the sender and are logged `fail`; the sender logs `send`, the receiver `deliver`. The receiver answers by core id, not name (names differ per core): it looks up the sender's `from.core` in its own `hc machine ls` and tells the agent to answer `terminal=<that name>/<from.terminal>`, or says the message cannot be answered from there. Both endpoints need the updated resources loaded.
 
-**`hc send` is not inbox transport.** From inside HC it wraps text as an agent report (including `/reload`, which is then not a slash command). For an approved control operation on an owned idle terminal use native keys (`hc keys <t> / r e l o a d enter`) and verify the result; never force through a blocked dialog or restart the person's core/app.
+**`hc send` is not inbox transport.** From inside HC it wraps text as an agent report (including `/reload`, which is then not a slash command). For reloads use the procedure below. Never type into a draft, force through a blocked dialog or restart the person's core/app.
 
 ## Idle compaction
 
@@ -75,7 +75,7 @@ Optional `model` (exact `provider/id`) and `thinking` on `dendra_start`, `manus_
 
 ## Pi reload and shared live inventory
 
-This is the merged-resource reload procedure. A long-lived Pi reloads itself at turn boundaries when its sources change (*Self-reload*); `/pi-reload` is the fleet sweep for whoever merges shared resources; built-in `/reload` is the forced manual reload.
+The owner performs and verifies reloads; never hand them to Algorant. For shared changes, run `/pi-reload` from an idle long-lived Pi with no pending messages, draft or dialog. Compare `agent/scripts/live-pis --json` loaded revisions with the intended commit, including the caller, then check the changed context or behavior. Global `agent/AGENTS.md` and project `.pi/mcp.json` are not fingerprinted; a current HEAD alone cannot prove they loaded. For a forced refresh use built-in `/reload` only at a verified empty, idle prompt and check its confirmation. Never simulate keystrokes. If no safe control is available, report the affected Pi and blocker.
 
 ### `/pi-reload` sweep
 

@@ -20,11 +20,13 @@ browse is **off by default** (`"enabled": false` in `~/.pi/agent/mcp.json`), so 
 until it is turned on for the current project only. Ask Algorant to pick `/mcp` → browse → **Enable in this project**
 (it edits the project's `.pi/mcp.json` in place and applies at once), or add the entry yourself: merge
 `"browse": {"enabled": true}` under `mcpServers` in the working directory's `.pi/mcp.json`, keeping any other servers,
-then ask him to run `/reload`. The project file loads only in a trusted project; if the tools still do not appear,
+then reload that Pi yourself. For project-only changes, a current revision can skip the fleet reload: use the forced
+`/reload` procedure in `~/.pi/agent/extensions/pi-herdr/README.md` and verify tool discovery, or report the blocker.
+The project file loads only in a trusted project; if the tools still do not appear,
 ask him to trust this project only (never suggest blanket trust) and never grant trust yourself. Never commit `.pi/mcp.json`: if `git check-ignore` does not
 list it, add it to `.git/info/exclude`. Never plain **Enable** in `/mcp`: it writes the global `mcp.json`, switching
 browse on for every session. Confirm it is on with `searchTools(…, { namespace: "mcp__browse" })`. When the browser
-work is done, remove only the `browse` entry (or **Disable in this project**) and have him `/reload`.
+work is done, remove only the `browse` entry (or **Disable in this project**), reload that Pi yourself and verify the tools are gone.
 
 Its tools are codemode-deferred: call `tools.mcp__browse__status`, `tools.mcp__browse__execute` and
 `tools.mcp__browse__tabs` from a `codemode` script, finding them with
@@ -68,7 +70,7 @@ give it back rather than closing it. Close the tabs you opened and name them in 
 
 **Tab hygiene.** Open every tab with `group` set to `<board>-task-<N>` (for example `home-task-32`). Before you
 report done, close your own group with `tabs` (`action: "close"`, that `group`). Never close a lent tab or one you did
-not open. Set `keepOpen` only when the task says so. `herdra clean browse` catches what is missed.
+not open. Set `keepOpen` only when the task says so. `~/Projects/herdra/bin/herdra clean browse` catches what is missed.
 
 ## Local files
 
@@ -86,7 +88,7 @@ Read local files with Pi's own file tools, never `file://` URLs or the browser a
   2. browse is not enabled in this project, or its tools or connection are missing → stop and state exactly what is
      missing; no probe. Fix only what is yours: enable it project-only as described at the top of this skill, or run
      `~/.pi/agent/scripts/browse-chromium` (*Check the connection first*). Report `pending` only for what waits on
-     Algorant (pairing code, enable pick, `/reload`, project `/trust`); any other failure is a blocker, not pending.
+     Algorant (pairing code, enable pick, project `/trust`); any other failure is a blocker, not pending.
   3. Open a read-only probe with its URL in one call, `tabs` `{action: "new", url, readOnly: true, group}`: a
      read-only tab can take snapshots and screenshots and read page information, but refuses clicks, typing, uploads
      and navigation, so it cannot be steered to another URL. Take a `snapshot`. It counts as logged in only on
