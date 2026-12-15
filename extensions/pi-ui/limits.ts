@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import { Key, getCapabilities, hyperlink, matchesKey, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
-import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetchers, providerConfigured, windowResetText, type LimitsProvider, type ProviderView } from "../pi-providers/quota/index.ts";
+import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetchers, providerConfigured, windowResetText, windowSpentText, type LimitsProvider, type ProviderView } from "../pi-providers/quota/index.ts";
 
 export { LimitsController } from "../pi-providers/quota/index.ts";
 
@@ -95,7 +95,8 @@ export function renderProviderSection(view: ProviderView, width: number, theme: 
     const reset = view.status === "cached" || view.provider === "opencode-go"
       ? windowResetText(window, now, view.provider === "opencode-go")
       : window.resetDescription;
-    lines.push(meterRow(window.label, window.usedPercent, reset ? `resets ${reset}` : undefined, labelWidth, theme, width));
+    const detail = [windowSpentText(window.spent), reset ? `resets ${reset}` : undefined].filter(Boolean).join(" · ");
+    lines.push(meterRow(window.label, window.usedPercent, detail || undefined, labelWidth, theme, width));
   }
   if (view.balance) {
     lines.push(meterRow("Balance", view.balance.usedPercent, view.balance.detail, labelWidth, theme, width));

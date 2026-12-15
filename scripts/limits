@@ -156,7 +156,7 @@ const ageOf = (at: number | undefined) => (at === undefined ? null : Math.max(0,
 type LimitsProviderReading = {
   provider: string;
   status: "cached" | "ready" | "error" | "unconfigured";
-  windows: Array<{ label: string; usedPercent: number; resetAt: string | null }>;
+  windows: Array<{ label: string; usedPercent: number; resetAt: string | null; spent?: { used: number; allowance: number } }>;
   planType?: string;
   plan?: string;
   planFetchedAt?: string | null;
@@ -198,6 +198,7 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
       label: window.label,
       usedPercent: window.usedPercent,
       resetAt: window.resetAt ?? null,
+      ...(window.spent ? { spent: window.spent } : {}),
     })),
     ...(provider === "openai" && source.planType ? { planType: source.planType } : {}),
     ...((provider === "anthropic" || provider === "xai" || provider === "radius") ? planRow(source) : {}),

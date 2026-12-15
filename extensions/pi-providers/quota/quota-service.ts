@@ -7,11 +7,15 @@ import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MissingCodexLoginError, isCodexLoginNeeded, resolveCodexUsageToken } from "./codex-auth.ts";
 
+/** Seat spend against a dollar allowance, shown beside the percent meter. */
+export type SpentMoney = { used: number; allowance: number };
+
 export type RateWindow = {
 	label: string;
 	usedPercent: number;
 	resetDescription?: string;
 	resetAt?: string;
+	spent?: SpentMoney;
 };
 
 export type LimitState = {
@@ -149,6 +153,14 @@ function formatReset(date: Date, now = Date.now(), showSeconds = false): string 
 /** Outside observations can carry absolute prose; use the timestamp at paint time. */
 export function windowResetText(window: RateWindow, now: number, showSeconds = false): string | undefined {
 	return window.resetAt ? formatReset(new Date(window.resetAt), now, showSeconds) : window.resetDescription;
+}
+
+/** Dollar spend for a window, e.g. "$7.09 of $42". */
+export function windowSpentText(spent: SpentMoney | undefined, compact = false): string | undefined {
+	if (!spent) return undefined;
+	const used = `$${spent.used.toFixed(2)}`;
+	const allowance = `$${Number.isInteger(spent.allowance) ? spent.allowance.toFixed(0) : spent.allowance.toFixed(2)}`;
+	return compact ? `${used}/${allowance}` : `${used} of ${allowance}`;
 }
 
 function getWindowLabel(windowSeconds?: number, fallbackWindowSeconds?: number): string {
@@ -1077,9 +1089,10 @@ function radiusText(value: unknown, what: string): string {
 /**
  * Map the Radius membership + billing reads to the seat's monthly allowance.
  * `Month` is the seat's `used / allowance` (capped at 100; overflow draws on the
- * prepaid balance) and resets at `membership.current_period_end`. The plan is the
- * seat's tier label (Light/Pro/Heavy/Max). The prepaid credit balance is a money
- * row. A principal without a seat, or a seat with no positive allowance, fails.
+ * prepaid balance), carries the dollar spend beside the percent, and resets at
+ * `membership.current_period_end`. The plan is the seat's tier label
+ * (Light/Pro/Heavy/Max). The prepaid credit balance is a money row. A principal
+ * without a seat, or a seat with no positive allowance, fails.
  */
 export function mapRadiusUsage(principalId: string, membership: any, billing: any, now = Date.now()): ProviderLimits {
 	const seat = Array.isArray(membership?.seats) ? membership.seats.find((candidate: any) => candidate?.principal_id === principalId) : undefined;
@@ -1097,6 +1110,7 @@ export function mapRadiusUsage(principalId: string, membership: any, billing: an
 			usedPercent: Math.min(100, (used / allowance) * 100),
 			resetDescription: hasReset ? formatReset(new Date(end), now) : undefined,
 			resetAt: hasReset ? new Date(end).toISOString() : undefined,
+			spent: { used, allowance },
 		}],
 		money: available === undefined ? undefined : [{ label: "Prepaid", text: `$${available.toFixed(2)} available` }],
 		...(typeof tier?.label === "string" && tier.label ? { plan: tier.label, planFetchedAt: now } : {}),
