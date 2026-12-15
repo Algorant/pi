@@ -28,6 +28,10 @@
  *   inbox result --herdra-window-answer <board>:task-N <self> <answer>
  *                           Herdra's own window answer: a result to its own terminal carrying env.task
  *                           and env.herdraWindowAnswer: true (no state stamp)
+ *   inbox hold-reserved --task <board>:task-N --key <hold|resume>:<board>:task-N:<uuid> --origin <chat|window|carried> <words...>
+ *                           record (never send) Algorant's hold or resume, only from Herdra's own terminal
+ *                           (the unique live parentless `herdra / main` on this core); prints its id, the
+ *                           existing id when the key was already recorded
  *   inbox exited <since> <exit> (run by child-exit when its child ends) tell this terminal's owner
  *                           (hc parent, else its starter= label) that it ended, unless it sent any
  *                           inbox message since <since>
@@ -51,7 +55,7 @@ import { relative, isAbsolute } from "node:path";
 import { isManusRecord, listHcWorkerOutcomes, listHcWorkerRecords } from "../extensions/pi-agency/workers/hc-record.ts";
 import { DropOutcomeError, dropHcEnvelope, dropLocalEnvelope, resolveRecipient, statusText, targetStatus, type TargetStatus } from "../extensions/pi-agency/inbox/send.ts";
 import {
-  ageText, appendEvent, closeMessage, deliveryState, ID_PATTERN, KINDS, localActor, localMachine, messages, messageView, newId,
+  ageText, appendEvent, appendEventLocked, closeMessage, HOLD_KEY, herdraHoldError, deliveryState, ID_PATTERN, KINDS, localActor, localMachine, messages, messageView, newId,
   openMessages, readEvents, reopenMessage, inboxDir, inboxKey, inboxPausePath, INBOX_ROOT, LOG_PATH, withInboxLock,
   type Envelope, type LogEvent, type MessageView,
 } from "../extensions/pi-agency/inbox/envelope.ts";
@@ -166,7 +170,9 @@ if (command === "drop") {
   try { to = await hcAddress(env.to.terminal); } catch (error) { fail(error instanceof Error ? error.message : String(error)); }
   if (to.core !== env.to.core) fail(`addressed to core ${env.to.core}, but this machine's hc core is ${to.core}`);
   env.to = { ...env.to, terminal: to.terminal, label: to.label };
-  console.log(JSON.stringify({ env, file: dropLocalEnvelope(env) }));
+  let file: string;
+  try { file = dropLocalEnvelope(env); } catch (error) { fail(error instanceof Error ? error.message : String(error)); }
+  console.log(JSON.stringify({ env, file }));
   process.exit(0);
 }
 
@@ -252,6 +258,57 @@ if (command === "window-answer-reserved") {
     from: { machine, ...self }, to: { machine, ...self }, body: text, task, key, herdraWindowAnswer: true };
   try { console.log(await requestAnswer(env)); }
   catch (error) { fail(error instanceof Error ? error.message : String(error)); }
+  process.exit(0);
+}
+
+if (command === "hold-reserved") {
+  const options = new Map<string, string>();
+  const body: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (arg === "--task" || arg === "--key" || arg === "--origin") {
+      const value = rest[++index];
+      if (!value || value.startsWith("--") || options.has(arg)) fail(`${command}: ${arg} needs one value and may appear only once`);
+      options.set(arg, value);
+    } else if (arg.startsWith("-")) fail(`${command}: unexpected option ${arg}`);
+    else body.push(arg);
+  }
+  const task = options.get("--task");
+  const key = options.get("--key");
+  const origin = options.get("--origin");
+  const words = body.join(" ").trim();
+  if (!task || !/^[^:\s]+:task-[0-9]+$/.test(task)) fail(`${command} needs --task <board>:task-N`);
+  if (!key || HOLD_KEY.exec(key)?.[2] !== task) fail(`${command} --key must be hold|resume:${task}:<lowercase uuid>`);
+  if (origin !== "chat" && origin !== "window" && origin !== "carried") fail(`${command} --origin must be chat, window or carried`);
+  if (!words) fail(`${command} needs Algorant's words`);
+  if (!isHc()) fail(`${command} needs a native HC terminal`);
+  // Herdra's own terminal only, by the same test as herdra bin/lib/runtime.ts localHerdra.
+  const listed = await hcJson(["ls", "--json"]);
+  const herdras = (listed.terminals ?? []).filter((t: any) => t.state === "live" && !t.parent && !String(t.address).includes("/")
+    && String(t.where ?? "").toLowerCase() === "herdra / main");
+  if (herdras.length !== 1) fail(`${command} needs exactly one live parentless herdra / main terminal on this core (found ${herdras.length})`);
+  const self = await hcAddress(process.env.HC_TERMINAL_ID!);
+  if (herdras[0].address !== self.terminal) fail(`${command} is Herdra's only: this terminal ${self.terminal} is not herdra / main (${herdras[0].address})`);
+  const machine = localMachine();
+  const env: Envelope = { v: 1, id: newId(), at: new Date().toISOString(), kind: "result", reply_to: null,
+    from: { machine, ...self }, to: { machine, ...self }, task, key, body: words, herdraHold: { origin, words } };
+  const invalid = herdraHoldError(env);
+  if (invalid) fail(invalid);
+  let id: string;
+  try {
+    id = withInboxLock(() => {
+      let journal = "";
+      try { journal = readFileSync(LOG_PATH, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      const prior = journal.split("\n").filter((line) => line.includes(key)).flatMap((line) => {
+        try { const event = JSON.parse(line); return event?.op === "send" && event.env?.key === key ? [event.env as Envelope] : []; } catch { return []; }
+      });
+      if (prior.length > 1) throw new Error(`key ${key} has ${prior.length} records; refusing an ambiguous replay`);
+      if (prior[0]) return prior[0].id;
+      appendEventLocked({ op: "send", env });
+      return env.id;
+    });
+  } catch (error) { fail(error instanceof Error ? error.message : String(error)); }
+  console.log(id);
   process.exit(0);
 }
 

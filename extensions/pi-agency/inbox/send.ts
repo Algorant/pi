@@ -18,6 +18,7 @@ export class DropOutcomeError extends Error {
 }
 
 function localDrop(env: Envelope, recordSend: boolean): string {
+  if (env.herdraHold !== undefined) throw new DropOutcomeError("not-enqueued", "herdraHold is written only by `inbox hold-reserved`, never sent");
   const file = join(inboxDir(inboxKey(env.to)), `${env.id}.json`);
   let queued = false;
   try {
@@ -56,6 +57,7 @@ function peerInboxCli(): string {
  * `env.to` is replaced by the resolved recipient; returns where it landed.
  */
 export async function dropHcEnvelope(env: Envelope, terminal: string, recordSend = false): Promise<string> {
+  if (env.herdraHold !== undefined) throw new DropOutcomeError("not-enqueued", "herdraHold is written only by `inbox hold-reserved`, never sent");
   const slash = terminal.indexOf("/");
   if (slash < 0) {
     env.to = { machine: env.from.machine, ...await hcAddress(terminal) };

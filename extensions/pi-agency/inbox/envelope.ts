@@ -55,11 +55,28 @@ export type Envelope = {
   stateAuthority?: "bound" | "ceph";
   /** Herdra's own window answer relay: written only by `inbox result --herdra-window-answer`. */
   herdraWindowAnswer?: true;
+  /** Algorant's explicit hold or resume, recorded (never sent) only by `inbox hold-reserved` on Herdra's own terminal. */
+  herdraHold?: HerdraHold;
   /** The sender stopped the recipient's current turn before queueing this message; retained for history. */
   interrupt?: boolean;
   /** Typed Pi control request; ordinary message text never dispatches commands. */
   control?: { type: "pi-reload"; core: string; terminal: string; revision: string } | ReloadAck | ModelControl | ModelAck | CutoverNotice;
 };
+
+export type HerdraHold = { origin: "chat" | "window" | "carried"; words: string };
+export const HOLD_KEY = /^(hold|resume):([^:\s]+:task-[0-9]+):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Why an envelope's herdraHold is invalid: only a self-addressed, stateless result keyed hold:/resume: for its own task may carry one. */
+export function herdraHoldError(env: Envelope): string | undefined {
+  const hold = env.herdraHold;
+  if (hold === undefined) return undefined;
+  const key = HOLD_KEY.exec(env.key ?? "");
+  if (env.kind !== "result" || env.reply_to !== null || env.state !== undefined || env.herdraWindowAnswer !== undefined
+    || env.from.machine !== env.to.machine || env.from.core !== env.to.core || env.from.terminal !== env.to.terminal) return "herdraHold must be a stateless self-addressed result";
+  if (!key || key[2] !== env.task) return "herdraHold key must be hold|resume:<board>:task-N:<uuid> for its own task";
+  if (!["chat", "window", "carried"].includes(hold.origin) || typeof hold.words !== "string" || !hold.words.trim() || hold.words !== env.body) return "herdraHold needs origin chat|window|carried and non-empty words equal to the body";
+  return undefined;
+}
 
 /** A target's acknowledgement of a typed reload request: recorded and consumed silently by the caller when it succeeded. `not-applied` = it stayed recorded but never reached an idle boundary before its bound. */
 export type ReloadAck = { type: "pi-reload-ack"; request: string; outcome: "verified" | "current" | "not-verified" | "not-reloaded" | "not-applied" | "not-foreground"; previous: string | null; loaded: string | null; expected: string; dirty: boolean };
