@@ -33,6 +33,8 @@ type Managed = {
 const PROVIDER = "google-antigravity";
 const API = "google-antigravity-acp";
 const MANAGED = new Map<string, Managed>();
+// A toolUse stream settles while its async IIFE still awaits the shared prompt; later prompt completion/rejection must not touch it.
+const SETTLED_STREAMS = new WeakSet<AssistantMessageEventStream>();
 let activePiSession: string | undefined;
 let getPiThinkingLevel: () => string = () => "high";
 let activePiNotify: (message: string) => void = () => {};
@@ -245,7 +247,7 @@ function emitToolCall(managed: Managed, stream: AssistantMessageEventStream, mes
     // session/prompt usage arrives only after the MCP call returns. Keep this early row unreported;
     // the completed prompt's usage is carried into the next/final assistant row instead.
     managed.toolUseEmitted = true; message.stopReason = "toolUse";
-    stream.push({ type: "done", reason: "toolUse", message }); stream.end();
+    stream.push({ type: "done", reason: "toolUse", message }); stream.end(); SETTLED_STREAMS.add(stream);
   }
 }
 // Pairs only while a turn's stream is open; otherwise calls and notices stay queued and streamSimple drains them
@@ -448,8 +450,9 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
       if (managed.prompting) {
         awaitedPrompt = managed.prompting;
         const result = await awaitedPrompt;
-        message.usage = result;
         if (managed.prompting === awaitedPrompt) managed.prompting = undefined;
+        if (SETTLED_STREAMS.has(stream)) return;
+        message.usage = result;
       } else {
         const included = managed.promptCount === 0;
         const promptContent: PromptPart[] = included
@@ -465,8 +468,9 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
         awaitedPrompt = promptRequest;
         managed.prompting = promptRequest;
         const result = await promptRequest;
-        message.usage = result;
         if (managed.prompting === promptRequest) managed.prompting = undefined;
+        if (SETTLED_STREAMS.has(stream)) return;
+        message.usage = result;
         const lateError = retryMonitor.drain(true);
         if (lateError) throw lateError;
       }
@@ -485,13 +489,15 @@ function streamSimple(model: Model<any>, context: TranscriptContext, options: Si
       }
     } catch (error) {
       if (awaitedPrompt && managed.prompting === awaitedPrompt) abandonPrompt(managed);
+      if (SETTLED_STREAMS.has(stream)) return;
       message.stopReason = options.signal?.aborted ? "aborted" : "error"; message.errorMessage = managed.refusalMessage || (error instanceof Error ? error.message : String(error));
       managed.refusalMessage = undefined;
       stream.push({ type: "error", reason: message.stopReason, error: message });
     } finally {
       retryMonitor?.close();
       if (managed.stream === stream) { managed.stream = undefined; managed.message = undefined; }
-      options.signal?.removeEventListener("abort", abort); stream.end();
+      options.signal?.removeEventListener("abort", abort);
+      if (!SETTLED_STREAMS.has(stream)) { stream.end(); SETTLED_STREAMS.add(stream); }
     }
   })();
   return stream;
