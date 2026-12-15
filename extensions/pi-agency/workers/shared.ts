@@ -464,17 +464,18 @@ export async function checkoutRepoKey(checkoutPath: string, label: string): Prom
   }
 }
 
-export async function validateCapturedCheckout(identity: { checkoutPath: string; branch: string }, repoKey: string, label: string): Promise<string> {
+/** `branch: "captured"` requires the captured branch itself; `"attached"` checks the repository identity and an attached HEAD only, for a shared-checkout discard that does no merge and removes no worktree or branch. */
+export async function validateCapturedCheckout(identity: { checkoutPath: string; branch: string }, repoKey: string, label: string, branch: "captured" | "attached" = "captured"): Promise<string> {
   const actualRepoKey = await checkoutRepoKey(identity.checkoutPath, label);
   const capturedRepoKey = repoKey.endsWith("/.git") ? repoKey : `${repoKey}/.git`;
   if (actualRepoKey !== capturedRepoKey) {
     throw new Error(`${label} checkout ${identity.checkoutPath} belongs to ${actualRepoKey}, not captured repository ${repoKey}. Reopen the original Worktrunk checkout; no merge was attempted.`);
   }
-  const branch = await checkoutBranch(identity.checkoutPath, label);
-  if (branch !== identity.branch) {
-    throw new Error(`${label} branch changed to ${branch}; expected captured branch ${identity.branch}. Restore it through Worktrunk; no merge was attempted.`);
+  const attached = await checkoutBranch(identity.checkoutPath, label);
+  if (branch === "captured" && attached !== identity.branch) {
+    throw new Error(`${label} branch changed to ${attached}; expected captured branch ${identity.branch}. Restore it through Worktrunk; no merge was attempted.`);
   }
-  return branch;
+  return attached;
 }
 
 /** `capturedTip` is set only when the checkout is on another branch and `refs/heads/<captured>` was proven contained. */
@@ -519,7 +520,7 @@ export async function requireCleanCheckout(checkoutPath: string, label: string):
 export const DiscardParameters = Type.Object({
   agent: Type.String({ minLength: 1, description: "Exact retained Worker or manus whose attempt should be discarded." }),
   note: Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Reason for discarding the attempt." }),
-  outcome: Type.Optional(Type.Union([Type.Literal("retry"), Type.Literal("landed"), Type.Literal("dropped")], { description: "Required when the attempt has a linked task, refused without one: what the discard means for it. retry = try again (task back to up next); landed = the work landed elsewhere (task done); dropped = no longer wanted (task canceled); landed and dropped are refused for an ask task (Algorant closes it). The note goes with it." })),
+  outcome: Type.Optional(Type.Union([Type.Literal("retry"), Type.Literal("landed"), Type.Literal("dropped")], { description: "Required when the attempt has a linked task, refused without one: what the discard means for it. retry = try again (task back to up next); landed = the work landed elsewhere (task done); dropped = no longer wanted (task canceled); landed and dropped are refused for a still-open ask task (Algorant closes it), while landed is accepted once the ask is already closed in Logs. The note goes with it." })),
 }, { additionalProperties: false });
 
 export const PauseParameters = Type.Object({

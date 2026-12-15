@@ -53,11 +53,11 @@ export async function linkedTaskCompletionDecision(taskId: string | undefined, b
   }
 }
 
-/** Whether a linked Task is an ask-tagged root; worker_discard refuses landed/dropped for one. */
-export async function taskIsAsk(taskId: string, boardRoot: string): Promise<boolean> {
+/** Whether a linked Task is an ask-tagged root and its Tandem location; worker_discard refuses landed/dropped for a still-open ask, and accepts landed once the ask is already closed in Logs. */
+export async function linkedAskTaskState(taskId: string, boardRoot: string): Promise<{ isAsk: boolean; location: string }> {
   const shown = await tandemJson(["show", "--json", taskId], boardRoot);
   if (shown?.ok !== true || !shown.data || typeof shown.data !== "object") throw new Error(`Tandem show ${taskId} returned an invalid response.`);
-  return Array.isArray(shown.data.tags) && shown.data.tags.includes("ask");
+  return { isAsk: Array.isArray(shown.data.tags) && shown.data.tags.includes("ask"), location: typeof shown.data.location === "string" ? shown.data.location : "" };
 }
 
 /** One non-throwing result line for a linked-task move: `<task> → <shows>.` or `task not moved: …`. */

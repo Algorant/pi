@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { createWorkerToolRenderer } from "../pi-ui/tool-ui/custom-tools/workers.ts";
 import { NSTAR_WORKER } from "../pi-agency/nstar-note.ts";
-import { completeLinkedTask, deliverLinkedTask, linkedTaskCompletionDecision, taskIsAsk } from "../pi-agency/workers/task-completion.ts";
+import { completeLinkedTask, deliverLinkedTask, linkedAskTaskState, linkedTaskCompletionDecision } from "../pi-agency/workers/task-completion.ts";
 import { announceAgentMoment, type AgentMoment, type DiscardOutcome } from "../pi-agency/agent-moments.ts";
 import { sendAgentMessage } from "../pi-agency/inbox/send.ts";
 import { taskFreeBrief, workerBrief, workerDirection } from "../pi-agency/workers/brief.ts";
@@ -1374,8 +1374,12 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     if (linked && !params.outcome) throw new Error(`${params.agent} works on ${linked}: pass outcome retry (back to up next), landed (done elsewhere) or dropped (canceled). Nothing changed.`);
     if (!linked && params.outcome) throw new Error(`${params.agent} has no linked task, so outcome does not apply; discard it without outcome. Nothing changed.`);
     // An ask is never closed by an agent: only Algorant closes it (Herdra places a Final).
-    if (linked && (params.outcome === "landed" || params.outcome === "dropped") && await taskIsAsk(linked, dirname(linkedRecord.integration.repoKey))) {
-      throw new Error(`${params.agent} works on ${linked}, an ask: ask Algorant to close it (Herdra places a Final). Outcome ${params.outcome} refused; use retry. Nothing changed.`);
+    // A landed discard is accepted for an ask already closed in Logs, with no re-close or reopen.
+    if (linked && (params.outcome === "landed" || params.outcome === "dropped")) {
+      const ask = await linkedAskTaskState(linked, dirname(linkedRecord.integration.repoKey));
+      if (ask.isAsk && !(params.outcome === "landed" && ask.location === "logs")) {
+        throw new Error(`${params.agent} works on ${linked}, an ask: ask Algorant to close it (Herdra places a Final). Outcome ${params.outcome} refused; use retry${params.outcome === "landed" ? ", or wait until the ask is closed in Logs" : ""}. Nothing changed.`);
+      }
     }
     const { owner, worker } = await ownedWorker(params.agent, ctx, "discard");
     const current = worker.record;
@@ -1389,9 +1393,11 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     const branchDeleted = (record: HcWorkerRecord) => hasWorktree(record) && Boolean(record.discardRemovalCompletedAt) &&
       (/\"branch_outcome\"\s*:\s*\"deleted\"/.test(record.discardRemovalResult ?? "") || /branch no longer exist/i.test(record.discardRemovalResult ?? ""));
     if (current.state === "discarded") return text(`${kindName} ${params.agent} was already discarded; receipt ${current.deliveryId} made no changes.`, { ...base, state: "closed", removed: hasWorktree(current) && current.discardRemovalResult !== CHECKOUT_ALREADY_ABSENT, branchDeleted: branchDeleted(current), checkoutRetained: !hasWorktree(current), alreadyDiscarded: true });
-    await validateCapturedCheckout(integration.target, integration.repoKey, "Captured Worker target");
+    // A shared-checkout discard does no merge and removes no worktree or branch: it checks repository identity and an attached HEAD, not branch equality.
+    const branchPolicy = hasWorktree(current) ? "captured" : "attached";
+    await validateCapturedCheckout(integration.target, integration.repoKey, "Captured Worker target", branchPolicy);
     // Checkout, Git registration and branch all absent right now: nothing exists to validate or remove.
-    if (!current.discardRemovalRequestedAt && await nativeCheckoutPresent(integration.target.checkoutPath, integration.source, true)) await validateCapturedCheckout(integration.source, integration.repoKey, "Worker source");
+    if (!current.discardRemovalRequestedAt && await nativeCheckoutPresent(integration.target.checkoutPath, integration.source, true)) await validateCapturedCheckout(integration.source, integration.repoKey, "Worker source", branchPolicy);
     const deliveryId = current.deliveryId;
     // Every step re-reads this owner's control record: its stamps are the receipt.
     let record = await updateHcWorkerRecord(deliveryId, (latest) => ({ ...latest, state: "discarding", discardNote: latest.discardNote ?? `discarded: ${note}`, discardDiagnostic: undefined }));
