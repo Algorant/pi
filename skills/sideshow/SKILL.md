@@ -68,6 +68,8 @@ reaches Sideshow; [Studio](../studio/SKILL.md) owns how to make it.
 | A branch, handoff or approval | Flowchart, sequence or state → native `mermaid`, only if the path matters | [Studio: Pele family examples](../studio/SKILL.md#family-examples) |
 | Milestones or a schedule the reader must judge | Timeline for observed milestones; Gantt for an evidenced schedule → native `mermaid` | [Timeline](https://pele.run/examples/timeline) or [Gantt](https://pele.run/examples/gantt) |
 | Measured values that change a choice | XY chart with units and scope → native `mermaid` | [XY chart examples](https://pele.run/examples/xychart) |
+| Events over time, or who reported when | Event timeline: Mermaid `timeline`, or `html` lanes when actors matter | [Timeline](https://pele.run/examples/timeline) |
+| A rule with conditions, or a count reconciliation | Markdown table: truth table, or start ± steps = end; no diagram | [Other post rules](#other-post-rules) |
 | A drawing Algorant will edit | Excalidraw → reference the editable vault note in `markdown`; `image` only for optional visual evidence | [Studio: Excalidraw](../studio/SKILL.md#excalidraw) |
 | A report or handout to read end to end | Words → put the document link in `markdown`; use a short post for review, not a full HTML document in a surface | [Studio: Words](../studio/SKILL.md#words) |
 | Motion or a demo | fframes → put the finished clip link in `markdown`; add a representative `image` only when useful | [Studio: fframes](../studio/SKILL.md#fframes) |
@@ -120,7 +122,7 @@ A post has one or more of these ten surface kinds. Each field belongs to specifi
 - `explanation`: `issue`, `how` and `solution`, all required (see **Other post rules**). The tool validates it, then posts it as one Markdown surface; it accepts no other field and takes the place of a `markdown` surface for explanations.
 - `trace`: ordered `steps` (`label`, optional `kind`, `detail`, ISO `ts`) rendered as a timeline, or an uploaded trace `assetId`; optional `title`. Use it for a run history such as a Worker's steps.
 
-For ordinary tables and lists, prefer Markdown, and for diagrams that fit, prefer `mermaid` (rendered through Pele); both have useful native Sideshow-widget presentations. Reserve `html` for genuinely interactive or visual mockups that benefit from browser rendering; the widget shows only a short preview and opens it in the browser.
+Pick the form by the material, not by habit: a Markdown table for a rule, cases or a reconciliation; matched captures for a visible change; a diff for edits; `mermaid` for a diagram or chart whose family matches the material; Markdown and `mermaid` both have useful native Sideshow-widget presentations. Reserve `html` for genuinely interactive or visual mockups that benefit from browser rendering; the widget shows only a short preview and opens it in the browser.
 
 For the authoring path and Verdigris style, follow the Studio section linked from [Choose a primitive](#choose-a-primitive).
 

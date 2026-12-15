@@ -194,6 +194,7 @@ include agent roles, Tandem state, and an illustrative XY chart. Put the real
 facts of the post into the chosen form; do not present example data as evidence.
 
 ### Look-book
+First decide whether the material needs a diagram at all. Time → timeline; a rule or sum → table; a visible change → captures; edits → diff. Use these Mermaid recipes only when a relationship is the evidence. Repeating one family for every finding is a warning sign.
 Twelve recipes, one per common need, checked through the hand-drawn Sideshow
 renderer. Pick the family that matches what the reader must judge, and replace
 the content with the post's real facts.
