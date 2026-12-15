@@ -27,8 +27,8 @@ import { activeQuotaOverride, holdActive, localAgencySettings, localSettingsPath
  *
  * Version exception (AGENTS.md *Versions*): model-roles.json names exact
  * numbered model ids, including Algorant's approved 2026-11-13 set matrix
- * (task-714). opencode-go never carries Anthropic, OpenAI or xAI models; load
- * fails on such an entry and there is no approved exception.
+ * (task-714). opencode-go and radius never carry Anthropic, OpenAI or xAI models;
+ * load fails on such an entry and there is no approved exception.
  */
 export const ROLE_NAMES = ["orchestrator", "manus", "worker", "subagent"] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
@@ -79,17 +79,24 @@ function roleEntry(item: unknown, at: string, path: string): RoleEntry {
   if (typeof entry.thinking !== "string" || !THINKING_LEVELS.has(entry.thinking as ThinkingLevel)) throw new TypeError(`${path}: ${at}.thinking must be one of ${[...THINKING_LEVELS].join(", ")}`);
   if (entry.fast !== undefined && typeof entry.fast !== "boolean") throw new TypeError(`${path}: ${at}.fast must be a boolean`);
   const model = validateModelIdentifier(entry.model, `${path}: ${at}.model`);
-  const routed = opencodeGoMajorCompany(model);
-  if (routed) throw new TypeError(`${path}: ${at} routes ${routed} model ${model} through opencode-go; Anthropic, OpenAI and xAI models go direct (no approved exception)`);
+  const routed = aggregatorMajorCompany(model);
+  if (routed) throw new TypeError(`${path}: ${at} routes ${routed.company} model ${model} through ${routed.provider}; Anthropic, OpenAI and xAI models go direct (no approved exception)`);
   return { model, thinking: entry.thinking as ThinkingLevel, fast: entry.fast === true };
 }
 
-/** The major company (Anthropic, OpenAI, xAI) an `opencode-go/…` model would route through Go, else undefined. */
-function opencodeGoMajorCompany(model: string): string | undefined {
-  if (!model.startsWith("opencode-go/")) return undefined;
-  const family = model.slice("opencode-go/".length).split("-")[0]!;
-  const company = Object.hasOwn(MODEL_FAMILY_COMPANY, family) ? MODEL_FAMILY_COMPANY[family] : undefined;
-  return company && MAJOR_COMPANIES.has(company) ? company : undefined;
+/** The direct-only aggregators (`opencode-go`, `radius`) that never carry a major company's models. */
+const DIRECT_ONLY_AGGREGATORS = ["opencode-go", "radius"] as const;
+
+/** The major company (Anthropic, OpenAI, xAI) a `provider/…` model would route through a direct-only aggregator, else undefined. */
+function aggregatorMajorCompany(model: string): { provider: string; company: string } | undefined {
+  for (const provider of DIRECT_ONLY_AGGREGATORS) {
+    const prefix = `${provider}/`;
+    if (!model.startsWith(prefix)) continue;
+    const family = model.slice(prefix.length).split("-")[0]!;
+    const company = Object.hasOwn(MODEL_FAMILY_COMPANY, family) ? MODEL_FAMILY_COMPANY[family] : undefined;
+    if (company && MAJOR_COMPANIES.has(company)) return { provider, company };
+  }
+  return undefined;
 }
 
 function entries(value: unknown, where: string, path: string): readonly RoleEntry[] {
@@ -394,15 +401,15 @@ function ordinaryQuota(entry: RoleEntry, registry: RoleRegistry, path: string): 
 /**
  * An explicit per-launch model (task-851): the exact `provider/id` the caller chose, no list walk,
  * no set cutover, no fallback. Catalog, configured auth, the machine provider policy, the
- * opencode-go direct-routing rule and the ordinary quota policy for the model's provider all apply,
+ * opencode-go/radius direct-routing rule and the ordinary quota policy for the model's provider all apply,
  * as for a role default; a Fable model additionally keeps its strict fresh-quota rule. A thinking
  * level the model does not support refuses instead of being clamped. `thinking` omitted inherits
  * the role's level.
  */
 export function resolveExplicitModel(role: RoleName | "review", model: string, thinking: ThinkingLevel | undefined, registry: RoleRegistry, path = modelRolesPath()): { model: string; thinking: ThinkingLevel; quota?: string; quotaCheckedAt?: number } {
   const exact = validateModelIdentifier(model, "model");
-  const routed = opencodeGoMajorCompany(exact);
-  if (routed) throw new Error(`Model ${exact} routes ${routed} through opencode-go; Anthropic, OpenAI and xAI models go direct, so it cannot be selected.`);
+  const routed = aggregatorMajorCompany(exact);
+  if (routed) throw new Error(`Model ${exact} routes ${routed.company} through ${routed.provider}; Anthropic, OpenAI and xAI models go direct, so it cannot be selected.`);
   const level = thinking ?? roleDefaultThinking(role, path);
   const entry: RoleEntry = { model: exact, thinking: level, fast: false };
   // A catalog model's unsupported level refuses first: it needs no credentials to know.
