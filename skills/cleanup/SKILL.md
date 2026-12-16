@@ -11,7 +11,8 @@ is one run, never a timer, watcher or poller.
 ## Command
 
 `herdra clean [area] [--all|--json|--propose|--list|--report|--do N,N|--auto]` (run it as
-`~/Projects/herdra/bin/herdra clean`; `herdra` is not on PATH).
+`~/Projects/herdra/bin/herdra clean`; `herdra` is not on agents' PATH). For the real usage run
+`~/Projects/herdra/bin/herdra help clean`.
 Areas: `tmp`, `sessions`, `memory`, `refs`, `worktrees`, `agents`, `tasks`, `browse`.
 
 Every item is classed **auto** (safe by its rule), **you** (Algorant's pick), **soon** (waits for an age rule),
