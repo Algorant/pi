@@ -68,7 +68,20 @@ An agent never runs this itself and never runs it on another machine.
 
 `timeline` is the reverse-chronological home timeline, not the X “For You” feed. `search` is recent search, not full archive; availability/retention depend on current X access. Query operators include `from:handle`, `#tag`, `"exact phrase"` and `lang:en`. Leading `@` is optional for handles.
 
-CLI bounds: `search` 10–100, `posts`/`likes`/`mentions` 5–100, `bookmarks`/`timeline` 1–100, `following`/`followers` 1–1000. To answer “last 3 posts,” request the minimum five and **show only three**; say if fewer exist. Preserve newest-first ordering. If Algorant asks for *original* posts, exclude replies/reposts/quotes from the displayed selection and fetch a further bounded page only when needed; do not silently replace “latest items” with “latest originals.”
+CLI bounds are per-call maximums, not defaults: `search` 10–100, `posts`/`likes`/`mentions` 5–100, `bookmarks`/`timeline` 1–100, `following`/`followers` 1–1000. To answer “last 3 posts,” request the minimum five and **show only three**; say if fewer exist. Preserve newest-first ordering. If Algorant asks for *original* posts, exclude replies/reposts/quotes from the displayed selection and fetch a further bounded page only when needed; do not silently replace “latest items” with “latest originals.”
+
+### Shape a search before running it
+
+X bills per resource returned, not per request: a post costs $0.005, a new author profile in `includes.users` $0.010, an owned read $0.001. One 100-result search with author expansion can cost about $1.50; the same search at 10 results about $0.15. The shape of the query, not the number of requests, is what the bill measures.
+
+- **X confirms; it rarely discovers.** An open-ended ask is usually settled by official sources and what Algorant remembers; X confirms names, handles and exact wording already in hand. Start there.
+- **Pick the two or three queries that name the thing**, not every variant in the brief or your own brainstorm. A brief's query list is a suggestion; choosing from it is yours. A handle (`from:handle`) is often the cheapest key of all.
+- **10 results, one page.** Raise `-n` only when a small page genuinely cannot answer, and say why. Never use 100 as a default.
+- **Recent search first.** Use `search/all` only when the thing is older than recent search covers, then one page at 10 results.
+- **One conversation page per thread.** `conversation_id:<id> from:<handle>` at 10 results finds the author's own follow-ups; never paginate a comment thread to find a few replies.
+- **Personal feeds only when the ask is about the account.** `bookmarks` and `likes` answer "is it in my account", at the smallest page that answers; they are not a first move, and not `-n 100` unless asked.
+- **Stop when the evidence suffices.** If another query would not change the answer, say what was covered and stop.
+- **Report the billed shape, not "reads".** You already hold every response: count `data` and `includes.users` per call and give the totals with an estimated cost, so 851 posts and 570 authors reads as roughly $9.70 rather than "about 35 reads".
 
 ### Lists and raw GETs
 
@@ -79,7 +92,7 @@ xurl -X GET "/2/users/USER_ID/owned_lists?max_results=100"
 xurl -X GET "/2/lists/LIST_ID/tweets?max_results=5&tweet.fields=created_at,author_id,referenced_tweets,public_metrics&expansions=author_id,referenced_tweets.id,referenced_tweets.id.author_id&user.fields=username,name"
 ```
 
-Both paths have been exercised as reads. The list-post expansion supplies author profiles and referenced post objects when available. For any read without a shortcut, use an **explicit GET** to a documented `/2/...` endpoint, URL-encode query values, and bound result count. Never use `-d`, `-F`, `-X POST/PUT/PATCH/DELETE`, or endpoints that write, even if the OAuth token has broader scopes.
+Both paths have been exercised as reads. The list-post expansion supplies author profiles and referenced post objects when available. For any read without a shortcut, use an **explicit GET** to a documented `/2/...` endpoint, URL-encode query values, and keep `max_results=10` unless the ask needs a bigger page. Never use `-d`, `-F`, `-X POST/PUT/PATCH/DELETE`, or endpoints that write, even if the OAuth token has broader scopes.
 
 ## Present posts, not JSON dumps
 
