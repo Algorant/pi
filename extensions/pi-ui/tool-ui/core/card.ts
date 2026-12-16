@@ -5,7 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { RenderCache, renderCached } from "./render-cache";
+import { RenderCache, renderCached, terminalSafeLine } from "./render-cache";
 import { getTextOutput, isErrorResult } from "./text";
 import { readToolTiming } from "./timing";
 import type {
@@ -44,7 +44,7 @@ export class ToolBoxComponent implements Component {
   private buildLines(width: number): string[] {
     const safeWidth = Math.max(1, width);
     if (safeWidth < 8) {
-      return [truncateToWidth(this.model.title, safeWidth, "…", true)];
+      return [truncateToWidth(terminalSafeLine(this.model.title), safeWidth, "…", true)];
     }
 
     const contentWidth = safeWidth - 4;
@@ -58,7 +58,7 @@ export class ToolBoxComponent implements Component {
       if (section.lines.length === 0) continue;
       if (section.title) lines.push(this.divider(safeWidth, section.title));
       const sectionLines = section.wrap
-        ? section.lines.flatMap((line) => wrapTextWithAnsi(line, contentWidth))
+        ? section.lines.flatMap((line) => wrapTextWithAnsi(terminalSafeLine(line), contentWidth))
         : section.lines;
       lines.push(...sectionLines.map((line) => this.bodyLine(line, contentWidth)));
     }
@@ -81,14 +81,14 @@ export class ToolBoxComponent implements Component {
   }
 
   private topBorder(width: number): string {
-    const rawTitle = ` ${this.model.status ? `${this.model.title} · ${this.model.status}` : this.model.title} `;
+    const rawTitle = ` ${terminalSafeLine(this.model.status ? `${this.model.title} · ${this.model.status}` : this.model.title)} `;
     const renderedTitle = truncateToWidth(this.title(rawTitle), Math.max(1, width - 6));
     const fillWidth = Math.max(0, width - 3 - visibleWidth(renderedTitle));
     return `${this.border("╭─")}${renderedTitle}${this.border(`${"─".repeat(fillWidth)}╮`)}`;
   }
 
   private divider(width: number, label: string): string {
-    const renderedLabel = truncateToWidth(this.theme.fg("muted", ` ${label} `), Math.max(1, width - 3), "…");
+    const renderedLabel = truncateToWidth(this.theme.fg("muted", ` ${terminalSafeLine(label)} `), Math.max(1, width - 3), "…");
     const fillWidth = Math.max(0, width - 3 - visibleWidth(renderedLabel));
     return `${this.border("├─")}${renderedLabel}${this.border(`${"─".repeat(fillWidth)}┤`)}`;
   }
@@ -98,7 +98,11 @@ export class ToolBoxComponent implements Component {
   }
 
   private bodyLine(line: string, contentWidth: number): string {
-    const clipped = truncateToWidth(line, contentWidth);
+    // Strip non-SGR terminal controls before measuring, not only at the output boundary: visibleWidth()
+    // under-measures a raw CSI it cannot parse (a cursor hide, `\x1b[?25l`, swallows the text after it up to
+    // the next `m`-class byte), which over-pads the line past the terminal width and trips Pi's crash guard.
+    const safe = terminalSafeLine(line);
+    const clipped = truncateToWidth(safe, contentWidth);
     const padding = " ".repeat(Math.max(0, contentWidth - visibleWidth(clipped)));
     return `${this.border("│ ")}${clipped}${padding}${this.border(" │")}`;
   }

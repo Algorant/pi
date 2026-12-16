@@ -94,6 +94,14 @@ escape sequence and control character. Raw tool output (a script's OSC 7501
 status, a title, a cursor move) therefore never reaches the calling Pi's own
 terminal, where hc would report it as that Pi's status.
 
+That stripping also has to happen *before* the width math, not only at the
+boundary. `visibleWidth()` under-measures a CSI it cannot parse: an unparsed
+sequence such as a cursor hide (`ESC[?25l`) swallows the text after it up to the
+next `m`-class byte, so a card that padded with that number emitted lines wider
+than the terminal and Pi's TUI aborted with "Rendered line N exceeds terminal
+width". Every card sanitises the text it measures (`ToolBoxComponent.bodyLine`,
+its titles and its section labels), so the measured line is the emitted line.
+
 The theme is a proxy whose identity never changes when the theme changes, so
 the cache key includes a cheap `themeSignature(theme)` fingerprint as well.
 
