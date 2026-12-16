@@ -1,5 +1,6 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { hcJson } from "../pi-herdr/core.ts";
 import { createAskMeRenderer } from "../pi-ui/tool-ui/custom-tools/ask-me";
 import { runAskMe } from "./runner";
 import { AskMePendingScope, type AskMeOutcome, REJECTION_MESSAGES } from "./pending";
@@ -106,9 +107,27 @@ const ParamsSchema = Type.Object({
 
 const PROMPT_SNIPPET = `Ask the user for clarification instead of guessing. Use ask_me for 1-${MAX_QUESTIONS} independent blocking questions. Always provide a clear explanation in context, rendered in the conversation before the simple question-and-options dialog opens.`;
 
+/**
+ * Native child kind labels. A session carrying one of these is not the one that
+ * asks Algorant: it sends its question up one level instead (Workers with
+ * `worker_ask`, helpers to their starter, manus and Cephs to their starter with
+ * `agent_send`). Herdra (`kind: herdra`) and a plain user-started Pi carry no
+ * entry here and keep the tool.
+ */
+const CHILD_KINDS = new Set(["worker", "scout", "researcher", "reviewer", "manus", "ceph"]);
+
+/** The one label read is local and immediate; it must not hold a session start open. */
+const KIND_READ_TIMEOUT_MS = 3000;
+
+/**
+ * What this session's own hc record says about it. A label read never guesses:
+ * a child kind withdraws the tool quietly, and a read that cannot answer
+ * withdraws it with one explicit failure.
+ */
+type KindGate = { withdraw: false } | { withdraw: true; failure?: string };
+
 const PROMPT_GUIDELINES = [
 	"Use ask_me when ambiguity, high stakes, preference, or missing requirements would materially change the implementation.",
-	"Cephs and manus (a project's long-running Pi tab) never use ask_me; they send questions to Herdra with agent_send per AGENTS.md.",
 	"Before opening ask_me, always show a clear explanation of what is being asked and why. Put it in context: the tool renders it as Markdown in the main conversation before opening the picker. Show any plan you ask the user to approve or edit; do not bury the rationale in the dialog. Use the usual reply-emphasis state pills sparingly in the explanation when they help someone scan a genuine state or decision. Keep question text, option titles, and descriptions plain.",
 	"The dialog only restates the current question and lists choices. Keep option descriptions short; only the highlighted option shows its detail. The last answer submits automatically, with no review step.",
 	'When you recommend one option, list it first and append "(Recommended)" to its title.',
@@ -193,6 +212,40 @@ function errorMessage(error: unknown): string {
 	return String(error);
 }
 
+function failureReason(error: unknown): string {
+	const failure = error as { killed?: boolean; signal?: string; message?: string };
+	if (failure?.killed || failure?.signal === "SIGTERM") {
+		return `hc get timed out after ${KIND_READ_TIMEOUT_MS} ms`;
+	}
+	return failure?.message?.trim() || String(error);
+}
+
+/**
+ * This session's own kind label, read from its own hc core. No `HC_TERMINAL_ID`
+ * means no hc session kind at all, so the tool stays. Every unreadable answer
+ * withdraws it with the reason, never a guess.
+ */
+async function askMeGate(): Promise<KindGate> {
+	const terminal = process.env.HC_TERMINAL_ID;
+	if (!terminal) return { withdraw: false };
+
+	let record: unknown;
+	try {
+		record = await hcJson(["get", terminal, "--json"], KIND_READ_TIMEOUT_MS);
+	} catch (error) {
+		return { withdraw: true, failure: failureReason(error) };
+	}
+
+	const labels = (record as { labels?: unknown } | null)?.labels;
+	if (!labels || typeof labels !== "object" || Array.isArray(labels)) {
+		return { withdraw: true, failure: `hc get ${terminal} returned no labels object` };
+	}
+	const kind = (labels as { kind?: unknown }).kind;
+	if (kind === undefined || kind === "") return { withdraw: false };
+	if (typeof kind !== "string") return { withdraw: true, failure: `hc get ${terminal} returned a non-string kind label` };
+	return CHILD_KINDS.has(kind) ? { withdraw: true } : { withdraw: false };
+}
+
 export default function piAskMe(pi: ExtensionAPI) {
 	// Each extension instance owns its own pending-request scope. Session teardown
 	// must never leave one of its tool calls suspended on an answer that cannot arrive.
@@ -201,11 +254,32 @@ export default function piAskMe(pi: ExtensionAPI) {
 		pendingScope.dispose();
 	});
 
-	pi.registerTool({
+	pi.registerTool(askMeTool(pendingScope, "model-only"));
+
+	// A session carrying a native child kind label is never the one that asks
+	// Algorant, so the same tool is re-registered hidden: that is how Pi withdraws
+	// a registered tool from the model.
+	pi.on?.("session_start", async (_event, ctx) => {
+		const gate = await askMeGate();
+		if (!gate.withdraw) return;
+		pi.registerTool(askMeTool(pendingScope, "hidden"));
+		if (!gate.failure) return;
+		const message = `ask_me withdrawn: cannot read this terminal's role label: ${gate.failure}`;
+		if (ctx.hasUI) ctx.ui.notify(message, "error");
+		else process.stderr.write(`${message}\n`);
+	});
+}
+
+/** One definition, registered once at load and again hidden when this session is a child. */
+function askMeTool(
+	pendingScope: AskMePendingScope,
+	exposure: "model-only" | "hidden",
+): ToolDefinition<typeof ParamsSchema, AskMeToolDetails> {
+	return {
 		name: "ask_me",
 		label: "Ask Me",
 		// Needs the inline interactive UI; never callable from codemode scripts.
-		exposure: "model-only",
+		exposure,
 		description:
 			"Ask the user one to four independent questions in a simple choice dialog. Always provide a clear explanation in context: it is rendered in the main conversation before the dialog opens. The dialog only restates the question and shows options; only the highlighted option shows its short description. Selecting the last answer submits immediately. Type to write a custom answer, or select an option. No multi-select.",
 		promptSnippet: PROMPT_SNIPPET,
@@ -266,5 +340,5 @@ export default function piAskMe(pi: ExtensionAPI) {
 			}
 			return result(`User answered: ${summary}. Continue with these answers in mind.`, outcome);
 		},
-	});
+	};
 }
