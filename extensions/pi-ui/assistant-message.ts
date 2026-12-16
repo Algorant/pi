@@ -22,9 +22,10 @@ import { decorateDecisionBoxes } from "./decision-box";
  * - Ordinary `**bold**` keeps its asterisks and is drawn in the theme `mdLink`
  *   color; on a line that leads with `[[Decision]]` it is ochre at normal weight.
  *   Approved-word lead-ins (`**Git state:**`) are muted and not bold.
- * - A line that is exactly `## Word` (approved word) is drawn as the bold tinted
- *   word and a faint rule to the available width, as its own paragraph, bound to
- *   a list or prose beneath it; see `decorateAssistantMarkdown`.
+ * - A line that is exactly `## Word` (approved word, or the heading-only
+ *   `## Active`) is drawn as the bold tinted word and a faint rule to the
+ *   available width, as its own paragraph, bound to a list or prose beneath it;
+ *   see `decorateAssistantMarkdown`.
  * - Inline marks and tree lines are colored.
  * - Inline code, fenced code, indented code and links are never rewritten.
  * - A well-formed standalone `## Decision` section (task-826) is drawn as a thin
@@ -125,6 +126,14 @@ const MARKS: Record<string, { mark: string; tint: FgRole }> = {
   Approve: { mark: "\u{F164}", tint: "warning" },
 };
 const isMarkWord = (word: string): boolean => Object.hasOwn(MARKS, word);
+
+/**
+ * The mark for a standalone `## Word` heading. `## Active` is the reply's own
+ * progress list, so it reads with Working's filled dot and link tint; it stays
+ * heading-only, so prose never gains an `[[Active]]` mark.
+ */
+const headingMark = (word: string): { mark: string; tint: FgRole } | undefined =>
+  word === "Active" ? MARKS.Working : isMarkWord(word) ? MARKS[word] : undefined;
 const tintOf = (word: string): FgRole => (Object.hasOwn(TINTS, word) ? TINTS[word] : "muted");
 
 const TREE_TONE: FgRole = "muted";
@@ -200,9 +209,12 @@ function quietWord(theme: Theme, word: string): string {
 }
 
 /** Task-state mark: mark and bold label in the word's tint, one unbreakable token. */
-function markedWord(theme: Theme, word: string): string {
-  const { mark, tint } = MARKS[word];
+function markLabel(theme: Theme, word: string, { mark, tint }: { mark: string; tint: FgRole }): string {
   return `${theme.fg(tint, `${mark}${PAD}`)}${theme.bold(theme.fg(tint, word.replaceAll(" ", PAD)))}`;
+}
+
+function markedWord(theme: Theme, word: string): string {
+  return markLabel(theme, word, MARKS[word]);
 }
 
 function replaceAssistantPills(theme: Theme, text: string): string {
@@ -279,7 +291,7 @@ const BLOCK_START_RE = /^(?: {4,}|\t|\s*(?:```|~~~|>|#|<|\[[^\]]+\]:|[-+*][ \t]|
 
 function headingWord(line: string): string | undefined {
   const word = HEADING_RE.exec(line)?.[1];
-  return word && (isAssistantWord(word) || isMarkWord(word)) ? word : undefined;
+  return word && (isAssistantWord(word) || headingMark(word)) ? word : undefined;
 }
 
 /** True when the next content line may sit directly under the heading without changing either block. */
@@ -320,8 +332,9 @@ function paintRule(theme: Theme, tint: FgRole, fill: string): string {
 
 /** Bold tinted word and a faint rule filling the line; the rule is left out when under MIN_RULE cells remain, so it can never wrap. */
 function renderHeading(theme: Theme, word: string, availableWidth: number): string {
-  const tint = isMarkWord(word) ? MARKS[word].tint : tintOf(word);
-  const label = isMarkWord(word) ? markedWord(theme, word) : theme.bold(theme.fg(tint, word));
+  const mark = headingMark(word);
+  const tint = mark ? mark.tint : tintOf(word);
+  const label = mark ? markLabel(theme, word, mark) : theme.bold(theme.fg(tint, word));
   const fillWidth = availableWidth - visibleWidth(label) - 1;
   return fillWidth < MIN_RULE ? label : `${label} ${paintRule(theme, tint, "─".repeat(fillWidth))}`;
 }
