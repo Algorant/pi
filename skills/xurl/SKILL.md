@@ -68,27 +68,27 @@ An agent never runs this itself and never runs it on another machine.
 
 `timeline` is the reverse-chronological home timeline, not the X “For You” feed. `search` is recent search, not full archive; availability/retention depend on current X access. Query operators include `from:handle`, `#tag`, `"exact phrase"` and `lang:en`. Leading `@` is optional for handles.
 
-CLI bounds are per-call maximums, not defaults: `search` 10–100, `posts`/`likes`/`mentions` 5–100, `bookmarks`/`timeline` 1–100, `following`/`followers` 1–1000. To answer “last 3 posts,” request the minimum five and **show only three**; say if fewer exist. Preserve newest-first ordering. If Algorant asks for *original* posts, exclude replies/reposts/quotes from the displayed selection and fetch a further bounded page only when needed; do not silently replace “latest items” with “latest originals.”
+Each command defaults to 10 results; `-n` takes a range whose upper end is the per-call maximum: `search` 10–100, `posts`/`likes`/`mentions` 5–100, `bookmarks`/`timeline` 1–100, `following`/`followers` 1–1000. To answer “last 3 posts,” request the smallest page `posts` accepts (five) and **show only three**; say if fewer exist. Preserve newest-first ordering. If Algorant asks for *original* posts, exclude replies/reposts/quotes from the displayed selection and fetch a further bounded page only when needed; do not silently replace “latest items” with “latest originals.”
 
 ### Shape a search before running it
 
-X bills per resource returned, not per request: a post costs $0.005, a new author profile in `includes.users` $0.010, an owned read $0.001. One 100-result search with author expansion can cost about $1.50; the same search at 10 results about $0.15. The shape of the query, not the number of requests, is what the bill measures.
+X bills per resource returned, not per request ([pricing](https://docs.x.com/x-api/getting-started/pricing)): a post costs $0.005, each user resource returned costs $0.010 (author expansion included), and an Owned Read — your own data through your own developer app, such as your bookmarks or your own posts — costs $0.001. All resources are deduplicated within a 24-hour UTC day, so a resource you were already charged for costs nothing again that day; that dedupe is a soft guarantee, not a promise. One 100-result search with author expansion can cost about $1.50; the same search at 10 results about $0.15. The shape of the query, not the number of requests, is what the bill measures.
 
-- **X confirms; it rarely discovers.** An open-ended ask is usually settled by official sources and what Algorant remembers; X confirms names, handles and exact wording already in hand. Start there.
+- **Search to confirm; do not dragnet the news.** X is the news source, so the ask still starts from it — but with two or three queries that name the thing. Official sources and what Algorant remembers usually narrow it first; X then confirms names, handles and exact wording already in hand.
 - **Pick the two or three queries that name the thing**, not every variant in the brief or your own brainstorm. A brief's query list is a suggestion; choosing from it is yours. A handle (`from:handle`) is often the cheapest key of all.
 - **10 results, one page.** Raise `-n` only when a small page genuinely cannot answer, and say why. Never use 100 as a default.
-- **Recent search first.** Use `search/all` only when the thing is older than recent search covers, then one page at 10 results.
-- **One conversation page per thread.** `conversation_id:<id> from:<handle>` at 10 results finds the author's own follow-ups; never paginate a comment thread to find a few replies.
+- **Recent search first.** `xurl search` is recent search only; when the thing is older than its window, use one raw GET to `/2/tweets/search/all` at 10 results.
+- **One conversation page per thread.** `conversation_id:<id>` (with `from:<handle>` to bias to the author) at 10 results finds the author's own follow-ups; never paginate a whole conversation to find a few replies.
 - **Personal feeds only when the ask is about the account.** `bookmarks` and `likes` answer "is it in my account", at the smallest page that answers; they are not a first move, and not `-n 100` unless asked.
 - **Stop when the evidence suffices.** If another query would not change the answer, say what was covered and stop.
-- **Report the billed shape, not "reads".** You already hold every response: count `data` and `includes.users` per call and give the totals with an estimated cost, so 851 posts and 570 authors reads as roughly $9.70 rather than "about 35 reads".
+- **Report the billed shape, not "reads".** From the calls you made, count the `data` and `includes.users` resources and give the totals with an estimated cost — 851 posts and 570 users comes to about $9.96 before any same-day dedupe — rather than "about 35 reads". A path that cannot report counts, such as the bookmark tool's saved notes, says so instead of estimating.
 
 ### Lists and raw GETs
 
 Resolve `USER_ID` from `xurl whoami` for account-scoped paths; never hard-code Algorant's ID. Match a partial list name against owned-list names (case-insensitive, not exact-only), accept a list URL/ID directly, and ask only when multiple plausible matches remain. A successful empty page is not proof a list does not exist. If owned discovery cannot find it, followed-list discovery is an optional separate GET (`/2/users/USER_ID/followed_lists`); its behavior has not been established for this account, so report failures and ask for a list URL/ID rather than guessing.
 
 ```bash
-xurl -X GET "/2/users/USER_ID/owned_lists?max_results=100"
+xurl -X GET "/2/users/USER_ID/owned_lists?max_results=10"
 xurl -X GET "/2/lists/LIST_ID/tweets?max_results=5&tweet.fields=created_at,author_id,referenced_tweets,public_metrics&expansions=author_id,referenced_tweets.id,referenced_tweets.id.author_id&user.fields=username,name"
 ```
 
