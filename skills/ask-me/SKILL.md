@@ -7,9 +7,9 @@ metadata:
 
 # Pi Ask Me Clarification Gate
 
-Use `ask_me` when a user's request is ambiguous enough that guessing would materially affect the outcome.
+In a session that has `ask_me`, use it when a user's request is ambiguous enough that guessing would materially affect the outcome.
 
-Only Herdra and a plain user-started Pi have `ask_me`. Native Workers, helpers, manus and Cephs have no `ask_me`: a Worker asks its owner with `worker_ask`, a helper reports its question to its starter, and a manus or Ceph sends its question to its starter with `agent_send` per AGENTS.md.
+It is available to Herdra and to a Pi Algorant starts himself. A Worker, helper, manus or Ceph does not have it and sends its question up one level as AGENTS.md describes; a Worker uses `worker_ask` and everything else `agent_send`.
 
 ## Decision boundary
 
