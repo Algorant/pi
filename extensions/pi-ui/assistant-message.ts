@@ -330,13 +330,16 @@ function paintRule(theme: Theme, tint: FgRole, fill: string): string {
   return blended ? `\x1b[38;2;${blended.join(";")}m${fill}\x1b[39m` : theme.fg(RULE_FALLBACK, fill);
 }
 
+const NEUTRAL_RULE_HEADINGS = new Set(["Review", "Active", "Pending"]);
+
 /** Bold tinted word and a faint rule filling the line; the rule is left out when under MIN_RULE cells remain, so it can never wrap. */
 function renderHeading(theme: Theme, word: string, availableWidth: number): string {
   const mark = headingMark(word);
   const tint = mark ? mark.tint : tintOf(word);
   const label = mark ? markLabel(theme, word, mark) : theme.bold(theme.fg(tint, word));
   const fillWidth = availableWidth - visibleWidth(label) - 1;
-  return fillWidth < MIN_RULE ? label : `${label} ${paintRule(theme, tint, "─".repeat(fillWidth))}`;
+  const ruleTint = NEUTRAL_RULE_HEADINGS.has(word) ? "muted" : tint;
+  return fillWidth < MIN_RULE ? label : `${label} ${paintRule(theme, ruleTint, "─".repeat(fillWidth))}`;
 }
 
 /**
