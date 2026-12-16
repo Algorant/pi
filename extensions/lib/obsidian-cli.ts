@@ -44,6 +44,8 @@ export type ObsidianClientOptions = {
 	exec: ObsidianExec;
 	vault: string;
 	timeoutMs?: number;
+	/** How long one call waits for the cross-process lock. Default 60 seconds. */
+	lockWaitSeconds?: number;
 };
 
 export type VaultFile = { path: string; text: string };
@@ -74,13 +76,13 @@ let queue: Promise<unknown> = Promise.resolve();
 
 // The lock is held by a short-lived `flock` child that prints "locked" once it owns the file and
 // then waits on stdin; closing stdin (or this process dying) releases it, so a lock is never stale.
-function acquireLock(signal?: AbortSignal): Promise<() => void> {
+function acquireLock(signal?: AbortSignal, waitSeconds = LOCK_WAIT_SECONDS): Promise<() => void> {
 	const dir = process.env.XDG_RUNTIME_DIR;
 	if (!dir) throw new ObsidianCliError("XDG_RUNTIME_DIR is not set, so the cross-process Obsidian CLI lock file cannot be created. Run Pi inside the user's login session.");
 	const file = join(dir, LOCK_FILE);
 	if (signal?.aborted) throw new ObsidianCliError("Obsidian command aborted.");
 	return new Promise((resolve, reject) => {
-		const child: ChildProcess = spawn("flock", ["-x", "-w", String(LOCK_WAIT_SECONDS), file, "sh", "-c", "echo locked; exec cat"], { stdio: ["pipe", "pipe", "pipe"] });
+		const child: ChildProcess = spawn("flock", ["-x", "-w", String(waitSeconds), file, "sh", "-c", "echo locked; exec cat"], { stdio: ["pipe", "pipe", "pipe"] });
 		let settled = false;
 		let stderr = "";
 		const release = () => { child.stdin?.end(); };
@@ -96,14 +98,14 @@ function acquireLock(signal?: AbortSignal): Promise<() => void> {
 		child.stdout?.on("data", (chunk) => { if (String(chunk).includes("locked")) finish(() => resolve(release)); });
 		child.on("error", (error: NodeJS.ErrnoException) => finish(() => reject(new ObsidianCliError(error.code === "ENOENT" ? "`flock` (util-linux) is not available, so Obsidian CLI calls cannot be serialized across Pi processes." : `Could not take the Obsidian CLI lock: ${error.message}`))));
 		child.on("exit", (code) => finish(() => reject(new ObsidianCliError(code === 1 && !stderr.trim()
-			? `Another process held the Obsidian CLI lock (${file}) for more than ${LOCK_WAIT_SECONDS} s.`
+			? `Another process held the Obsidian CLI lock (${file}) for more than ${waitSeconds} s.`
 			: `Could not take the Obsidian CLI lock (${file}, flock exit ${code}): ${stderr.trim()}`))));
 	});
 }
 
-function serialized<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Promise<T> {
+function serialized<T>(signal: AbortSignal | undefined, task: () => Promise<T>, waitSeconds?: number): Promise<T> {
 	const locked = async () => {
-		const release = await acquireLock(signal);
+		const release = await acquireLock(signal, waitSeconds);
 		try {
 			return await task();
 		} finally {
@@ -327,10 +329,94 @@ function textEquals(path: string, text: string): Postcondition<boolean> {
 	};
 }
 
+/** A property to set on a note: `null` removes it. Numbers and booleans are written as their own type, strings as text. */
+export type PropertyEdit = { name: string; value: string | number | boolean | null };
+/** Raw frontmatter text afterwards for each property (`null` when absent). */
+export type PropertyValues = Record<string, string | null>;
+export type PropertyBatchResult = { path: string; ok: boolean; values: PropertyValues; error?: string };
+
+/** Compare a raw frontmatter value with the value that was asked for. Obsidian quotes strings and types numbers, so the text is normalised first. */
+function propertyMatches(raw: string | null, value: string | number | boolean): boolean {
+	if (raw === null) return false;
+	const text = raw.replace(/^"(.*)"$/su, "$1").replace(/^'(.*)'$/su, "$1");
+	if (typeof value === "boolean") return text === String(value);
+	if (typeof value === "number") return text !== "" && Number(text) === value;
+	return text === value;
+}
+
+/** Name the first property that did not take, or undefined when every one did. */
+function propertyProblem(edits: PropertyEdit[], values: PropertyValues): string | undefined {
+	for (const edit of edits) {
+		const raw = values[edit.name] ?? null;
+		if (edit.value === null) {
+			if (raw !== null) return `${edit.name} is still there (${raw})`;
+		} else if (!propertyMatches(raw, edit.value)) {
+			return `${edit.name} reads ${raw === null ? "absent" : JSON.stringify(raw)}, wanted ${JSON.stringify(edit.value)}`;
+		}
+	}
+	return undefined;
+}
+
+// Runs inside Obsidian; no backslashes (see header). Sets or removes each property through processFrontMatter.
+const SET_PROPERTIES_BODY = [
+	"const f=app.vault.getFileByPath(p.path);if(!f)throw new Error('File not found: '+p.path);",
+	"await app.fileManager.processFrontMatter(f,fm=>{for(const e of p.edits){",
+	"if(e.value===null)delete fm[e.name];else fm[e.name]=e.value;}});",
+	"const t=await app.vault.read(f);const lines=t.split(String.fromCharCode(10));const set={};",
+	"if(lines[0]==='---'){for(let i=1;i<lines.length&&lines[i]!=='---';i++){const at=lines[i].indexOf(':');if(at>0)set[lines[i].slice(0,at)]=lines[i].slice(at+1).trim();}}",
+	"const out={};for(const e of p.edits)out[e.name]=Object.prototype.hasOwnProperty.call(set,e.name)?set[e.name]:null;return out;",
+].join("");
+
+// Read-only: the same values read straight from the note's text.
+const READ_PROPERTIES_BODY = [
+	"const out=[];for(const u of p.units){const out1={};const f=app.vault.getFileByPath(u.path);",
+	"if(!f){out.push(null);continue;}",
+	"const t=await app.vault.read(f);const lines=t.split(String.fromCharCode(10));const set={};",
+	"if(lines[0]==='---'){for(let i=1;i<lines.length&&lines[i]!=='---';i++){const at=lines[i].indexOf(':');if(at>0)set[lines[i].slice(0,at)]=lines[i].slice(at+1).trim();}}",
+	"for(const e of u.edits)out1[e.name]=Object.prototype.hasOwnProperty.call(set,e.name)?set[e.name]:null;out.push(out1);}return out;",
+].join("");
+
+// One eval for a whole batch: each unit's failure is caught and recorded, never thrown.
+const SET_PROPERTIES_BATCH_BODY = [
+	"const out=[];for(const u of p.units){const r={values:{}};",
+	"try{const f=app.vault.getFileByPath(u.path);if(!f)throw new Error('File not found: '+u.path);",
+	"await app.fileManager.processFrontMatter(f,fm=>{for(const e of u.edits){",
+	"if(e.value===null)delete fm[e.name];else fm[e.name]=e.value;}});",
+	"const t=await app.vault.read(f);const lines=t.split(String.fromCharCode(10));const set={};",
+	"if(lines[0]==='---'){for(let i=1;i<lines.length&&lines[i]!=='---';i++){const at=lines[i].indexOf(':');if(at>0)set[lines[i].slice(0,at)]=lines[i].slice(at+1).trim();}}",
+	"for(const e of u.edits)r.values[e.name]=Object.prototype.hasOwnProperty.call(set,e.name)?set[e.name]:null;",
+	"}catch(e){r.error=String(e&&e.message||e);}out.push(r);}return out;",
+].join("");
+
+/** Local facts about why a call would fail, with the next step for each. */
+export type VaultCheck = { check: string; ok: boolean; detail: string; next?: string };
+export type VaultDiagnosis = { vault: string; checks: VaultCheck[]; usable: boolean };
+
+/** Position and inode of the shared lock file. */
+function lockFacts(): { file: string; heldBy: number | null } | null {
+	const dir = process.env.XDG_RUNTIME_DIR;
+	if (!dir) return null;
+	const file = join(dir, LOCK_FILE);
+	if (!existsSync(file)) return { file, heldBy: null };
+	let inode: number;
+	try { inode = statSync(file).ino; } catch { return { file, heldBy: null }; }
+	try {
+		for (const line of readFileSync("/proc/locks", "utf8").split("\n")) {
+			const parts = line.trim().split(/\s+/u);
+			if (parts.length < 6 || !parts.includes("FLOCK")) continue;
+			const target = parts[5];
+			if (target.endsWith(`:${inode}`)) return { file, heldBy: Number(parts[4]) };
+		}
+	} catch { /* /proc/locks is best-effort; null means "not held as far as we can see" */ }
+	return { file, heldBy: null };
+}
+
 export class ObsidianClient {
 	private verified: Promise<void> | undefined;
 
-	constructor(private readonly options: ObsidianClientOptions) {
+	private readonly options: ObsidianClientOptions;
+	constructor(options: ObsidianClientOptions) {
+		this.options = options;
 		if (!options.vault || !options.vault.trim()) throw new ObsidianCliError("Obsidian vault name is not configured.");
 	}
 
@@ -343,7 +429,7 @@ export class ObsidianClient {
 		const env = await sessionEnv(this.options.exec);
 		const result = await serialized(options.signal, () => (env.length
 			? spawnCli("env", [...env, OBSIDIAN_COMMAND, ...args], options)
-			: spawnCli(OBSIDIAN_COMMAND, args, options)));
+			: spawnCli(OBSIDIAN_COMMAND, args, options)), this.options.lockWaitSeconds);
 		if (env.length && result.code === 127 && (result.stderr ?? "").includes(OBSIDIAN_COMMAND)) throw new ObsidianCliError(NOT_AVAILABLE);
 		return result;
 	}
@@ -631,6 +717,113 @@ export class ObsidianClient {
 			{ folder, key },
 			signal,
 		);
+	}
+
+	/**
+	 * Set, change or remove properties on one note through app.fileManager.processFrontMatter, then read them back.
+	 * Returns each property's raw text afterwards and throws naming the first one that did not take. A CLI call that
+	 * prints nothing is verified with one read-only eval before it is reported as a failure.
+	 */
+	async setProperties(path: string, edits: PropertyEdit[], signal?: AbortSignal): Promise<PropertyValues> {
+		let values: PropertyValues | undefined;
+		try {
+			values = await this.evalJson<PropertyValues>(SET_PROPERTIES_BODY, { path, edits }, signal);
+		} catch (error) {
+			if (!(error instanceof ObsidianEmptyOutputError)) throw error;
+		}
+		if (!values) {
+			let checked: Array<PropertyValues | null>;
+			try {
+				checked = await this.evalJson<Array<PropertyValues | null>>(READ_PROPERTIES_BODY, { units: [{ path, edits }] }, signal);
+			} catch (error) {
+				throw new ObsidianCliError(`Obsidian returned empty output while setting ${path}, and its result could not be read back: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			if (!checked[0]) throw new ObsidianCliError(`Obsidian returned empty output while setting ${path}: the note does not exist.`);
+			values = checked[0];
+		}
+		const problem = propertyProblem(edits, values);
+		if (problem) throw new ObsidianCliError(`Properties on ${path} did not take: ${problem}`);
+		return values;
+	}
+
+	/**
+	 * Set properties on many notes in one eval (at most BATCH_MAX_UNITS units). Every unit gets a result, never
+	 * silence: when the eval returns nothing or fails as a whole, one read-only eval checks every unit, and a unit
+	 * whose outcome cannot be established is reported with its error, never as success.
+	 */
+	async setPropertiesBatch(units: Array<{ path: string; edits: PropertyEdit[] }>, signal?: AbortSignal): Promise<PropertyBatchResult[]> {
+		if (units.length > BATCH_MAX_UNITS) throw new ObsidianCliError(`${units.length} notes in one batch; the limit is ${BATCH_MAX_UNITS}. Split the batch.`);
+		const weight = utf8Base64({ units }).length;
+		if (weight > MAX_PAYLOAD_BASE64_CHARS) throw new ObsidianCliError(`A batch of ${units.length} notes is too large for the Obsidian CLI (about ${Math.floor((weight * 3) / 4 / 1000)} KB; limit about ${Math.floor((MAX_PAYLOAD_BASE64_CHARS * 3) / 4 / 1000)} KB). Split the batch.`);
+		let problem: string | undefined;
+		try {
+			const raw = await this.evalJson<Array<{ values: PropertyValues; error?: string }>>(SET_PROPERTIES_BATCH_BODY, { units }, signal);
+			return units.map((unit, i) => {
+				const r = raw[i];
+				const failure = r?.error ?? (r ? propertyProblem(unit.edits, r.values) : "no result");
+				return { path: unit.path, ok: !failure, values: r?.values ?? {}, ...(failure ? { error: failure } : {}) };
+			});
+		} catch (error) {
+			if (signal?.aborted) throw error;
+			problem = error instanceof Error ? error.message : String(error);
+		}
+		let checked: Array<PropertyValues | null>;
+		try {
+			checked = await this.evalJson<Array<PropertyValues | null>>(READ_PROPERTIES_BODY, { units }, signal);
+		} catch (error) {
+			const why = `Obsidian outcome unknown (${problem}; the follow-up read also failed: ${error instanceof Error ? error.message : String(error)})`;
+			return units.map((unit) => ({ path: unit.path, ok: false, values: {}, error: why }));
+		}
+		return units.map((unit, i) => {
+			const values = checked[i];
+			if (!values) return { path: unit.path, ok: false, values: {}, error: `File not found: ${unit.path}` };
+			const failure = propertyProblem(unit.edits, values) ?? problem;
+			return { path: unit.path, ok: !failure, values, ...(failure ? { error: failure } : {}) };
+		});
+	}
+
+	/**
+	 * Why a call would fail, without changing anything: the session variables the CLI needs, its socket, whether the app
+	 * runs, who holds the shared lock, and whether the configured vault is the one the CLI resolves.
+	 */
+	async diagnose(signal?: AbortSignal): Promise<VaultDiagnosis> {
+		const checks: VaultCheck[] = [];
+		const dir = process.env.XDG_RUNTIME_DIR;
+		checks.push(dir
+			? { check: "runtime directory", ok: true, detail: dir }
+			: { check: "runtime directory", ok: false, detail: "XDG_RUNTIME_DIR is not set", next: "Run inside the user's login session (not a bare root shell), or set XDG_RUNTIME_DIR=/run/user/$(id -u)." });
+		const session = process.env.DISPLAY ? [] : await sessionEnv(this.options.exec).catch(() => null);
+		checks.push(session === null
+			? { check: "graphical session", ok: false, detail: "DISPLAY is not set and the systemd user manager has none", next: "Run from the desktop session, or export DISPLAY from a terminal inside it." }
+			: { check: "graphical session", ok: true, detail: session.length ? `DISPLAY taken from the systemd user manager (${session.join(" ")})` : "DISPLAY is set in this process" });
+		const socket = !cliSocketAbsent();
+		const running = obsidianAppRunning();
+		checks.push(socket
+			? { check: "CLI socket", ok: true, detail: "present" }
+			: running
+				? { check: "CLI socket", ok: false, detail: "the app runs but its socket is missing", next: "Restart Obsidian; a second config using the same runtime directory can unlink the socket while the app keeps running." }
+				: { check: "CLI socket", ok: false, detail: "absent and the app does not run", next: "Start Obsidian with the vault open; this client starts it when a desktop session is available." });
+		const lock = lockFacts();
+		checks.push(lock
+			? lock.heldBy === null
+				? { check: "shared lock", ok: true, detail: `${lock.file} (free)` }
+				: { check: "shared lock", ok: false, detail: `held by pid ${lock.heldBy}`, next: `That process is inside a vault call: wait for it, or check what it is (ps -p ${lock.heldBy} -o pid,etime,args).` }
+			: { check: "shared lock", ok: false, detail: "XDG_RUNTIME_DIR is not set", next: "Same as the runtime directory above." });
+		let resolved: string | null = null;
+		if (socket) {
+			try {
+				const out = await this.run(["vault", "info=name"], signal);
+				resolved = out.replace(/\r?\n$/u, "");
+			} catch (error) {
+				checks.push({ check: "vault", ok: false, detail: error instanceof Error ? error.message : String(error), next: "Check that Obsidian is responsive and its command line interface is enabled (Settings - General)." });
+			}
+		}
+		if (resolved !== null) {
+			checks.push(resolved === this.vault
+				? { check: "vault", ok: true, detail: `the CLI resolves ${resolved}` }
+				: { check: "vault", ok: false, detail: `wanted ${this.vault}, the CLI resolves ${resolved}`, next: `Open ${this.vault} in Obsidian, or set the vault name to ${resolved}.` });
+		}
+		return { vault: this.vault, checks, usable: checks.every((entry) => entry.ok) };
 	}
 
 	/** Replace the whole text of an existing file. Throws if it is missing. */
