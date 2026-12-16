@@ -83,6 +83,7 @@ Put agreed context where it belongs:
 - **Work**: first Tandem Tasks via `tandem_add cwd=<dir>`, each with acceptance criteria.
 - **Durable guidance** (how agents work in this project, conventions, orchestration notes): `AGENTS.md` in the project, which Pi loads automatically. Ask before creating it.
 - **Database**: a project with a local database uses DuckDB at `data/<project>.duckdb` and gets a `dbs.toml` when it graduates to the homelab Postgres (see the `utils` skill, Databases).
+- **CLI**: a project that ships a command-line tool follows the `utils` skill's "CLI design and integration" section.
 - **One-off context** (ideation, background, what was agreed in this conversation): the kickoff prompt itself. If it's long, write `docs/brief.md` and point the kickoff at it.
 
 Pass the kickoff to `ceph_start` (or as the native app command's `task` for a throwaway `main`), so it is the first message rather than a send into a booting Pi. For an already-running Ceph, queue it once with `agent_send terminal=<current-live-name-or-address>`. This is the same durable inbox used for reports; do not turn `hc send` into a second mailbox or resend an already queued message.

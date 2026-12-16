@@ -1,13 +1,13 @@
 ---
 name: utils
-description: "Operator utilities: secrets with fnox, Proton Pass (`pass-cli`) and mise; database mirrors with `dbs`; one-off croc file transfers. Use for credentials, secret injection or rotation, a project database, or sending files between machines or people."
+description: "Operator utilities: secrets with fnox, Proton Pass (`pass-cli`) and mise; database mirrors with `dbs`; one-off croc file transfers; the CLI design and integration standard. Use for credentials, secret injection or rotation, a project database, sending files between machines or people, or creating, changing or reviewing a CLI: help, output, errors, exit codes, --json, color, install."
 metadata:
-  short-description: Secrets (fnox, Proton Pass), dbs mirrors, croc transfers
+  short-description: Secrets (fnox, Proton Pass), dbs mirrors, croc transfers, CLI standards
 ---
 
 # Utils
 
-Three operator utilities, one section each. Read the section the job needs;
+Four operator utilities, one section each. Read the section the job needs;
 the Databases and File transfers sections lean on the Secrets rules.
 
 - [Secrets](#secrets): fnox, Proton Pass (`pass-cli`) and mise. Details:
@@ -16,6 +16,8 @@ the Databases and File transfers sections lean on the Secrets rules.
   homelab Postgres. Reference: [docs/dbs-stack.md](docs/dbs-stack.md).
 - [File transfers](#file-transfers--one-off-croc-file-transfer-xfer): one-off
   croc transfers between machines or people.
+- [CLI design and integration](#cli-design-and-integration): the standard for
+  creating, changing or reviewing a command-line tool.
 
 Use it for credentials or secret injection, operator login or rotation, agent
 delegation over secrets, new-project setup, SecretSpec migration, or deciding
@@ -496,3 +498,29 @@ Out of scope: ongoing sync, `croc store`, `croc ssh`, installing croc, firewall
 changes, private relay configuration, unattended restart, and overwriting
 existing files. croc's internal Tailcat/Tailscale transport is croc's own
 userspace network, not Algorant's tailnet.
+
+## CLI design and integration
+
+The one standard for Algorant's command-line tools. New CLIs follow it by default. For an existing CLI, these stay as they are unless that project's own task changes them: whether `--json` exists and where the flag goes, the error text on stderr, and the exit codes. Scripts and hooks may depend on them. A project's rules keep only its own facts: the command name, how to install it, and its e2e.
+
+**Probe safely.** Before running `cmd --help` or a bogus flag, read the argument parsing. Confirm that both exit before any side effect. If that is unclear, read the source instead of running the command.
+
+Machine checks:
+
+1. `cmd --help` and `-h` exit 0, print to stdout and run nothing.
+2. stdout holds data only. Hints, warnings and errors go to stderr.
+3. Exit codes: 0 ok, 1 failed, 2 usage error. A project defines 3 and above for its own meanings.
+4. An unknown flag gives a one-line error and a `--help` hint, exits nonzero and runs nothing.
+5. `--json`, where offered, prints only JSON on stdout and only ever adds fields. Errors in JSON form are optional.
+6. Color only on a TTY. None with `NO_COLOR` or `TERM=dumb`, or when piped.
+7. On PATH through one documented install. Nothing internal is exposed on PATH.
+
+Terminal presentation (render it on a dark terminal):
+
+8. Hierarchy: a usage line, then the commands in groups, then 2–4 examples. The most common command comes first.
+9. Alignment: the description columns line up, and nothing breaks mid-word at 80 or 60 columns (`COLUMNS=60`, a narrow SSH pane).
+10. Plain pipes: `cmd --help | cat` and `NO_COLOR=1` still read clearly. Color carries no meaning on its own.
+
+Quick check: `cmd --help | cat; cmd --bogus; echo $?; cmd <read> --json | jq .`, run only after the safety read above.
+
+Free to vary: language and framework, how commands are grouped, whether `--json` is global or per verb, and how errors look in JSON mode.
