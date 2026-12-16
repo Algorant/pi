@@ -6,6 +6,7 @@ import { registerImagePolicy } from "./image-policy";
 import { registerStartupHeader } from "./startup-header";
 import { registerLimits } from "./limits";
 import { registerPowerbar } from "./powerbar";
+import { registerQuietMode } from "./quiet-mode";
 import { registerToolUi } from "./tool-ui";
 import { registerUserMessageUi } from "./user-message";
 import { registerWorkingMessage } from "./working-message";
@@ -31,7 +32,9 @@ export default function piUi(pi: ExtensionAPI) {
   registerImagePolicy(pi);
   registerClearScreen(pi);
   registerUserMessageUi(pi);
-  registerToolUi(pi);
+  // Quiet mode is a session-only, opt-in layer over the tool rows; it owns its command
+  // and passes its controller to the tool UI so rows redraw when it toggles.
+  registerToolUi(pi, { quiet: registerQuietMode(pi) });
   registerPowerbar(pi);
   registerLimits(pi);
   registerWorkingMessage(pi);

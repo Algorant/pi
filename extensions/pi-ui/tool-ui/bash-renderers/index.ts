@@ -5,7 +5,7 @@ export function renderBashSubcommand(input: BashRenderInput): BashSubRenderResul
   return renderUniversalBash(input);
 }
 
-export { renderUniversalBash } from "./universal";
+export { renderUniversalBash, bashNoMatches } from "./universal";
 export { summarizeCommand, type CommandSummary } from "./command-summary";
 export { classifyOutputShape, type OutputShape } from "./output-shape";
 

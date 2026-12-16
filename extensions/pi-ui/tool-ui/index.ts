@@ -1,6 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerBuiltinToolRenderers } from "./builtins";
 import { registerToolTiming } from "./core/timing";
+import type { QuietModeController } from "./quiet";
+
+export type ToolUiOptions = { quiet?: QuietModeController };
 
 /**
  * Register the official personal tool-call UI subsystem.
@@ -10,14 +13,18 @@ import { registerToolTiming } from "./core/timing";
  * extension load so reload scrollback rebuilds can see the custom renderers
  * before Pi emits session_start. It also records each top-level call's real
  * execution window into its result details for the cards' duration label.
+ *
+ * With `quiet`, the pi-ui extension passes its session-only `/quiet-mode`
+ * controller: rows keep their unchanged cards while the mode is off.
  */
-export function registerToolUi(pi: ExtensionAPI): void {
-  registerBuiltinToolRenderers(pi);
+export function registerToolUi(pi: ExtensionAPI, options: ToolUiOptions = {}): void {
+  registerBuiltinToolRenderers(pi, { quiet: options.quiet });
   registerToolTiming(pi);
 }
 
-export { registerBuiltinToolRenderers } from "./builtins";
+export { registerBuiltinToolRenderers, type ToolRendererOptions } from "./builtins";
 export { createBoxedToolRenderer, ToolBoxComponent } from "./core/card";
 export * from "./core/text";
 export { registerToolTiming } from "./core/timing";
 export type * from "./core/types";
+export { createQuietRenderer, QuietIndex, QuietModeController, isQuietTool, type QuietGroup, type QuietVerdict } from "./quiet";

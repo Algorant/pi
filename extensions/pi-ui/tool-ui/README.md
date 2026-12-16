@@ -18,6 +18,7 @@ This is the home for the OMP-inspired, not copied, Pi tool-call presentation sch
 ```text
 tool-ui/
   index.ts               # register/export tool UI subsystem
+  quiet.ts               # opt-in quiet rows: one line, counted runs, warning/error/running rows
   core/
     card.ts              # framed card component and boxed renderer helper
     render-cache.ts      # cross-frame render memoization for card components
@@ -44,8 +45,15 @@ pi-ui owns presentation only. Pi owns the tool definitions: execution (against t
 
 ```ts
 const renderers = new Map([["read", createReadRenderer()], /* … */]);
-pi.registerToolRenderer((toolName, next) => renderers.get(toolName) ?? next());
+const resolve = (toolName, next) => {
+  const resolved = renderers.get(toolName) ?? next();
+  return quiet ? createQuietRenderer(toolName, resolved) : resolved;
+};
+pi.registerToolRenderer(resolve);
 ```
+
+With a quiet-mode controller, every renderer this resolver resolves is wrapped by the quiet layer (see
+[Quiet rows](#quiet-rows)). A tool that only an earlier extension resolver draws keeps that card.
 
 The codemode card shows the script, one line per nested call (`server/tool` for MCP tools, args, status, duration, classifier cost), and the script output, with indented JSON for returned objects.
 
@@ -65,6 +73,43 @@ Rules:
 - preserve Pi's result/details shape because session logic and rendering depend on it.
 
 Tool loadouts are per session. After this cutover start a fresh session; `/tree` into an older session restores that session's historical loadout (for example script-only `read`/`bash`). No compatibility shim exists.
+
+## Quiet rows
+
+`quiet.ts` is the opt-in, session-only `/quiet-mode` layer (`../quiet-mode.ts` owns the command and the
+state). While the mode is off, the wrapper draws exactly the renderer it would have drawn without it: the
+same components, slot ownership, shell and lines (verified by a cell-for-cell PTY comparison).
+
+While it is on, a settled row draws one physical line, and Pi's global expansion (`Ctrl+O`) always draws the
+unchanged card, so nothing is replaced or lost:
+
+- **success** — `✓ Read · backups/manifest-b.json`;
+- **warning** — `! Read · backups/big.log · 1093/5000 lines`;
+- **failure** — `✗ Bash · grep -c complete backups/missing-index.json · exit 2`;
+- **running** — `● Bash · ls -l /srv/offsite/backups`;
+- **foreign renderer** — `• Probe Read · backups/manifest-a.json` (neutral, visible, never grouped).
+
+Consecutive successful calls of the five cards pi-ui owns (`read`, `bash`, `edit`, `write`, `codemode`) collapse
+onto the first row of the run (`✓ 3 tool calls · Edit ×1 · Write ×1 · Bash ×1`); the successful siblings draw no
+lines. A warning, failure, running call, user message, assistant text, custom/inbox message or foreign tool row
+ends the run, so a summary never spans a reply or hides a state that matters. Nested codemode calls stay inside
+the codemode card and are never rows.
+
+Classification uses only the result: `isError`, Pi's `details` (read `truncation.truncated`, codemode nested-call
+`status`, `parsedJson.warnings`, `cancelled`, and the same envelope fields the owner cards use) and the result
+text. It never reads a card's private model or re-derives a card's warning from guessed wording. A tool whose
+warning semantics pi-ui does not own (a card from another extension, or Pi's own default renderer) stays a
+visible one-line row with a neutral `•` and never joins a run, so an unclassified warning cannot disappear.
+
+Runs come from Pi's own session branch (`ctx.sessionManager.getBranch()`), so `/reload` and a session resume
+rebuild the same rows without any persisted render state. Each rendered row registers Pi's `context.invalidate`;
+a mode toggle redraws every row, and when a result changes a run's membership the controller redraws the affected
+rows and their siblings after the current frame (`queueMicrotask`). Rows are keyed by top-level `toolCallId`,
+cleared on `session_start`, `session_tree` and `session_shutdown`; no state outlives the session.
+
+HTML export is unaffected: `pi --export` embeds the session and renders tool rows with Pi's own template, not
+through this interactive resolver chain, so a quiet session exports the complete rows. An export made with the
+extension loaded still succeeds and contains no quiet line or card markup.
 
 ## Render memoization
 

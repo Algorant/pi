@@ -155,7 +155,32 @@ function appendHiddenHint(input: BashRenderInput, lines: string[], total: number
   if (remaining > 0) lines.push(safeLine(hiddenHint(input.theme, remaining, noun, input.expanded)));
 }
 
-function isSemanticNoMatches(input: BashRenderInput, displayName: string, outputShape: OutputShape): boolean {
+/**
+ * The bash card's "no matches" success (an empty grep/rg exit 1), shared with the quiet
+ * rows so a no-matches call is never shown as a failure by one and success by the other.
+ */
+export function bashNoMatches(input: {
+  command?: string;
+  cwd?: string;
+  outputText: string;
+  pending?: boolean;
+  exitCode?: number;
+  timedOut?: boolean;
+  aborted?: boolean;
+}): boolean {
+  const command = summarizeCommand(input.command ?? "", input.cwd ?? "");
+  return isSemanticNoMatches(
+    { pending: input.pending === true, exitCode: input.exitCode, timedOut: input.timedOut, aborted: input.aborted },
+    command.displayName,
+    classifyOutputShape(input.outputText, command),
+  );
+}
+
+function isSemanticNoMatches(
+  input: Pick<BashRenderInput, "pending" | "exitCode" | "timedOut" | "aborted">,
+  displayName: string,
+  outputShape: OutputShape,
+): boolean {
   return !input.pending
     && outputShape === "empty"
     && input.exitCode === 1

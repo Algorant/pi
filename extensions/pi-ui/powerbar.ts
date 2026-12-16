@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
+import { QUIET_STATE_EVENT, type QuietState } from "./quiet-mode";
 import {
 	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, fetchRadiusLimits, fetchAntigravityLimits, filterPowerbarWindows, getUsageFailureDeadline, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError,
 	getUsageProvider, isCodexLoginNeeded, planInfoOf, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
@@ -168,6 +169,7 @@ function buildLine(
 	fast: OpenAIFastState,
 	totals: UsageTotals,
 	contextStats: { tokens?: number; percent?: number } | undefined,
+	quiet: boolean,
 ): string {
 	if (width <= 1) return " ".slice(0, width);
 	// Herdr repaints a VS16 emoji at the right edge as a monochrome text glyph
@@ -196,7 +198,8 @@ function buildLine(
 		if (tier.tokens) tokenParts.push(`↑${formatTokens(totals.input)}`, `↓${formatTokens(totals.output)}`);
 		if (tier.cost && totals.cost > 0) tokenParts.push(`$${totals.cost.toFixed(2)}`);
 		const tokens = tokenParts.length > 0 ? theme.fg("dim", tokenParts.join(" ")) : "";
-		const left = [identity, tokens, formatContextBar(contextStats, theme, tier)].filter(Boolean).join(separator);
+		const quietLabel = quiet ? theme.fg("accent", "Quiet") : "";
+		const left = [identity, tokens, formatContextBar(contextStats, theme, tier), quietLabel].filter(Boolean).join(separator);
 		const limitsText = formatLimits(ctx, theme, activeLimits, tier, separator);
 		const right = limitsText ? `${limitsText}${separator}${modelText}` : modelText;
 		return { left, right };
@@ -223,6 +226,8 @@ export function registerPowerbar(pi: ExtensionAPI) {
 	const limitsByProvider = new Map<UsageProvider, LimitState>();
 	let codexWeekSnapshot: LimitState | undefined;
 	let fast: OpenAIFastState = { enabled: false, eligible: false };
+	// Session-local quiet-mode state published by ./quiet-mode.ts; only this session's state shows.
+	let quiet: QuietState = { sessionId: "", on: false };
 	const refreshInFlight = new Map<UsageProvider, Promise<void>>();
 	const refreshControllers = new Map<UsageProvider, AbortController>();
 	const usage = createUsageAccumulator();
@@ -273,7 +278,8 @@ export function registerPowerbar(pi: ExtensionAPI) {
 				try {
 					const provider = getUsageProvider(current);
 					const totals = usage.consume(current);
-					return [buildLine(pi, current, theme, width, getLimitState(provider), codexWeekSnapshot, fast, totals, contextStats)];
+					const quietNow = quiet.on && quiet.sessionId === current.sessionManager.getSessionId();
+					return [buildLine(pi, current, theme, width, getLimitState(provider), codexWeekSnapshot, fast, totals, contextStats, quietNow)];
 				} catch {
 					return [""];
 				}
@@ -352,6 +358,14 @@ export function registerPowerbar(pi: ExtensionAPI) {
 			});
 		refreshInFlight.set(provider, refreshPromise);
 	}
+
+	pi.events.on(QUIET_STATE_EVENT, (value: unknown) => {
+		if (!value || typeof value !== "object") return;
+		const candidate = value as Partial<QuietState>;
+		if (typeof candidate.on !== "boolean" || typeof candidate.sessionId !== "string") return;
+		quiet = { sessionId: candidate.sessionId, on: candidate.on };
+		refresh();
+	});
 
 	pi.events.on(OPENAI_FAST_STATE_EVENT, (value: unknown) => {
 		if (!value || typeof value !== "object") return;

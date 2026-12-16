@@ -2,6 +2,7 @@ import type { BashToolDetails, BashToolInput } from "@earendil-works/pi-coding-a
 import { renderUniversalBash } from "../bash-renderers";
 import { createBoxedToolRenderer } from "../core/card";
 import {
+  bashExitCode,
   durationLabel,
   fieldLine,
   joinTitleParts,
@@ -18,15 +19,10 @@ import {
 
 const COMMAND_PREVIEW_WIDTH = 112;
 
-function extractExitCode(text: string): number | undefined {
-  const match = text.match(/Command exited with code\s+(-?\d+)/i) ?? text.match(/exit code:?\s*(-?\d+)/i);
-  return match ? Number(match[1]) : undefined;
-}
-
 export function createBashRenderer() {
   return createBoxedToolRenderer<BashToolInput, BashToolDetails | undefined>(({ args, result, options, theme, text, pending, error, context }) => {
     const details = result?.details as BashToolDetails | undefined;
-    const exitCode = extractExitCode(text);
+    const exitCode = bashExitCode(text);
     const timedOut = /Command timed out after/i.test(text);
     const aborted = /Command aborted/i.test(text);
     const baseFailed = error || timedOut || aborted || (exitCode !== undefined && exitCode !== 0);

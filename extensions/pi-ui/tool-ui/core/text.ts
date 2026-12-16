@@ -77,6 +77,11 @@ export function stripReadContinuationFooters(text: string): string {
   return text.replace(/\n\n\[(?:Showing lines|\d+ more lines in file|Line \d+ is)[\s\S]*?\]\s*$/m, "").trimEnd();
 }
 
+export function bashExitCode(text: string): number | undefined {
+  const match = text.match(/Command exited with code\s+(-?\d+)/i) ?? text.match(/exit code:?\s*(-?\d+)/i);
+  return match ? Number(match[1]) : undefined;
+}
+
 export function stripBashDisplayStatus(text: string, details?: { fullOutputPath?: string }): string {
   let output = text.trimEnd();
   if (output === "(no output)") return "";
