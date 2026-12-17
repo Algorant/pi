@@ -7,7 +7,7 @@ import { QUIET_STATE_EVENT, type QuietState } from "./quiet-mode";
 import {
 	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, fetchRadiusLimits, fetchAntigravityLimits, filterPowerbarWindows, getUsageFailureDeadline, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError,
 	getUsageProvider, isCodexLoginNeeded, planInfoOf, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
-	readCachedLimits, refreshLimitsProvider, writeCachedLimits, LimitsRefreshLockError, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, windowResetText,
+	readCachedLimits, refreshLimitsProvider, writeCachedLimits, LimitsRefreshLockError, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, unusedFiveHourWindow, windowResetText,
 	type LimitState, type ProviderLimits, type RateWindow, type UsageProvider,
 } from "../pi-providers/quota/index.ts";
 
@@ -137,9 +137,15 @@ function formatLimits(ctx: ExtensionContext, theme: Theme, state: LimitState, ti
 	const windows = prioritizeWindowsForModel(filterPowerbarWindows(state.windows), ctx.model?.id).slice(0, MAX_POWERBAR_WINDOWS);
 	if (windows.length === 0) return undefined;
 
+	const now = Date.now();
+	const provider = getUsageProvider(ctx);
 	const rendered = windows.map((window) => {
 		const pct = Math.round(window.usedPercent);
-		const resetText = window.resetDescription ?? windowResetText(window, Date.now());
+		// An unused 5h window's reset is Google's rolled-forward placeholder, not a
+		// real reset, so it shows no countdown here exactly as /limits shows none.
+		const resetText = unusedFiveHourWindow(provider, window, state.fetchedAt, now)
+			? undefined
+			: window.resetDescription ?? windowResetText(window, now);
 		const reset = tier.resets && resetText ? theme.fg("dim", resetText) : "";
 		return [
 			theme.fg("dim", shortLimitLabel(window.label)),

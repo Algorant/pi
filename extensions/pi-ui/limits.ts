@@ -1,14 +1,11 @@
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import { Key, getCapabilities, hyperlink, matchesKey, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
-import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetchers, providerConfigured, windowResetText, windowSpentText, type LimitsProvider, type ProviderView, type RateWindow } from "../pi-providers/quota/index.ts";
+import { CACHE_TTL_MS, LABELS, LIMITS_LOGIN_HINT, LimitsController, buildFetchers, providerConfigured, unusedFiveHourWindow, windowResetText, windowSpentText, type LimitsProvider, type ProviderView } from "../pi-providers/quota/index.ts";
 
 export { LimitsController } from "../pi-providers/quota/index.ts";
 
 const METER_WIDTH = 18;
-/** Google rolls an unused Antigravity 5h window's reset forward by a whole window. */
-const FIVE_HOURS_MS = 5 * 60 * 60_000;
-const PLACEHOLDER_DRIFT_MS = 5 * 60_000;
 const PROVIDER_DISPLAY_ORDER = ["google-antigravity", "anthropic", "openai", "opencode-go", "xai", "radius"];
 const PROVIDER_USAGE_URLS: Record<string, string> = {
   anthropic: "https://claude.ai/settings/usage",
@@ -76,14 +73,6 @@ function usageLinkRow(provider: string, theme: Theme): string | undefined {
   if (!url) return undefined;
   const label = theme.fg("muted", theme.underline("Usage"));
   return `  ${getCapabilities().hyperlinks ? hyperlink(label, url) : label}`;
-}
-
-/** An unused 5h window reports a rolled-forward placeholder instead of a real reset. */
-function unusedFiveHourWindow(provider: string, window: RateWindow, fetchedAt: number | undefined, now: number): boolean {
-  if (provider !== "google-antigravity" || fetchedAt === undefined || window.usedPercent !== 0 || !window.resetAt) return false;
-  if (!window.label.endsWith(" 5h")) return false;
-  const resetAt = Date.parse(window.resetAt);
-  return Number.isFinite(resetAt) && resetAt > now && Math.abs(resetAt - (fetchedAt + FIVE_HOURS_MS)) <= PLACEHOLDER_DRIFT_MS;
 }
 
 export function renderProviderSection(view: ProviderView, width: number, theme: Theme, now: number, labelWidth = labelColumnWidth([view])): string[] {

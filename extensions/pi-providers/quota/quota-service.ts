@@ -160,6 +160,18 @@ export function windowResetText(window: RateWindow, now: number, showSeconds = f
 	return window.resetAt ? formatReset(new Date(window.resetAt), now, showSeconds) : window.resetDescription;
 }
 
+/** Google rolls an unused Antigravity 5h window's reset forward by a whole window. */
+const FIVE_HOURS_MS = 5 * 60 * 60_000;
+const PLACEHOLDER_DRIFT_MS = 5 * 60_000;
+
+/** An unused 5h window reports a rolled-forward placeholder instead of a real reset. */
+export function unusedFiveHourWindow(provider: string, window: RateWindow, fetchedAt: number | undefined, now: number): boolean {
+	if (provider !== "google-antigravity" || fetchedAt === undefined || window.usedPercent !== 0 || !window.resetAt) return false;
+	if (!window.label.endsWith(" 5h")) return false;
+	const resetAt = Date.parse(window.resetAt);
+	return Number.isFinite(resetAt) && resetAt > now && Math.abs(resetAt - (fetchedAt + FIVE_HOURS_MS)) <= PLACEHOLDER_DRIFT_MS;
+}
+
 /** Dollar spend for a window, e.g. "$7.09 of $42". */
 export function windowSpentText(spent: SpentMoney | undefined, compact = false): string | undefined {
 	if (!spent) return undefined;
