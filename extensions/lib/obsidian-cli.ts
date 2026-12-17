@@ -9,8 +9,8 @@
 // - A single argument tops out near 128 KiB, so payloads are bounded and oversize content is rejected.
 //
 // - With Obsidian closed, an `obsidian` call starts the whole app inside itself and never returns.
-//   The client therefore probes readiness first and, when the app is down, starts it as an
-//   independent desktop app (`uwsm-app -- obsidian`) before the first operation.
+//   The client never starts Obsidian: when the app is closed, every call fails clearly and the
+//   person opens Obsidian themselves.
 //
 // - The CLI crashes (Trace/breakpoint trap) without the graphical session environment, notably
 //   DISPLAY, as in a bare SSH shell. When DISPLAY is unset the client takes the session variables
@@ -29,7 +29,7 @@
 // The client is path-agnostic: callers own the vault-relative paths they pass.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export type ObsidianExecResult = { stdout: string; stderr: string; code: number; killed?: boolean };
@@ -57,12 +57,6 @@ export const DEFAULT_TIMEOUT_MS = 10_000;
 // Base64 payload bound: leaves headroom under the ~128 KiB argument limit for the wrapper code.
 export const MAX_PAYLOAD_BASE64_CHARS = 120_000;
 export const PROBE_TIMEOUT_MS = 3_000;
-export const LAUNCH_TIMEOUT_MS = 30_000;
-export const LAUNCH_POLL_MS = 500;
-// Cross-process launch guard: one stamp beside the lock, so separate vault processes cannot
-// each spawn `uwsm-app -- obsidian` while the app is starting or already up.
-export const LAUNCH_STAMP_FILE = "pi-obsidian-cli.launch";
-export const LAUNCH_BACKOFF_MS = 60_000;
 
 export class ObsidianCliError extends Error {
 	constructor(message: string) {
@@ -168,12 +162,9 @@ export class ObsidianEmptyOutputError extends ObsidianCliError {
 type Postcondition<V> = { body: string; payload?: unknown; check: (value: V) => string | undefined };
 
 const NOT_AVAILABLE = `Obsidian CLI is not available. Install Obsidian with its CLI enabled (Settings → General → Command line interface), and keep the \`${OBSIDIAN_COMMAND}\` command on PATH.`;
-const TIMEOUT_HINT = "Obsidian is not running or not responding. Start Obsidian with the vault open and try again.";
+const TIMEOUT_HINT = "Obsidian is closed or not responding. Open Obsidian with the vault open and try again.";
 
-const LAUNCHER = "uwsm-app";
-
-// One launch per process: concurrent callers join it, and Obsidian's own single-instance lock covers other processes.
-let launching: Promise<void> | undefined;
+const CLOSED = "Obsidian is closed; open it to use the vault.";
 
 // The CLI socket exists while Obsidian runs (a crash can leave it stale, so it is a necessary, not sufficient, signal).
 // Calling the CLI with no socket would start the whole app inside the CLI process, so probes are skipped then.
@@ -200,57 +191,6 @@ function obsidianAppRunning(): boolean {
 		if (args.some((arg) => /\/obsidian\/.*app\.asar$/i.test(arg)) && !args.some((arg) => arg.startsWith("--type="))) return true;
 	}
 	return false;
-}
-
-/**
- * Claim the one launch attempt allowed per LAUNCH_BACKOFF_MS across all processes. The stamp is
- * created with O_EXCL so two processes cannot both win; a fresh stamp refuses clearly instead
- * of launching again. The stamp is left in place until it ages out, so failed attempts also back off.
- */
-function claimLaunchAttempt(): void {
-	const dir = process.env.XDG_RUNTIME_DIR;
-	if (!dir) return;
-	const file = join(dir, LAUNCH_STAMP_FILE);
-	for (let attempt = 0; attempt < 3; attempt++) {
-		try {
-			writeFileSync(file, String(Date.now()), { flag: "wx" });
-			return;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-				throw new ObsidianCliError(`Could not write the Obsidian launch stamp ${file}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-			let at = 0;
-			try { at = Number(readFileSync(file, "utf8").trim()) || statSync(file).mtimeMs; } catch { continue; }
-			const age = Date.now() - at;
-			if (age < LAUNCH_BACKOFF_MS) {
-				const seconds = Math.max(0, Math.round(age / 1000));
-				throw new ObsidianCliError(`Obsidian was launched ${seconds} s ago and its CLI is not ready yet; wait a moment and try again (at most one launch attempt per ${LAUNCH_BACKOFF_MS / 1000} s).`);
-			}
-			try { unlinkSync(file); } catch { /* another process removed or replaced it; the next create settles it */ }
-		}
-	}
-	throw new ObsidianCliError(`Could not claim the Obsidian launch stamp ${file}; another process is launching Obsidian right now. Wait a moment and try again.`);
-}
-
-// Start Obsidian as its own systemd scope, fully detached so it outlives this process. Resolves once spawned;
-// `failure()` reports a launcher that failed to start or exited nonzero.
-async function startObsidian(env: string[]): Promise<{ failure: () => string | undefined }> {
-	if (!(process.env.PATH ?? "").split(":").some((dir) => dir && existsSync(join(dir, OBSIDIAN_COMMAND)))) throw new ObsidianCliError(NOT_AVAILABLE);
-	let failure: string | undefined;
-	const child = spawn(LAUNCHER, ["--", OBSIDIAN_COMMAND], { detached: true, stdio: "ignore", env: { ...process.env, ...Object.fromEntries(env.map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)])) } });
-	child.on("exit", (code) => {
-		if (code) failure = `\`${LAUNCHER} -- ${OBSIDIAN_COMMAND}\` exited with code ${code}.`;
-	});
-	await new Promise<void>((resolve, reject) => {
-		child.once("spawn", resolve);
-		child.once("error", reject);
-	}).catch((error: NodeJS.ErrnoException) => {
-		if (error?.code === "ENOENT") throw new ObsidianCliError(`\`${LAUNCHER}\` is not available, so Obsidian cannot be started automatically. Start Obsidian manually and try again.`);
-		throw new ObsidianCliError(`Could not start Obsidian with \`${LAUNCHER}\`: ${String(error?.message ?? error)}`);
-	});
-	child.on("error", (error) => { failure = `\`${LAUNCHER}\` failed: ${error.message}`; });
-	child.unref();
-	return { failure: () => failure };
 }
 
 // Run one CLI process with stdin held open until it exits (see header: closing it makes the CLI skip pending evals).
@@ -510,37 +450,12 @@ export class ObsidianClient {
 		}
 	}
 
-	/** Make sure Obsidian is running, starting it detached in a graphical session when it is not. */
+	/** Refuse clearly unless Obsidian is running and answers the CLI. Never starts the app. */
 	private async ensureRunning(signal?: AbortSignal): Promise<void> {
 		if (await this.probe(signal)) return;
-		// While this process is launching Obsidian the app runs before its socket exists: join that launch.
-		if (launching) { await launching; return; }
-		// Never launch another instance when the app is already running: a slow or timed-out
-		// probe (busy app under load) is not evidence that Obsidian is closed.
-		if (obsidianAppRunning()) {
-			if (cliSocketAbsent()) throw new ObsidianCliError(SOCKET_MISSING);
-			throw new ObsidianCliError(`Obsidian is running but its CLI did not answer within ${PROBE_TIMEOUT_MS} ms; it may be busy. Try again in a moment.`);
-		}
-		launching ??= this.launch().finally(() => { launching = undefined; });
-		await launching;
-	}
-
-	private async launch(): Promise<void> {
-		if (await this.probe()) return; // another caller's launch finished after our probe
-		if (obsidianAppRunning()) {
-			if (cliSocketAbsent()) throw new ObsidianCliError(SOCKET_MISSING);
-			throw new ObsidianCliError(`Obsidian is running but its CLI did not answer within ${PROBE_TIMEOUT_MS} ms; it may be busy. Try again in a moment.`);
-		}
-		claimLaunchAttempt();
-		const started = await startObsidian(await sessionEnv(this.options.exec));
-		const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
-		while (Date.now() < deadline) {
-			await new Promise((resolve) => setTimeout(resolve, LAUNCH_POLL_MS));
-			const failure = started.failure();
-			if (failure) throw new ObsidianCliError(`Obsidian could not be started: ${failure}`);
-			if (await this.probe()) return;
-		}
-		throw new ObsidianCliError(`Obsidian was started but the CLI was not ready within ${LAUNCH_TIMEOUT_MS / 1000} s. Check that its command line interface is enabled and try again.`);
+		if (!obsidianAppRunning()) throw new ObsidianCliError(CLOSED);
+		if (cliSocketAbsent()) throw new ObsidianCliError(SOCKET_MISSING);
+		throw new ObsidianCliError(`Obsidian is running but its CLI did not answer within ${PROBE_TIMEOUT_MS} ms; it may be busy. Try again in a moment.`);
 	}
 
 	/**
@@ -853,7 +768,7 @@ export class ObsidianClient {
 			? { check: "CLI socket", ok: true, detail: "present" }
 			: running
 				? { check: "CLI socket", ok: false, detail: "the app runs but its socket is missing", next: "Restart Obsidian; a second config using the same runtime directory can unlink the socket while the app keeps running." }
-				: { check: "CLI socket", ok: false, detail: "absent and the app does not run", next: "Start Obsidian with the vault open; this client starts it when a desktop session is available." });
+				: { check: "CLI socket", ok: false, detail: "absent and the app does not run", next: "Open Obsidian with the vault open and try again; this client never starts it." });
 		const lock = lockFacts();
 		checks.push(lock
 			? lock.heldBy === null
