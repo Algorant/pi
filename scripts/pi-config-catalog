@@ -16,9 +16,17 @@
  * each direct child of agent/skills holding SKILL.md, symlinks included. Git
  * dates come from ~/.pi; an untracked path (an Omarchy link) uses its mtime.
  *
- * Every note gets kind, files, size, updated and source. description is set
- * only when the note has none and tags only when it has no tags; a new note
- * also gets type: glossary. Every other property and the body are left alone.
+ * Project entries are the ones living in Algorant's own repos: each direct
+ * child of ~/Projects except worktrees/ (a checkout, not a repo). Its skills
+ * are the children of .pi/skills and .agents/skills holding SKILL.md; its
+ * extensions are the `extensions` array of .pi/settings.json, resolved from
+ * .pi as Pi resolves it. Each such note also carries project: <repo name> and
+ * source: project, and is dated from that repo's git.
+ *
+ * Every note gets kind, files, size, updated and source (plus project for a
+ * project entry). description is set only when the note has none and tags only
+ * when it has no tags; a new note also gets type: glossary. Every other
+ * property and the body are left alone.
  *
  * A skill and an extension can share a plain name (today omarchy). The skill
  * keeps it, and the extension that name clashes with takes a plain name of its
@@ -31,7 +39,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 
 const argv = process.argv.slice(2);
 if (argv.includes("--help") || argv.includes("-h")) {
@@ -48,6 +56,7 @@ const dryRun = argv.includes("--dry-run");
 const HOME = homedir();
 const PI_REPO = join(HOME, ".pi");
 const AGENT_DIR = join(PI_REPO, "agent");
+const PROJECTS_DIR = join(HOME, "Projects");
 const OMARCHY_ROOT = "/usr/share/omarchy/";
 
 function fail(message) {
@@ -148,6 +157,19 @@ function readmeDescription(readme) {
   return oneParagraph(paragraph.join(" "));
 }
 
+function commentDescription(dir) {
+  const file = join(dir, "index.ts");
+  if (!existsSync(file)) return "";
+  const lines = readFileSync(file, "utf8").split("\n");
+  const start = lines.findIndex((line) => /^\s*\/\*\*/.test(line));
+  if (start < 0) return "";
+  const first = lines
+    .slice(start + 1)
+    .map((line) => line.replace(/^\s*\*\/?\s?/, "").replace(/\s*\*+\/\s*$/, ""))
+    .find((line) => line.trim());
+  return first ? oneParagraph(first) : "";
+}
+
 function extensionDescription(dir, id) {
   const pkg = join(dir, "package.json");
   if (existsSync(pkg)) {
@@ -161,10 +183,13 @@ function extensionDescription(dir, id) {
     }
   }
   const readme = join(dir, "README.md");
-  if (!existsSync(readme)) fail(`${dir} has neither a package.json description nor a README.md`);
-  const description = readmeDescription(readme);
-  if (!description) fail(`${readme} has no Purpose section or prose paragraph to describe ${id}`);
-  return description;
+  if (existsSync(readme)) {
+    const description = readmeDescription(readme);
+    if (description) return description;
+  }
+  const described = commentDescription(dir);
+  if (described) return described;
+  fail(`${dir} has neither a package.json description, README.md prose nor an index.ts header to describe ${id}`);
 }
 
 /* ---------- tags ---------- */
@@ -172,7 +197,7 @@ function extensionDescription(dir, id) {
 /**
  * The one flat glossary tag a catalogued entry reuses, from the agreed set:
  * orchestration, ui, memory, web, obsidian, homelab, docs, media. A new entry
- * lands on docs until this table names it.
+ * lands on docs until this table names it. Project entries use the same set.
  */
 const TAGS = {
   "extension:omarchy": "homelab", "extension:pi-agency": "orchestration",
@@ -189,6 +214,13 @@ const TAGS = {
   "skill:studio": "ui", "skill:tandem": "orchestration",
   "skill:utils": "homelab", "skill:worktrunk": "orchestration",
   "skill:xurl": "web",
+  "skill:3dp": "docs", "skill:excalidraw": "ui",
+  "skill:fframes-video": "media", "skill:project-video": "media",
+  "skill:ffsync": "docs", "skill:game-guide": "docs",
+  "skill:devices": "homelab", "skill:kindle": "homelab",
+  "skill:shopping": "docs", "skill:trmnl": "homelab",
+  "skill:obsmd": "obsidian", "skill:scholar": "docs",
+  "extension:herdra-list": "orchestration",
 };
 
 function tag(entry) {
@@ -238,10 +270,10 @@ function measure(root) {
   return { files, kilobytes: Math.round(bytes / 1024) };
 }
 
-function updated(relativePath, anchor) {
+function updated(relativePath, anchor, repo) {
   let commit = "";
   try {
-    commit = execFileSync("git", ["-C", PI_REPO, "log", "-1", "--format=%cs", "--", relativePath], {
+    commit = execFileSync("git", ["-C", repo, "log", "-1", "--format=%cs", "--", relativePath], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
@@ -252,9 +284,10 @@ function updated(relativePath, anchor) {
   return isoDate(statSync(anchor).mtime);
 }
 
-function item(kind, id, dir) {
+function item(kind, id, dir, project) {
+  const repo = project ? join(PROJECTS_DIR, project) : PI_REPO;
   const linkTarget = lstatSync(dir).isSymbolicLink() ? realpathSync(dir) : null;
-  const source = linkTarget && linkTarget.startsWith(OMARCHY_ROOT) ? "omarchy" : "pi";
+  const source = project ? "project" : linkTarget && linkTarget.startsWith(OMARCHY_ROOT) ? "omarchy" : "pi";
   const anchor = kind === "extension"
     ? ["index.ts", "package.json", "README.md"].map((name) => join(dir, name)).find((path) => existsSync(path))
     : join(dir, "SKILL.md");
@@ -264,19 +297,53 @@ function item(kind, id, dir) {
     kind,
     id,
     dir,
+    project,
     source,
     files,
     kilobytes,
-    updated: updated(join(kind === "extension" ? "agent/extensions" : "agent/skills", id), anchor),
+    updated: updated(project ? relative(repo, dir) : join(kind === "extension" ? "agent/extensions" : "agent/skills", id), anchor, repo),
     description: kind === "extension" ? extensionDescription(dir, id) : skillDescription(anchor),
   };
   entry.tag = tag(entry);
   return entry;
 }
 
+/** A project's declared Pi extensions: .pi/settings.json resolves from .pi. */
+function projectExtensions(project) {
+  const root = join(PROJECTS_DIR, project);
+  const settingsPath = join(root, ".pi", "settings.json");
+  if (!existsSync(settingsPath)) return [];
+  let settings;
+  try {
+    settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  } catch (error) {
+    fail(`${settingsPath} is not valid JSON (${error.message})`);
+  }
+  const declared = Array.isArray(settings.extensions) ? settings.extensions : [];
+  return declared
+    .filter((entry) => typeof entry === "string" && !/[*?!+]/.test(entry))
+    .map((entry) => join(root, ".pi", entry))
+    .filter((dir) => isDir(dir) && ["index.ts", "package.json"].some((name) => existsSync(join(dir, name))))
+    .map((dir) => ({ id: basename(dir), dir }));
+}
+
 const extensions = entries(join(AGENT_DIR, "extensions"), ["index.ts", "package.json"]).map(({ id, dir }) => item("extension", id, dir));
 const skills = entries(join(AGENT_DIR, "skills"), ["SKILL.md"]).map(({ id, dir }) => item("skill", id, dir));
-const items = [...extensions, ...skills];
+const projects = isDir(PROJECTS_DIR)
+  ? readdirSync(PROJECTS_DIR).sort().filter((name) => name !== "worktrees" && isDir(join(PROJECTS_DIR, name)))
+  : [];
+const projectSkills = projects.flatMap((project) =>
+  [join(".pi", "skills"), join(".agents", "skills")].flatMap((parent) => {
+    const dir = join(PROJECTS_DIR, project, parent);
+    if (!isDir(dir)) return [];
+    return entries(dir, ["SKILL.md"]).map(({ id, dir: skillDir }) => item("skill", id, skillDir, project));
+  }),
+);
+const projectOnlyExtensions = projects.flatMap((project) =>
+  projectExtensions(project).map(({ id, dir }) => item("extension", id, dir, project)),
+);
+const items = [...extensions, ...skills, ...projectSkills, ...projectOnlyExtensions];
+const projectCount = projectSkills.length + projectOnlyExtensions.length;
 
 /* ---------- notes ---------- */
 
@@ -307,6 +374,7 @@ function commands(entry, note, props, exists) {
     set("updated", entry.updated, "date"),
     set("source", entry.source),
   );
+  if (entry.project) list.push(set("project", entry.project));
   return list;
 }
 
@@ -321,11 +389,13 @@ const planned = catalogue.map((entry) => {
 
 process.stdout.write(`extensions: ${extensions.length}\n`);
 process.stdout.write(`skills: ${skills.length}\n`);
+process.stdout.write(`project entries: ${projectCount} (${projectOnlyExtensions.length} extensions, ${projectSkills.length} skills)\n`);
 process.stdout.write(`vault: ${VAULT}\n`);
 for (const { entry, note, exists } of planned) {
   process.stdout.write(
     `  ${entry.kind} ${entry.id} -> ${note} (${exists ? "update" : "create"}, ${entry.source}, ` +
-      `${entry.files} files, ${entry.kilobytes} KB, ${entry.updated}, tag ${entry.tag.name}${entry.tag.named ? "" : " (default)"})\n`,
+      `${entry.files} files, ${entry.kilobytes} KB, ${entry.updated}, tag ${entry.tag.name}${entry.tag.named ? "" : " (default)"}` +
+      `${entry.project ? `, project ${entry.project}` : ""})\n`,
   );
 }
 
