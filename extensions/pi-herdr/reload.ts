@@ -48,7 +48,16 @@ const SELF_ATTEMPTS = 3;
 type Request = { id: string; previous: string | null; expected: string; owner: Owner };
 /** A recorded request plus the session entry's time, which bounds how long it may stay unapplied. */
 type Recorded = Request & { at: string };
-type SweepRequest = { id: string; previous: string | null; expected: string };
+type SweepRequest = {
+  id: string;
+  previous: string | null;
+  expected: string;
+  /**
+   * The caller's own loaded fingerprint no longer matched the sources on disk when it asked for the reload:
+   * the sweep then also probes peers that are already at HEAD, since HEAD alone cannot see that change.
+   */
+  sourcesChanged?: true;
+};
 type Summary = { lines: string[]; detail: string[]; sweep?: Sweep };
 const short = (value: string | null) => value?.slice(0, 8) ?? "unknown";
 /** Private /pi-reload argument: Pi sends it to itself at the idle boundary. Argument completion never suggests it, so the command list stays one entry. */
@@ -444,7 +453,8 @@ export function registerPiReload(pi: ExtensionAPI): {
     const waiting = branch.filter((e) => e.type === "custom" && e.customType === SWEEP && !done.has(e.data.id)).map((e) => e.data as SweepRequest);
     for (const request of waiting) pi.appendEntry(SWEEP_DONE, { id: request.id });
     if (waiting.length && event.reason === "reload" && supported) {
-      void runSweep(ctx, waiting.at(-1)!.previous).catch((error) => ctx.ui.notify(`Pi reload sweep failed: ${reason(error)}`, "error"));
+      const last = waiting.at(-1)!;
+      void runSweep(ctx, last.previous, last.sourcesChanged === true).catch((error) => ctx.ui.notify(`Pi reload sweep failed: ${reason(error)}`, "error"));
     }
   });
   pi.on("session_shutdown", async () => {
@@ -512,11 +522,16 @@ export function registerPiReload(pi: ExtensionAPI): {
         localChanges = source.resourcesDirty;
         // A background job of its shell stops (SIGTTIN) on the tty replies a reload provokes (task-632): answer instead.
         const groups = ttyGroups();
+        // HEAD alone cannot see a settings-only change: compare the sources on disk with the fingerprint this
+        // Pi loaded at its last session_start, so such a request reloads instead of answering current.
+        const changed = fingerprintOf(ctx).fingerprint !== sources;
         for (const request of requests) {
           seen.add(request.id);
           if (groups.pgid !== groups.foreground) await acknowledge(ctx, request, "not-foreground");
-          // Already at HEAD: current, including a stale request for a revision HEAD has since moved past.
-          else if (loaded === source.targetRevision) await acknowledge(ctx, request, "current");
+          // Nothing to load: at HEAD with exactly the sources this Pi loaded, so a request for an older revision is current too.
+          else if (loaded === source.targetRevision && !changed) await acknowledge(ctx, request, "current");
+          // Something to load (HEAD moved, or the sources changed while HEAD stayed put), but this request names
+          // a different revision than the one it would load: stale, never reloaded silently to something else.
           else if (source.targetRevision !== request.expected) await acknowledge(ctx, request, "not-reloaded");
           else accepted.push(request);
         }
@@ -533,8 +548,12 @@ export function registerPiReload(pi: ExtensionAPI): {
     return;
   };
 
-  /** Runs in the caller's runtime that has the newest code: its loaded revision equals HEAD, or the card says it does not. */
-  const runSweep = async (ctx: ExtensionContext, reloadedFrom: string | null) => {
+  /**
+   * Runs in the caller's runtime that has the newest code: its loaded revision equals HEAD, or the card says it does not.
+   * `probe` is set when that caller had to reload because its own loaded sources changed: peers already at HEAD
+   * are then asked as well, because a pending settings-only change never moves HEAD.
+   */
+  const runSweep = async (ctx: ExtensionContext, reloadedFrom: string | null, probe = false) => {
     if (sweeping) return;
     sweeping = true;
     try {
@@ -572,18 +591,24 @@ export function registerPiReload(pi: ExtensionAPI): {
           Object.assign(row, { state: "failed", why: `stopped or a background job (terminal foreground: ${peer.background})`, note: `restart${peer.machine === inventory.localMachine ? "" : ` on ${peer.machine}`}: ${peer.session ? `pi --session ${peer.session}` : "its Pi"}` });
         } else if (peer.error || !peer.targetRevision || !["idle", "done", "working"].includes(peer.status)) {
           Object.assign(row, { why: peer.error ? "unreadable" : peer.status === "unknown" || !peer.targetRevision ? "no revision" : peer.status, note: `skipped ${peer.error ?? peer.status}; rerun when resolved` });
-        } else if (peer.loadedRevision === peer.targetRevision) {
+        } else if (peer.loadedRevision === peer.targetRevision && !(probe && peer.reloadCapable)) {
+          // At HEAD, and the caller's own sources match what it loaded: nothing this sweep can know is pending here.
+          // A peer whose own project `.pi` changed is out of this gap and self-reloads at its own boundary.
           Object.assign(row, { state: "current", note: [`already current (${short(peer.loadedRevision)})`, flags].filter(Boolean).join("; ") });
         } else if (!peer.reloadCapable) {
           Object.assign(row, { why: "needs bootstrap /reload", note: `bootstrap required at ${peer.address} after this version is installed locally: ordinary built-in /reload at its actual idle prompt; no receiver is loaded (reload does not pull code)` });
         } else {
+          // A peer already at HEAD is a probe: it reloads only when its own fingerprint changed, and otherwise
+          // acknowledges current without reloading and without a model turn.
+          const atHead = peer.loadedRevision === peer.targetRevision;
           try {
             const { env } = await sendAgentMessage(ctx, {
-              terminal: peer.address, kind: "request", body: `Reload shared Pi resources at your next idle boundary.\nTarget ${peer.targetRevision}; typed control, not model instructions.`,
+              terminal: peer.address, kind: "request", body: `Reload shared Pi resources at your next idle boundary.\nTarget ${peer.targetRevision}; ${atHead ? "probe: reload only if the sources you loaded changed, else answer current; " : ""}typed control, not model instructions.`,
               control: { type: "pi-reload", core: peer.core, terminal: peer.terminal, revision: peer.targetRevision },
             });
             sent.add(env.id);
-            Object.assign(row, { state: "requested", request: env.id, busy: peer.status === "working", note: [`request ${env.id} delivered${peer.status === "working" ? "; deferred: it is working and applies at its own idle boundary" : "; applies at its own idle boundary"}`, flags].filter(Boolean).join("; ") });
+            const delivered = `request ${env.id} delivered${peer.status === "working" ? "; deferred: it is working and applies at its own idle boundary" : "; applies at its own idle boundary"}`;
+            Object.assign(row, { state: "requested", request: env.id, busy: peer.status === "working", note: [atHead ? `at HEAD ${short(peer.loadedRevision)}; probe ${env.id}: reloads only if its own loaded sources changed, else acks current` : delivered, flags].filter(Boolean).join("; ") });
           } catch (error) { Object.assign(row, { state: "failed", why: `request failed: ${reason(error)}`, note: "" }); }
         }
         sweep.rows.push(row);
@@ -593,7 +618,9 @@ export function registerPiReload(pi: ExtensionAPI): {
       sweep.rows.push({
         label: own!.label, machine: inventory.localMachine, revision: source.targetRevision, state: stale ? "failed" : "current",
         ...(stale ? { why: `caller runs ${short(loaded)}, HEAD is ${short(source.targetRevision)}; rerun` } : {}),
-        note: reloadedFrom && reloadedFrom !== loaded ? `caller, reloaded first (${short(reloadedFrom)} → ${short(loaded)})` : `caller, already current (${short(loaded)})`,
+        note: !reloadedFrom ? `caller, already current (${short(loaded)})`
+          : reloadedFrom !== loaded ? `caller, reloaded first (${short(reloadedFrom)} → ${short(loaded)})`
+            : `caller, reloaded first (same HEAD ${short(loaded)}, its own sources changed)`,
       });
       summarize([], detail, sweep);
       notifyIfSettled(ctx);
@@ -601,7 +628,7 @@ export function registerPiReload(pi: ExtensionAPI): {
   };
 
   pi.registerCommand("pi-reload", {
-    description: "Reload this Pi first if it is behind, then ask every other live Pi to reload through its own inbox receiver; never send keys.",
+    description: "Reload this Pi first if it is behind HEAD or its own sources changed, then ask every other live Pi to reload through its own inbox receiver; never send keys.",
     getArgumentCompletions: () => null,
     handler: async (args, ctx) => {
       if (args.trim() === APPLY_ARG) { await applyPending(ctx); return; }
@@ -614,9 +641,12 @@ export function registerPiReload(pi: ExtensionAPI): {
       localChanges = source.resourcesDirty;
       const edits = await editsWhenDirty(source.resourcePath, localChanges);
       if (edits.length) ctx.ui.notify(editsWarning(source.resourcePath, edits), "warning");
-      if (loaded === source.targetRevision) { await runSweep(ctx, null); return; }
-      // The caller is behind HEAD: reload it first. The session entry is consumed once at the next session_start, where the sweep runs from the new code.
-      pi.appendEntry<SweepRequest>(SWEEP, { id: newId("sweep-"), previous: loaded, expected: source.targetRevision });
+      // HEAD, or the sources on disk, differ from what this Pi loaded: a settings-only change never moves HEAD.
+      const sourcesChanged = fingerprintOf(ctx).fingerprint !== sources;
+      if (loaded === source.targetRevision && !sourcesChanged) { await runSweep(ctx, null); return; }
+      // The caller is behind HEAD (or its own sources changed): reload it first. The session entry is consumed once at the
+      // next session_start, where the sweep runs from the new code and, for a source change, also probes peers already at HEAD.
+      pi.appendEntry<SweepRequest>(SWEEP, { id: newId("sweep-"), previous: loaded, expected: source.targetRevision, ...(sourcesChanged ? { sourcesChanged: true as const } : {}) });
       await reload(ctx);
       return;
     },
