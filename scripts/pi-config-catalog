@@ -2,23 +2,36 @@
 /**
  * pi-config-catalog [--dry-run]
  *
- * Rewrite the Obsidian Pi Config catalog from the installed Pi config:
- * one note per extension and skill under Agentic/pi-config/, the Base that
- * lists them, and the Pi Config row in All Bases. Reads ~/.pi/agent (the
+ * Fill in the Pi catalog fields on the Obsidian glossary: one Agentic/glossary
+ * note per installed extension and skill (Agentic/glossary/<name>.md, plain
+ * name), the Pi Config base that lists the notes carrying `kind`, and the
+ * removal of the old Agentic/pi-config/ duplicate notes. Reads ~/.pi/agent (the
  * installed tree, never a checkout) and resolves the vault from
  * ~/.config/obsidian/obsidian.json. Run after `pi update --extensions`, or by
- * hand any time.
+ * hand any time; refresh is on demand, never on a timer.
  *
  * Extensions: each direct child of agent/extensions holding index.ts or a
  * package.json (the omarchy gate has only the latter); lib/ is skipped. Skills:
  * each direct child of agent/skills holding SKILL.md, symlinks included. Git
  * dates come from ~/.pi; an untracked path (an Omarchy link) uses its mtime.
  *
- * --dry-run scans and prints counts, writing nothing.
+ * On an existing note only kind, files, size, updated and source are added or
+ * refreshed; description is set only when the note has none, and tags only when
+ * it has no tags key. The body and every other property are left alone. A note
+ * that does not exist is created in the glossary shape (type glossary, category
+ * pi-extension, role author, status active, the Pi repo as url) with a short
+ * body. A whole note is written each time, which keeps lists real YAML lists.
+ *
+ * A skill and an extension can share a plain name (today omarchy). The skill
+ * keeps it, and the extension that name clashes with takes a plain name of its
+ * own (the omarchy approval gate is omarchy-gate); any other clash has no agreed
+ * name and stops the refresh.
+ *
+ * --dry-run scans and prints the plan, writing nothing.
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -75,9 +88,11 @@ const VAULT = masterVault.path;
 if (!isDir(VAULT)) {
   fail(`cannot resolve the vault: MasterVault path ${VAULT} is not a directory`);
 }
-const NOTES_DIR = join(VAULT, "Agentic", "pi-config");
+const NOTES_DIR = join(VAULT, "Agentic", "glossary");
+const OLD_NOTES_DIR = join(VAULT, "Agentic", "pi-config");
 const BASE_FILE = join(VAULT, "Dashboards", "Bases", "Pi Config.base");
 const ALL_BASES_FILE = join(VAULT, "Dashboards", "Bases", "Bases.base");
+if (!isDir(NOTES_DIR)) fail(`${NOTES_DIR} is not a directory`);
 
 /* ---------- text helpers ---------- */
 
@@ -104,6 +119,20 @@ function frontmatter(text) {
   const end = text.indexOf("\n---", 3);
   if (end < 0) return null;
   return text.slice(4, end).split("\n");
+}
+
+/** Frontmatter lines and the untouched remainder of a note. */
+function splitNote(text) {
+  const head = frontmatter(text);
+  if (!head) return null;
+  const end = text.indexOf("\n---", 3);
+  return { head, body: text.slice(end + 4).replace(/^\n/, "") };
+}
+
+/** The top-level key a frontmatter line starts, or null. */
+function yamlKey(line) {
+  const match = line.match(/^([A-Za-z0-9_-]+):(\s|$)/);
+  return match ? match[1] : null;
 }
 
 /** Collapse a YAML block scalar (indented lines, `>` or `|`) into one paragraph. */
@@ -203,6 +232,49 @@ function extensionDescription(dir, id) {
   return description;
 }
 
+/* ---------- tags ---------- */
+
+/**
+ * The one flat glossary tag a catalogued entry reuses, from the agreed set:
+ * orchestration, ui, memory, web, obsidian, homelab, docs, media. A new entry
+ * lands on docs until this table names it.
+ */
+const TAGS = {
+  "extension:omarchy": "homelab",
+  "extension:pi-agency": "orchestration",
+  "extension:pi-ask-me": "ui",
+  "extension:pi-fff": "docs",
+  "extension:pi-herdr": "orchestration",
+  "extension:pi-memory": "memory",
+  "extension:pi-providers": "docs",
+  "extension:pi-sideshow": "ui",
+  "extension:pi-tandem": "orchestration",
+  "extension:pi-todos": "orchestration",
+  "extension:pi-ui": "ui",
+  "extension:pi-web-tools": "web",
+  "skill:agency": "orchestration",
+  "skill:ask-me": "ui",
+  "skill:audit": "docs",
+  "skill:browsing": "web",
+  "skill:cleanup": "orchestration",
+  "skill:herdr": "orchestration",
+  "skill:memory": "memory",
+  "skill:projectify": "orchestration",
+  "skill:scriptify": "docs",
+  "skill:sideshow": "ui",
+  "skill:studio": "ui",
+  "skill:tandem": "orchestration",
+  "skill:utils": "homelab",
+  "skill:worktrunk": "orchestration",
+  "skill:xurl": "web",
+};
+
+function tag(entry) {  const named = TAGS[`${entry.kind}:${entry.id}`];
+  if (named) return { name: named, named: true };
+  if (entry.id.startsWith("omarchy")) return { name: "homelab", named: true };
+  return { name: "docs", named: false };
+}
+
 /* ---------- inventory ---------- */
 
 function entries(parent, required) {
@@ -265,7 +337,7 @@ function item(kind, id, dir) {
     : join(dir, "SKILL.md");
   if (!anchor) fail(`${dir} has no index.ts, package.json or README.md to date the extension from`);
   const { files, kilobytes } = measure(dir);
-  return {
+  const entry = {
     kind,
     id,
     dir,
@@ -275,6 +347,8 @@ function item(kind, id, dir) {
     updated: updated(join(kind === "extension" ? "agent/extensions" : "agent/skills", id), anchor),
     description: kind === "extension" ? extensionDescription(dir, id) : skillDescription(anchor),
   };
+  entry.tag = tag(entry);
+  return entry;
 }
 
 const extensions = entries(join(AGENT_DIR, "extensions"), ["index.ts", "package.json"]).map(({ id, dir }) => item("extension", id, dir));
@@ -283,6 +357,18 @@ const items = [...extensions, ...skills];
 
 /* ---------- notes ---------- */
 
+/* A skill and an extension can share a plain name; the skill keeps it and the
+   gate extension takes a plain name of its own. */
+const NAMES = { "extension:omarchy": "omarchy-gate" };
+
+const catalogue = new Map();
+for (const entry of items) {
+  entry.note = NAMES[`${entry.kind}:${entry.id}`] ?? entry.id;
+  const taken = catalogue.get(entry.note);
+  if (taken) fail(`${taken.dir} and ${entry.dir} both claim Agentic/glossary/${entry.note}.md`);
+  catalogue.set(entry.note, entry);
+}
+
 function noteBody(entry) {
   const path = `~/.pi/agent/${entry.kind === "extension" ? "extensions" : "skills"}/${entry.id}`;
   const lines = [entry.description, "", `Path: \`${path}\`.`];
@@ -290,30 +376,89 @@ function noteBody(entry) {
   return `${lines.join("\n")}\n`;
 }
 
-function noteText(entry) {
+/** The catalog fields, in the order they are written. */
+function catalogLines(entry, { description, tags }) {
+  const lines = [`kind: ${entry.kind}`];
+  if (description) lines.push(`description: ${yamlString(entry.description)}`);
+  if (tags) lines.push("tags:", `  - ${entry.tag.name}`);
+  lines.push(`files: ${entry.files}`, `size: ${entry.kilobytes}`, `updated: "${entry.updated}"`, `source: ${entry.source}`);
+  return lines;
+}
+
+function newNote(entry) {
   return [
     "---",
-    `kind: ${entry.kind}`,
-    `description: ${yamlString(entry.description)}`,
-    `files: ${entry.files}`,
-    `size: ${entry.kilobytes}`,
-    `updated: ${entry.updated}`,
-    `source: ${entry.source}`,
-    "tags:",
-    "  - pi-config",
+    "type: glossary",
+    "category: pi-extension",
+    "role: author",
+    "status: active",
+    "url: https://github.com/Algorant/.pi",
+    ...catalogLines(entry, { description: true, tags: true }),
     "---",
     "",
     noteBody(entry),
   ].join("\n");
 }
 
-/* ---------- bases ---------- */
+/** The whole note with the catalog fields refreshed in place and everything else kept. */
+function refreshedNote(entry, text, file) {
+  const note = splitNote(text);
+  if (!note) fail(`${file} has no YAML frontmatter to add the catalog fields to`);
+  const present = new Set(note.head.map(yamlKey).filter(Boolean));
+  const values = new Map([
+    ["kind", `kind: ${entry.kind}`],
+    ["files", `files: ${entry.files}`],
+    ["size", `size: ${entry.kilobytes}`],
+    ["updated", `updated: "${entry.updated}"`],
+    ["source", `source: ${entry.source}`],
+  ]);
+  const head = [];
+  const written = new Set();
+  for (let i = 0; i < note.head.length; i += 1) {
+    const line = values.get(yamlKey(note.head[i]));
+    if (!line) {
+      head.push(note.head[i]);
+      continue;
+    }
+    head.push(line);
+    written.add(yamlKey(note.head[i]));
+    let j = i + 1;
+    while (j < note.head.length && /^\s+\S/.test(note.head[j])) j += 1;
+    i = j - 1;
+  }
+  while (head.length && head[head.length - 1].trim() === "") head.pop();
+  const missing = [];
+  if (!written.has("kind")) missing.push(values.get("kind"));
+  if (!present.has("description")) missing.push(`description: ${yamlString(entry.description)}`);
+  if (!present.has("tags")) missing.push("tags:", `  - ${entry.tag.name}`);
+  for (const key of ["files", "size", "updated", "source"]) {
+    if (!written.has(key)) missing.push(values.get(key));
+  }
+  return `---\n${[...head, ...missing].join("\n")}\n---\n${note.body}`;
+}
+
+const planned = [...catalogue.values()].map((entry) => {
+  const file = join(NOTES_DIR, `${entry.note}.md`);
+  const exists = existsSync(file);
+  const text = exists ? readFileSync(file, "utf8") : null;
+  return { entry, file, exists, next: exists ? refreshedNote(entry, text, file) : newNote(entry) };
+});
+
+const owned = new Set(planned.map(({ file }) => basename(file)));
+const stale = existsSync(OLD_NOTES_DIR)
+  ? readdirSync(OLD_NOTES_DIR).filter((name) => /^(extension|skill)-.+\.md$/.test(name) && !owned.has(name))
+  : [];
+
+/* ---------- base ---------- */
 
 const BASE_TEXT = `filters:
   and:
-    - file.inFolder("Agentic/pi-config")
+    - file.inFolder("Agentic/glossary")
     - file.ext == "md"
     - file != this.file
+    - or:
+        - kind == "extension"
+        - kind == "skill"
 views:
   - type: table
     name: All
@@ -321,6 +466,7 @@ views:
       - file.name
       - kind
       - description
+      - tags
       - files
       - size
       - updated
@@ -335,8 +481,8 @@ views:
         - kind == "extension"
     order:
       - file.name
-      - kind
       - description
+      - tags
       - files
       - size
       - updated
@@ -351,8 +497,8 @@ views:
         - kind == "skill"
     order:
       - file.name
-      - kind
       - description
+      - tags
       - files
       - size
       - updated
@@ -391,38 +537,41 @@ function withBaseRow(text) {
 
 /* ---------- run ---------- */
 
-const planned = items.map((entry) => ({ file: `${entry.kind}-${entry.id}.md`, text: noteText(entry) }));
-const owned = new Set(planned.map(({ file }) => file));
-const stale = existsSync(NOTES_DIR)
-  ? readdirSync(NOTES_DIR).filter((name) => /^(extension|skill)-.+\.md$/.test(name) && !owned.has(name))
-  : [];
 if (!existsSync(ALL_BASES_FILE)) fail(`${ALL_BASES_FILE} is missing`);
 const basesText = readFileSync(ALL_BASES_FILE, "utf8");
 const nextBasesText = withBaseRow(basesText);
 
 process.stdout.write(`extensions: ${extensions.length}\n`);
-for (const entry of extensions) process.stdout.write(`  ${entry.id} (${entry.source}, ${entry.files} files, ${entry.updated})\n`);
 process.stdout.write(`skills: ${skills.length}\n`);
-for (const entry of skills) process.stdout.write(`  ${entry.id} (${entry.source}, ${entry.files} files, ${entry.updated})\n`);
+for (const { entry, exists } of planned) {
+  const where = exists ? "update" : "create";
+  process.stdout.write(
+    `  ${entry.kind} ${entry.id} -> Agentic/glossary/${entry.note}.md (${where}, ${entry.source}, ` +
+      `${entry.files} files, ${entry.kilobytes} KB, ${entry.updated}, tag ${entry.tag.name}${entry.tag.named ? "" : " (default)"})\n`,
+  );
+}
 process.stdout.write(`vault: ${VAULT}\n`);
+
+const created = planned.filter(({ exists }) => !exists).length;
 
 if (dryRun) {
   process.stdout.write(
-    `dry run: would write ${planned.length} notes in Agentic/pi-config/, ${basename(BASE_FILE)}, ` +
-      `${nextBasesText === basesText ? "no All Bases row change" : "the All Bases row"}, ` +
-      `and remove ${stale.length} stale note(s); nothing written\n`,
+    `dry run: would refresh ${planned.length - created} glossary note(s) and create ${created} in Agentic/glossary/, ` +
+      `write ${basename(BASE_FILE)}, ` +
+      `${nextBasesText === basesText ? "leave the All Bases row" : "add the All Bases row"}, ` +
+      `and remove ${stale.length} note(s) from Agentic/pi-config/; nothing written\n`,
   );
   process.exit(0);
 }
 
-mkdirSync(NOTES_DIR, { recursive: true });
-for (const { file, text } of planned) writeFileSync(join(NOTES_DIR, file), text);
-for (const name of stale) rmSync(join(NOTES_DIR, name));
+for (const { file, next } of planned) writeFileSync(file, next);
+for (const name of stale) rmSync(join(OLD_NOTES_DIR, name));
+if (stale.length && existsSync(OLD_NOTES_DIR) && readdirSync(OLD_NOTES_DIR).length === 0) rmdirSync(OLD_NOTES_DIR);
 mkdirSync(join(VAULT, "Dashboards", "Bases"), { recursive: true });
 writeFileSync(BASE_FILE, BASE_TEXT);
 if (nextBasesText !== basesText) writeFileSync(ALL_BASES_FILE, nextBasesText);
 process.stdout.write(
-  `wrote ${planned.length} notes in Agentic/pi-config/, removed ${stale.length} stale note(s), ` +
-    `wrote Dashboards/Bases/Pi Config.base` +
+  `refreshed ${planned.length - created} glossary note(s), created ${created} in Agentic/glossary/, ` +
+    `removed ${stale.length} note(s) from Agentic/pi-config/, wrote Dashboards/Bases/Pi Config.base` +
     `${nextBasesText === basesText ? "" : " and added the Pi Config row to Bases.base"}\n`,
 );
