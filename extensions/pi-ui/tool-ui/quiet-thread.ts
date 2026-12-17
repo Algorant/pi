@@ -92,7 +92,7 @@ type Call = {
   leadingBlank: boolean;
 };
 
-type Item = { kind: "text"; } | { kind: "break"; } | { kind: "call"; id: string; name: string; args: unknown };
+type Item = { kind: "text"; } | { kind: "user"; } | { kind: "break"; } | { kind: "call"; id: string; name: string; args: unknown };
 
 /**
  * Custom entries whose renderer draws a visible card in the transcript. Every other
@@ -215,8 +215,9 @@ class ThreadIndex {
           }
           continue;
         }
-        // A user, custom or system message is visible content and starts a new turn.
-        items.push({ kind: "break" });
+        // A user message starts a new turn and its markdown already ends with a blank
+        // padding row; custom or system messages start a turn too.
+        items.push({ kind: message?.role === "user" ? "user" : "break" });
         continue;
       }
       if (entry.type === "custom") {
@@ -244,7 +245,7 @@ class ThreadIndex {
     for (const item of items) {
       if (item.kind !== "call") {
         // Assistant text does not end the turn: every call of a turn shares one line.
-        if (item.kind === "break") {
+        if (item.kind === "break" || item.kind === "user") {
           flush();
           this.current = undefined;
         }
@@ -280,21 +281,34 @@ class ThreadIndex {
     // the first visible tool row. Ctrl+O bypasses all of this in the patch below.
     const calm = this.presentation.level() === "calm";
     let lastVisibleTool = false;
+    // A user message's markdown ends with its own blank padding row, so the first
+    // tool row after it needs no second blank from the thread.
+    let blankSupplied = false;
     for (const item of items) {
       if (item.kind === "text") {
         lastVisibleTool = false;
+        blankSupplied = false;
+        continue;
+      }
+      if (item.kind === "user") {
+        lastVisibleTool = false;
+        blankSupplied = true;
         continue;
       }
       if (item.kind === "break") {
         lastVisibleTool = false;
+        blankSupplied = false;
         continue;
       }
       const call = this.calls.get(item.id);
       if (!call) continue;
-      call.leadingBlank = !lastVisibleTool;
+      call.leadingBlank = !lastVisibleTool && !blankSupplied;
       const owner = call.group === undefined || call.group.ids[0] === call.id;
       call.display = call.attention || (!calm && owner);
-      if (call.display) lastVisibleTool = true;
+      if (call.display) {
+        lastVisibleTool = true;
+        blankSupplied = false;
+      }
     }
   }
 }

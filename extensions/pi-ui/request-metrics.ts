@@ -3,6 +3,9 @@ import { Text } from "@earendil-works/pi-tui";
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
 export function createRequestMetricsRenderer(visible: () => boolean) {
   return (entry: any, options: { expanded?: boolean }, theme: any) => {
+    // Hidden means no component at all, not an empty one: Pi wraps every custom
+    // entry component in a spacer, and an empty component would leave a blank row.
+    if (!visible()) return undefined;
     let content: Text | undefined;
     return {
       render(width: number): string[] {
