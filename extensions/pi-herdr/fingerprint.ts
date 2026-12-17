@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
@@ -124,12 +124,31 @@ const headBlobs = (root: string, agent: string): Map<string, string> => {
   return blobs;
 };
 
+/**
+ * The path git can test for this loaded file: a path reached through a symlinked directory
+ * (`agent/skills/omarchy/...`) is checked at the symlink itself, because `git check-ignore`
+ * refuses a path beyond a symlink; the symlink's ignore rule covers everything it loads.
+ */
+const ignoreCandidate = (root: string, path: string): string => {
+  const rel = relative(root, path);
+  const parts = rel.split(sep);
+  let current = root;
+  for (let index = 0; index < parts.length; index++) {
+    current = join(current, parts[index]!);
+    try {
+      if (lstatSync(current).isSymbolicLink()) return parts.slice(0, index + 1).join("/");
+    } catch { break; }
+  }
+  return parts.join("/");
+};
+
 /** The loaded paths under the work tree that git ignores: machine-local state, which keeps the mtime:size stamp. */
 const ignoredPaths = (root: string, paths: readonly string[]): ReadonlySet<string> => {
   if (!paths.length) return new Set();
-  const relativePaths = paths.map((path) => relative(root, path).split(sep).join("/"));
+  const candidates = paths.map((path) => ignoreCandidate(root, path));
+  const uniqueCandidates = [...new Set(candidates)];
   const result = spawnSync("git", ["-C", root, "check-ignore", "-z", "--stdin"], {
-    input: `${relativePaths.join("\0")}\0`,
+    input: `${uniqueCandidates.join("\0")}\0`,
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["pipe", "pipe", "ignore"],
@@ -138,7 +157,7 @@ const ignoredPaths = (root: string, paths: readonly string[]): ReadonlySet<strin
   // 0 means some paths are ignored, 1 means none are; anything else is a git failure.
   if (result.status !== 0 && result.status !== 1) throw new Error(`git check-ignore exited ${result.status}`);
   const ignored = new Set((result.stdout ?? "").split("\0").filter(Boolean));
-  return new Set(paths.filter((_, index) => ignored.has(relativePaths[index])));
+  return new Set(paths.filter((_, index) => ignored.has(candidates[index]!)));
 };
 
 /**
