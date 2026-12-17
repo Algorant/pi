@@ -286,15 +286,22 @@ export function withInboxLock<T>(fn: (dir: number) => T): T {
 export function appendEventLocked(event: LogEvent): void {
   repairJournalTail();
   const before = journalStat();
-  const index = readOpenIndex();
   const line = `${JSON.stringify(event)}\n`;
   appendFileSync(LOG_PATH, line);
   const after = journalStat();
-  if (index && index.stamp === stampOf(before) && after.size === before.size + Buffer.byteLength(line) && event.op !== "reopen") {
-    writeOpenIndex(applyOpenEvent(index.open, event), stampOf(after));
-    return;
-  }
-  rebuildOpenIndex();
+  if (!indexAppendedEvent(event, before, after, Buffer.byteLength(line))) rebuildOpenIndex();
+}
+
+/**
+ * Fold one appended journal event into a matching open index and advance its stamp. Returns false when the
+ * index was missing or stale, the append did not extend the file as expected, or the event needs a rebuild.
+ */
+export function indexAppendedEvent(event: LogEvent | { op: "reserve-answer" }, before: { size: number; mtimeMs: number }, after: { size: number; mtimeMs: number }, writtenBytes: number): boolean {
+  if (after.size !== before.size + writtenBytes || event.op === "reopen") return false;
+  const index = readOpenIndex();
+  if (!index || index.stamp !== stampOf(before)) return false;
+  writeOpenIndex(event.op === "reserve-answer" ? index.open : applyOpenEvent(index.open, event), stampOf(after));
+  return true;
 }
 
 export function appendEvent(event: LogEvent): void {
@@ -344,25 +351,88 @@ function repairJournalTail(): void {
   }
 }
 
-let cache: { mtimeMs: number; size: number; events: LogEvent[] } | undefined;
-/** Message and lifecycle events, re-read only when the journal changes. */
-export function readEvents(): LogEvent[] {
-  let stat;
-  try { stat = statSync(LOG_PATH); } catch { return []; }
-  if (cache && cache.mtimeMs === stat.mtimeMs && cache.size === stat.size) return cache.events;
-  const events: LogEvent[] = [];
-  for (const line of readFileSync(LOG_PATH, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const event = JSON.parse(line);
-      // A keyed-answer reservation is private dispatch intent, not a message or lifecycle event.
-      if (event.op !== "reserve-answer") events.push(event);
-    } catch {
-      console.error(`[pi-agent-inbox] Skipping an unreadable line in ${LOG_PATH}`);
-    }
+type EventCache = {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  /** End of the last newline already parsed into `base`. */
+  offset: number;
+  base: LogEvent[];
+  events: LogEvent[];
+};
+let eventCache: EventCache | undefined;
+
+function parseEventLine(line: string, events: LogEvent[]): void {
+  if (!line.trim()) return;
+  try {
+    const event = JSON.parse(line);
+    // A keyed-answer reservation is private dispatch intent, not a message or lifecycle event.
+    if (event.op !== "reserve-answer") events.push(event);
+  } catch {
+    console.error(`[pi-agent-inbox] Skipping an unreadable line in ${LOG_PATH}`);
   }
-  cache = { mtimeMs: stat.mtimeMs, size: stat.size, events };
+}
+
+function readEventBytes(fd: number, start: number, end: number): Buffer {
+  const bytes = Buffer.alloc(end - start);
+  for (let read = 0; read < bytes.length;) {
+    const count = readSync(fd, bytes, read, bytes.length - read, start + read);
+    if (count === 0) throw new Error(`inbox journal ${LOG_PATH} shrank during read`);
+    read += count;
+  }
+  return bytes;
+}
+
+/** Parse complete newline-terminated lines into `base`, returning the end offset of the last newline and any tail. */
+function parseCompleteLines(bytes: Buffer, baseOffset: number, base: LogEvent[]): { offset: number; tail: Buffer } {
+  let lineStart = 0;
+  let offset = baseOffset;
+  for (;;) {
+    const newline = bytes.indexOf(0x0a, lineStart);
+    if (newline < 0) break;
+    parseEventLine(bytes.subarray(lineStart, newline).toString("utf8"), base);
+    lineStart = newline + 1;
+    offset = baseOffset + lineStart;
+  }
+  return { offset, tail: bytes.subarray(lineStart) };
+}
+
+function assembleEvents(base: LogEvent[], tail: Buffer): LogEvent[] {
+  if (!tail.length) return base.slice();
+  const events = base.slice();
+  parseEventLine(tail.toString("utf8"), events);
   return events;
+}
+
+/** Message and lifecycle events: the whole journal on first read or replacement, only appended bytes on growth. */
+export function readEvents(): LogEvent[] {
+  let fd: number;
+  try { fd = openSync(LOG_PATH, "r"); } catch { eventCache = undefined; return []; }
+  try {
+    const stat = fstatSync(fd);
+    const cached = eventCache;
+    if (cached && cached.dev === stat.dev && cached.ino === stat.ino && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return cached.events;
+    const sameFile = cached && cached.dev === stat.dev && cached.ino === stat.ino;
+    // Growth of the same file only adds bytes after the last consumed newline; any truncation, replacement
+    // (an archive swaps in a new file) or same-size rewrite re-reads from the start.
+    if (cached && sameFile && stat.size > cached.size) {
+      const bytes = readEventBytes(fd, cached.offset, stat.size);
+      const base = cached.base.slice();
+      const { offset, tail } = parseCompleteLines(bytes, cached.offset, base);
+      const events = assembleEvents(base, tail);
+      eventCache = { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, offset, base, events };
+      return events;
+    }
+    const bytes = readEventBytes(fd, 0, stat.size);
+    const base: LogEvent[] = [];
+    const { offset, tail } = parseCompleteLines(bytes, 0, base);
+    const events = assembleEvents(base, tail);
+    eventCache = { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, offset, base, events };
+    return events;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The open index: `{ v, stamp, open }`. The stamp names the journal state it reflects. */

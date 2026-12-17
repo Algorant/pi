@@ -1,7 +1,7 @@
 import { closeSync, fstatSync, fsyncSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { ID_PATTERN, KINDS, LOG_PATH, inboxDir, inboxKey, withInboxLock, type Address, type Envelope, type LogEvent } from "./envelope.ts";
+import { ID_PATTERN, KINDS, LOG_PATH, inboxDir, inboxKey, indexAppendedEvent, withInboxLock, type Address, type Envelope, type LogEvent } from "./envelope.ts";
 import { DropOutcomeError, dropResolvedEnvelope } from "./send.ts";
 
 // Not a send: open/recent/thread and Herdra must never treat intent as transport evidence.
@@ -88,9 +88,11 @@ function transaction<T>(fn: (events: Event[], append: (event: Event) => void) =>
       });
       return fn(events, (event) => {
         const bytes = Buffer.from(`${JSON.stringify(event)}\n`);
+        const beforeAppend = fstatSync(log);
         if (writeSync(log, bytes) !== bytes.length) throw new Error("incomplete inbox journal append");
         fsyncSync(log);
         fsyncSync(dir); // the journal itself may be new
+        indexAppendedEvent(event as unknown as LogEvent | { op: "reserve-answer" }, beforeAppend, fstatSync(log), bytes.length);
       });
     } finally { closeSync(log); }
   });
