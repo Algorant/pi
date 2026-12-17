@@ -24,7 +24,10 @@
  * source: project, and is dated from that repo's git.
  *
  * Every note gets kind, files, size, updated and source (plus project for a
- * project entry). description is set only when the note has none and tags only
+ * project entry). An Omarchy item (a skill linked into /usr/share/omarchy, or
+ * the Pi extension that gates Omarchy extensions) also gets omarchy: true; the
+ * Pi config Base filters on that property, so Omarchy rows appear only in its
+ * All view. description is set only when the note has none and tags only
  * when it has no tags; a new note also gets type: glossary. Every other
  * property and the body are left alone.
  *
@@ -58,6 +61,12 @@ const PI_REPO = join(HOME, ".pi");
 const AGENT_DIR = join(PI_REPO, "agent");
 const PROJECTS_DIR = join(HOME, "Projects");
 const OMARCHY_ROOT = "/usr/share/omarchy/";
+
+/* The gate extension lives in this repo and so keeps source pi, but it is an
+   Omarchy item: it blocks Omarchy extensions until approved. Marking it here,
+   rather than reading it off its source, keeps every Omarchy row out of the Pi
+   config Base views that are not All. */
+const OMARCHY_OWNED = new Set(["extension:omarchy"]);
 
 function fail(message) {
   process.stderr.write(`pi-config-catalog: ${message}\n`);
@@ -299,6 +308,7 @@ function item(kind, id, dir, project) {
     dir,
     project,
     source,
+    omarchy: source === "omarchy" || OMARCHY_OWNED.has(`${kind}:${id}`),
     files,
     kilobytes,
     updated: updated(project ? relative(repo, dir) : join(kind === "extension" ? "agent/extensions" : "agent/skills", id), anchor, repo),
@@ -374,6 +384,7 @@ function commands(entry, note, props, exists) {
     set("updated", entry.updated, "date"),
     set("source", entry.source),
   );
+  if (entry.omarchy) list.push(set("omarchy", "true", "checkbox"));
   if (entry.project) list.push(set("project", entry.project));
   return list;
 }
@@ -395,7 +406,7 @@ for (const { entry, note, exists } of planned) {
   process.stdout.write(
     `  ${entry.kind} ${entry.id} -> ${note} (${exists ? "update" : "create"}, ${entry.source}, ` +
       `${entry.files} files, ${entry.kilobytes} KB, ${entry.updated}, tag ${entry.tag.name}${entry.tag.named ? "" : " (default)"}` +
-      `${entry.project ? `, project ${entry.project}` : ""})\n`,
+      `${entry.omarchy ? ", omarchy" : ""}${entry.project ? `, project ${entry.project}` : ""})\n`,
   );
 }
 
