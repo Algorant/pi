@@ -1,22 +1,30 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 /**
  * One cheap stamp of the sources a Pi actually loads, for the self-reload in `reload.ts`.
  *
- * It hashes each path with the file's mtime and size and never reads a file's contents, so one
- * turn-start check costs one directory walk (about 1 ms for this machine's ~200 entries) and no
- * child process, timer or watcher. A Pi that compares it with what it recorded at its last
- * session_start knows whether a turn would run on code that is no longer on disk.
+ * When the agent dir sits in a git work tree, its shared loaded paths are stamped from the committed
+ * HEAD tree (one `git ls-tree` per call), so saved-but-uncommitted files never change the stamp and
+ * one commit changes it once. A loaded path that is not in HEAD and that git ignores (machine-local
+ * `settings.json`, an ignored local extension or skill) is stamped by mtime and size as before; a
+ * non-ignored untracked path is a pending commit and changes nothing until it is committed. Everything
+ * outside that work tree, including the project's `.pi`, is stamped by path, mtime and size. It never
+ * reads a file's contents, so one turn-start check costs one directory walk plus two git calls, no
+ * timer or watcher. A Pi that compares it with what it recorded at its last session_start knows whether a
+ * turn would run on code that is no longer on disk. If HEAD cannot be read it returns one stable
+ * error stamp and warns once, never falling back to mtime (which would reload every turn); a manual
+ * `/pi-reload` still works.
  */
 export type SourceFingerprint = { fingerprint: string; entries: number; ms: number };
 
 /** Directories under the agent dir whose files Pi loads (and reloads). */
 export const AGENT_DIRS = ["extensions", "skills", "prompts", "themes"] as const;
 /** Files under the agent dir that change what loads, which models exist, or the keybindings a reload replaces. */
-export const AGENT_FILES = ["settings.json", "config-manifest.json", "model-roles.json", "models.json", "keybindings.json"] as const;
+export const AGENT_FILES = ["settings.json", "config-manifest.json", "model-roles.json", "models.json", "keybindings.json", "mcp.json"] as const;
 /** The current project's own `.pi` resources; Pi loads these per session too. */
 export const PROJECT_DIRS = ["extensions", "skills", "prompts", "themes"] as const;
 export const PROJECT_FILES = ["settings.json", "AGENTS.md", "SYSTEM.md", "APPEND_SYSTEM.md"] as const;
@@ -25,6 +33,10 @@ const MAX_DEPTH = 12;
 
 /** The agent dir this Pi loads; `PI_CODING_AGENT_DIR` is Pi's own override, the same one its runtime uses. */
 export const agentDir = (): string => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
+/** The stamp while the committed tree cannot be read: constant for every call and every process, so it cannot reload-loop. */
+const GIT_ERROR_FINGERPRINT = createHash("sha1").update("pi-herdr:git-error").digest("hex").slice(0, 16);
+let gitWarned = false;
 
 const walk = (dir: string, out: string[], depth: number, skip?: ReadonlySet<string>): void => {
   if (depth > MAX_DEPTH) return;
@@ -76,26 +88,119 @@ const declaredExtensions = (projectPi: string, out: string[]): void => {
   }
 };
 
+/** The work-tree root the agent dir sits in, or `undefined` when git says it is not a work tree. */
+const gitRootOf = (agent: string): string | undefined => {
+  const root = execFileSync("git", ["-C", agent, "rev-parse", "--show-toplevel"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  return root || undefined;
+};
+
+/** Whether the dir has git metadata at or above it, which separates a broken repo from a plain non-git dir. */
+const gitMetadataAbove = (dir: string): boolean => {
+  let current = resolve(dir);
+  for (;;) {
+    if (statSync(join(current, ".git"), { throwIfNoEntry: false })) return true;
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+};
+
+/** The committed blob hash of every loaded path under the shared work tree, keyed by absolute path. */
+const headBlobs = (root: string, agent: string): Map<string, string> => {
+  const base = relative(root, agent).split(sep).join("/");
+  const prefixes = [...AGENT_DIRS, ...AGENT_FILES].map((name) => (base ? `${base}/${name}` : name));
+  const listing = execFileSync("git", ["-C", root, "ls-tree", "-r", "-z", "HEAD", "--", ...prefixes],
+    { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  const blobs = new Map<string, string>();
+  for (const record of listing.split("\0")) {
+    if (!record) continue;
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const [, type, hash] = record.slice(0, tab).split(" ");
+    if (type !== "blob" || !hash) continue; // a tree or a submodule gitlink carries no loaded content of its own
+    blobs.set(resolve(root, record.slice(tab + 1)), hash);
+  }
+  return blobs;
+};
+
+/** The loaded paths under the work tree that git ignores: machine-local state, which keeps the mtime:size stamp. */
+const ignoredPaths = (root: string, paths: readonly string[]): ReadonlySet<string> => {
+  if (!paths.length) return new Set();
+  const relativePaths = paths.map((path) => relative(root, path).split(sep).join("/"));
+  const result = spawnSync("git", ["-C", root, "check-ignore", "-z", "--stdin"], {
+    input: `${relativePaths.join("\0")}\0`,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  if (result.error) throw result.error;
+  // 0 means some paths are ignored, 1 means none are; anything else is a git failure.
+  if (result.status !== 0 && result.status !== 1) throw new Error(`git check-ignore exited ${result.status}`);
+  const ignored = new Set((result.stdout ?? "").split("\0").filter(Boolean));
+  return new Set(paths.filter((_, index) => ignored.has(relativePaths[index])));
+};
+
 /**
  * The stamp of the agent dir's sources plus `projectDir`'s `.pi` sources and the local extension paths its `.pi/settings.json` declares. `fingerprint` is 16 hex
  * characters; the short form callers show is its first 8. Two Pis on the same machine compute the
  * same value for the same files, which is the point: it names the set, not a moment.
+ *
+ * A shared work tree's loaded paths carry their committed blob hash, so a dirty working tree never
+ * changes the stamp. A loaded path that is not in HEAD changes it only when git ignores it (local
+ * state, stamped by mtime:size); a non-ignored untracked path stays a pending commit until committed.
+ * Non-git agent dirs and the project's own `.pi` keep the mtime:size stamp exactly as before.
  */
 export function sourceFingerprint(projectDir: string, agent = agentDir()): SourceFingerprint {
   const started = performance.now();
+  // The same physical agent dir for every path: a symlinked agent dir must match git's real root.
+  let agentRoot: string;
+  try { agentRoot = realpathSync(agent); } catch { agentRoot = resolve(agent); }
   const paths: string[] = [];
-  collect(agent, AGENT_DIRS, AGENT_FILES, paths);
+  collect(agentRoot, AGENT_DIRS, AGENT_FILES, paths);
   collect(join(projectDir, ".pi"), PROJECT_DIRS, PROJECT_FILES, paths);
   declaredExtensions(join(projectDir, ".pi"), paths);
   paths.sort();
-  const unique = [...new Set(paths)]; // a declared directory may also sit under a scanned one
-  const hash = createHash("sha1");
-  let entries = 0;
-  for (const path of unique) {
+
+  const gitError = (reason: string): SourceFingerprint => {
+    if (!gitWarned) {
+      gitWarned = true;
+      console.error(`[pi-herdr] source fingerprint: cannot read the committed tree (${reason}); using one stable stamp until this process restarts`);
+    }
+    return { fingerprint: GIT_ERROR_FINGERPRINT, entries: 0, ms: performance.now() - started };
+  };
+
+  let head: Map<string, string> | undefined;
+  let root: string | undefined;
+  try {
+    root = gitRootOf(agentRoot);
+    if (root) head = headBlobs(root, agentRoot);
+  } catch (error) {
+    // Not a git work tree at all keeps today's mtime stamping; git metadata that cannot be read does not.
+    if (gitMetadataAbove(agentRoot)) return gitError((error as Error).message);
+  }
+
+  const stamps = new Map<string, string>();
+  const underRoot = (path: string) => path.startsWith(`${agentRoot}${sep}`);
+  let ignored: ReadonlySet<string> | undefined;
+  if (head && root) {
+    const local = [...new Set(paths)].filter((path) => underRoot(path) && !head!.has(path));
+    try { ignored = ignoredPaths(root, local); }
+    catch (error) { return gitError((error as Error).message); }
+  }
+  for (const path of [...new Set(paths)]) { // a declared directory may also sit under a scanned one
+    const blob = head?.get(path);
+    if (blob) { stamps.set(path, blob); continue; }
+    // A non-ignored untracked loaded path is a pending commit: it changes nothing until committed.
+    if (ignored && underRoot(path) && !ignored.has(path)) continue;
     const stats = statSync(path, { throwIfNoEntry: false });
     if (stats?.isDirectory()) continue; // a symlinked directory listed twice; its files carry the stamp
-    hash.update(`${path}\0${stats ? `${Math.round(stats.mtimeMs)}:${stats.size}` : "-"}\n`);
-    entries += 1;
+    stamps.set(path, stats ? `${Math.round(stats.mtimeMs)}:${stats.size}` : "-");
   }
-  return { fingerprint: hash.digest("hex").slice(0, 16), entries, ms: performance.now() - started };
+  // A tracked loaded file deleted in the working tree is still part of the committed set.
+  if (head) for (const [path, blob] of head) if (!stamps.has(path)) stamps.set(path, blob);
+
+  const hash = createHash("sha1");
+  for (const path of [...stamps.keys()].sort()) hash.update(`${path}\0${stamps.get(path)}\n`);
+  return { fingerprint: hash.digest("hex").slice(0, 16), entries: stamps.size, ms: performance.now() - started };
 }

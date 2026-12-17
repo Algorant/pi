@@ -1,6 +1,9 @@
 import { newId } from "../pi-agency/state.ts";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { promisify } from "node:util";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { livePis, pullBehind, reloadOwner, resourceRevision } from "../../scripts/live-pis.ts";
@@ -60,6 +63,32 @@ const ttyGroups = () => {
   const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
   return { pgid: Number(fields[2]), foreground: Number(fields[5]) };
 };
+
+/**
+ * The working-tree edits a reload would load, from one git call made only when `resourcesDirty` already
+ * says something local is there: tracked modifications with their short porcelain status. Untracked and
+ * ignored files (settings.json, sessions, caches) are deliberately excluded: they are local state, not
+ * edits to the code a reload loads. Empty when git cannot answer; this is a warning, never a gate.
+ */
+export const trackedEdits = async (resourcePath: string): Promise<string[]> => {
+  try {
+    const { stdout } = await runGit("git", ["-C", resourcePath, "status", "--porcelain", "--untracked-files=no"], { timeout: 5000 });
+    return String(stdout).split("\n").map((line) => line.trimStart()).filter(Boolean);
+  } catch { return []; }
+};
+
+/** One git invocation with a bounded timeout; the same promise form the resources revision already uses. */
+const runGit = promisify(execFile);
+
+/** The one warning wording for those edits; `~` names the resources checkout a person recognises. */
+export const editsWarning = (resourcePath: string, edits: string[]): string => {
+  const home = homedir();
+  const at = resourcePath === home ? "~" : resourcePath.startsWith(`${home}/`) ? `~/${resourcePath.slice(home.length + 1)}` : resourcePath;
+  return `Uncommitted changes in ${at}: ${edits.join(", ")}. Targets reloading HEAD will load these working-tree edits; commit or discard them.`;
+};
+
+/** The edits a notice names, with no second git call when the informational dirty flag is already false. */
+const editsWhenDirty = async (resourcePath: string, dirty: boolean): Promise<string[]> => dirty ? trackedEdits(resourcePath) : [];
 
 /** Existing inbox interception + documented target-owned command dispatch; never terminal keys. */
 export function registerPiReload(pi: ExtensionAPI): {
@@ -475,9 +504,11 @@ export function registerPiReload(pi: ExtensionAPI): {
       }
       const accepted: Request[] = [];
       const seen = new Set<string>();
+      let resourcePath = "";
       // Requests recorded while this runs (a second queued inbox reload, delivered during an acknowledgement) are answered in the same pass.
       for (let requests = pending(ctx); requests.length; requests = pending(ctx).filter((r) => !seen.has(r.id))) {
         const source = await resourceRevision(ROOT);
+        resourcePath = source.resourcePath;
         localChanges = source.resourcesDirty;
         // A background job of its shell stops (SIGTTIN) on the tty replies a reload provokes (task-632): answer instead.
         const groups = ttyGroups();
@@ -491,7 +522,8 @@ export function registerPiReload(pi: ExtensionAPI): {
         }
       }
       if (!accepted.length) return;
-      summarize([`Reloading ${own!.label} for ${accepted.map((request) => request.id).join(", ")}.`], [...(localChanges ? ["local changes present (informational; repository HEAD is not byte attestation)"] : []), "Typed inbox request consumed: no model turn for control dispatch. A success is acknowledged silently; only a failure starts a turn on the caller."]);
+      const edits = await editsWhenDirty(resourcePath, localChanges);
+      summarize([`Reloading ${own!.label} for ${accepted.map((request) => request.id).join(", ")}.`], [...(edits.length ? [editsWarning(resourcePath, edits)] : []), "Typed inbox request consumed: no model turn for control dispatch. A success is acknowledged silently; only a failure starts a turn on the caller."]);
       await reload(ctx);
     } catch (error) {
       // Never silent: name what stopped the apply. The request stays recorded and the next idle boundary retries it, bounded by DEFER_BOUND_MS.
@@ -509,6 +541,7 @@ export function registerPiReload(pi: ExtensionAPI): {
       const inventory = await livePis();
       const source = await resourceRevision(ROOT);
       localChanges = source.resourcesDirty;
+      const edits = await editsWhenDirty(source.resourcePath, localChanges);
       const sweep: Sweep = { id: newId("sweep-"), ranFrom: loaded, expected: source.targetRevision, rows: [], down: [], history: [] };
       const detail: string[] = [];
       for (const machine of inventory.machines) {
@@ -555,7 +588,7 @@ export function registerPiReload(pi: ExtensionAPI): {
         }
         sweep.rows.push(row);
       }
-      if (localChanges) detail.push("Caller: local changes present (informational; repository HEAD is not byte attestation).");
+      if (edits.length) detail.push(`Caller: ${editsWarning(source.resourcePath, edits)}`);
       const stale = loaded !== source.targetRevision;
       sweep.rows.push({
         label: own!.label, machine: inventory.localMachine, revision: source.targetRevision, state: stale ? "failed" : "current",
@@ -579,6 +612,8 @@ export function registerPiReload(pi: ExtensionAPI): {
       }
       const source = await resourceRevision(ROOT);
       localChanges = source.resourcesDirty;
+      const edits = await editsWhenDirty(source.resourcePath, localChanges);
+      if (edits.length) ctx.ui.notify(editsWarning(source.resourcePath, edits), "warning");
       if (loaded === source.targetRevision) { await runSweep(ctx, null); return; }
       // The caller is behind HEAD: reload it first. The session entry is consumed once at the next session_start, where the sweep runs from the new code.
       pi.appendEntry<SweepRequest>(SWEEP, { id: newId("sweep-"), previous: loaded, expected: source.targetRevision });
