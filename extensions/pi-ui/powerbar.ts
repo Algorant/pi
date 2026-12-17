@@ -113,7 +113,9 @@ function renderMiniBar(pct: number, theme: Theme, width = 8): string {
 }
 
 function shortLimitLabel(label: string): string {
-	return label === "Week" ? "W" : label.replace(/^GPT-[^ ]+ /i, "");
+	// A pool-qualified window ("Gemini models Week") shows only its window word.
+	const window = /(?:^| )(5h|Day|Week|Month|Fable)$/.exec(label)?.[1] ?? label;
+	return window === "Week" ? "W" : window;
 }
 
 /**

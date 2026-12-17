@@ -8,6 +8,8 @@ import type { ProviderLimits } from "../quota/quota-service.ts";
 const USAGE_TIMEOUT_MS = 10_000;
 const execFileAsync = promisify(execFile);
 const BUCKET_LABELS = new Map([["gemini-5h", "5h"], ["gemini-weekly", "Week"]]);
+/** agy has one pool per model family, so its window label carries the pool name. */
+const POOL_LABEL = "Gemini models";
 
 function parseReset(value: unknown): string | undefined {
 	if (typeof value !== "string" || value.length > 64) return;
@@ -28,10 +30,10 @@ function parseUsage(input: string): ProviderLimits {
 		const remaining = bucket?.remaining_fraction;
 		if (!label || typeof remaining !== "number" || !Number.isFinite(remaining) || remaining < 0 || remaining > 1) continue;
 		const resetAt = parseReset(bucket.reset_time);
-		windows.push({ label, usedPercent: Math.round((1 - remaining) * 100), ...(resetAt ? { resetAt } : {}) });
+		windows.push({ label: `${POOL_LABEL} ${label}`, usedPercent: Math.round((1 - remaining) * 100), ...(resetAt ? { resetAt } : {}) });
 	}
 	if (windows.length === 0) throw new Error("no Gemini quota buckets");
-	windows.sort((left, right) => left.label === "5h" ? -1 : right.label === "5h" ? 1 : 0);
+	windows.sort((left, right) => (left.label.endsWith(" 5h") ? -1 : right.label.endsWith(" 5h") ? 1 : 0));
 	return { windows };
 }
 
