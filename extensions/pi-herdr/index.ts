@@ -9,6 +9,7 @@ import { registerScriptify } from "./scriptify.ts";
 import { registerHcWorkers } from "./workers.ts";
 import { registerDispatch } from "./dispatch.ts";
 import { registerPiReload } from "./reload.ts";
+import { registerPiHandoff } from "./handoff.ts";
 import { registerHcTurnLabels } from "./turn-label.ts";
 import { registerManusHanded } from "./handed.ts";
 import { registerOmarchyPiNotice } from "./omarchy-pi.ts";
@@ -34,6 +35,9 @@ export default function piHc(pi: ExtensionAPI): void {
   const workers = registerHcWorkers(pi);
   registerDispatch(pi, workers.startWorker);
   const reload = registerPiReload(pi);
+  // Before the inbox: the handoff's replacement runtime sends the note as the new session's first
+  // message before any session_start inbox scan can start a turn with mail that arrived across it.
+  registerPiHandoff(pi);
   registerInbox(pi, reload.deliver, reload.keep);
   // Inbox settlement scanning is registered first, preserving the existing gate.
   registerHcIdleCompaction(pi);

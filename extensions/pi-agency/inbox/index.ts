@@ -315,11 +315,11 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
     endpoint = address;
     ctx = context;
     live = true;
-    // Reload/session replacement must not inherit a hold from the previous runtime.
+    // Reload/session replacement must not inherit the previous runtime's compaction hold; a hold a
+    // caller named for its own swap (the in-place handoff) deliberately spans this session_start.
     detachCompactionAbort?.();
     detachCompactionAbort = undefined;
-    inboxGate.held = false;
-    inboxGate.turnPending = false;
+    inboxGate.sessionStart();
     reconcileClaims(inboxDir(inboxKey(endpoint)));
     context.ui.setStatus("pi-agency-inbox", existsSync(inboxPausePath(endpoint)) ? "inbox paused" : undefined);
     watchInbox(endpoint, starting);
@@ -346,8 +346,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
     live = false;
     watcher?.close(); watcher = undefined; ctx = undefined; endpoint = undefined;
     detachCompactionAbort?.(); detachCompactionAbort = undefined;
-    inboxGate.held = false;
-    inboxGate.turnPending = false;
+    inboxGate.reset();
   });
 
   pi.registerCommand("inbox", {
