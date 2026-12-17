@@ -21,7 +21,7 @@ Memory is Markdown in Algorant's Obsidian vault, reached through the memory tool
         └── <notes>.md
 ```
 
-Project subfolders are optional. Do not create ceremonial files or mandatory `core/` nesting. OKF frontmatter is independent from paths. Each concept needs YAML frontmatter with `type`; prefer `title`, `description`, `tags`, `created`, `updated`, and `timestamp`. Memory tags are nested under `memory/` (for example `memory/nas`) so they stay out of Algorant's personal vault tags; search them with `tag:memory/nas`.
+Project subfolders are optional. Do not create ceremonial files or mandatory `core/` nesting. OKF frontmatter is independent from paths. Each concept needs YAML frontmatter with `type`; prefer `title`, `description`, `created`, `updated`, and `timestamp`. Memory notes carry no topical tags: they are found by their folder and `type`, so write no `tags` field. Notes outside memory keep their own flat tags; a note in Algorant's Devices Base keeps that Base's tags (`e-ink`, `rooted`, `matter`, `kids`).
 
 ## Prerequisites and configuration
 
@@ -48,7 +48,7 @@ Every tool takes an optional `project` (a project ID, normalized exactly like `p
 
 Paths are relative to the scope root, end in `.md`, and may not contain `..`, empty segments, backslashes, or any segment starting with `.`. Content is limited to about 90 KB per call; split larger notes.
 
-`/mem <text>` is Algorant's own quick capture (a slash command, not a tool): it opens a panel to confirm the scope (project or global), the target (a new note, or an append to a likely duplicate found by memory search) and the path, then writes an OKF note (`type: Note`, tag `memory/inbox`, `title` and `description` from the first sentence) through the same write paths as `memory_write` and `memory_edit`. Notes it creates are inbox notes: when you meet one, curate it (a real `type`, `description` and tags) with `memory_edit`. Do not call it yourself.
+`/mem <text>` is Algorant's own quick capture (a slash command, not a tool): it opens a panel to confirm the scope (project or global), the target (a new note, or an append to a likely duplicate found by memory search) and the path, then writes an OKF note (`type: Note`, with `title` and `description` from the first sentence) through the same write paths as `memory_write` and `memory_edit`. Notes it creates are inbox notes: when you meet one, curate it (a real `type` and `description`) with `memory_edit`. Do not call it yourself.
 
 Read the relevant workflow: [search](docs/search.md), [write](docs/write.md), [import](docs/import.md), [digest](docs/digest.md), or [layout and OKF contract](docs/okf-adoption-spec.md).
 

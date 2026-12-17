@@ -30,7 +30,7 @@ The default project ID is the lower-case, filesystem-safe Git-root basename; a n
 
 ## OKF
 
-Each concept is Markdown with frontmatter and a non-empty `type`. Recommended fields are `title`, `description`, `tags`, `created`, `updated`, and ISO-8601 `timestamp`. Tags are nested under `memory/` so memory stays out of Algorant's personal vault tag list. Metadata is independent from directory nesting. `index.md` and `log.md` remain reserved. `memory_check` reports nonconforming notes and `memory_write` warns when a written note is not a valid concept.
+Each concept is Markdown with frontmatter and a non-empty `type`. Recommended fields are `title`, `description`, `created`, `updated`, and ISO-8601 `timestamp`. Memory notes carry no topical tags: they are found by their folder and `type`. Vault notes outside memory keep their own flat tags; the Devices Base's tags are `e-ink`, `rooted`, `matter` and `kids`. Metadata is independent from directory nesting. `index.md` and `log.md` remain reserved. `memory_check` reports nonconforming notes and `memory_write` warns when a written note is not a valid concept.
 
 ## Safety
 

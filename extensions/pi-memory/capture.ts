@@ -96,7 +96,7 @@ async function findDuplicates(s: MemorySession, words: string[], signal: AbortSi
 	return found;
 }
 
-/** A new OKF concept. type and the memory/inbox tag are placeholders to curate later with memory_edit. */
+/** A new OKF concept. type is a placeholder to curate later with memory_edit. */
 export function newNoteContent(title: string, text: string, now: Date): string {
 	const quoted = JSON.stringify(title);
 	return [
@@ -104,8 +104,6 @@ export function newNoteContent(title: string, text: string, now: Date): string {
 		"type: Note",
 		`title: ${quoted}`,
 		`description: ${quoted}`,
-		"tags:",
-		"  - memory/inbox",
 		`created: "${localDate(now)}"`,
 		`updated: "${localDate(now)}"`,
 		`timestamp: "${localTimestamp(now)}"`,

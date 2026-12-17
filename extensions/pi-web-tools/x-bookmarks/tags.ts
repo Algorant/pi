@@ -1,7 +1,7 @@
 // Tag handling for saved bookmark notes: validation and the preferred-tag list.
 
-/** Namespaces that would drown out topical tags: pi-memory notes and the tweet marker. A namespace excludes itself and everything below it. */
-export const EXCLUDED_TAG_NAMESPACES = ["memory", "tweet"];
+/** Namespaces that would drown out topical tags: the tweet marker. A namespace excludes itself and everything below it. */
+export const EXCLUDED_TAG_NAMESPACES = ["tweet"];
 export const PREFERRED_TAG_LIMIT = 60;
 export const MAX_TAGS_PER_NOTE = 15;
 export const MAX_NOTES_PER_CALL = 50;

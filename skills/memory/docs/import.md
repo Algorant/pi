@@ -18,7 +18,7 @@ Analyze first, ask when focus is unclear, then generate confirmed memories using
 3. Build a source profile: summary, detected topics, useful memory areas, and risks/noise.
 4. Ask the user what to preserve unless they already gave a clear focus.
 5. Ask the user to confirm the final memory folder/file path, and provide 3 concrete path options.
-6. Generate memories with the `memory` write workflow skill, using confirmed paths, descriptions, tags, source refs, and concise content.
+6. Generate memories with the `memory` write workflow skill, using confirmed paths, descriptions, source refs, and concise content.
 7. Report what was created. Obsidian Sync propagates notes; there is nothing to push.
 
 ## Source inspection
@@ -79,17 +79,16 @@ Pick one, or provide a custom folder/file path.
 
 - Imported memories must be OKF concept documents with YAML frontmatter containing at least `type`.
 - Choose `Reference` for curated reference material, `Runbook` for procedural imports, `Project Note` for project-specific facts, or `Decision` for durable choices.
-- Always generate `title`, `description`, `tags`, `created`, `updated`, and `timestamp` for every memory.
+- Always generate `title`, `description`, `created`, `updated`, and `timestamp` for every memory.
 - `description` must be one concise sentence explaining why this memory is useful for future retrieval or agent behavior.
-- `tags` must be an array of 2-5 separate, lowercase, short, reusable strings nested under `memory/`; never use a comma-separated tag string. example: `tags: ["memory/defuddle", "memory/web-scraping", "memory/cli"]`.
+- Memory notes carry no topical tags: add no `tags` field. They are found by their folder and `type`.
 - Add `resource` only for a stable source URL/path, and preserve useful source metadata as non-destructive OKF extension fields when needed.
 - Use a `# Citations` section when body claims come from external material.
-- Do not use vague tags like `misc`, `notes`, or `imported` alone.
 
 ## Write rules
 
 - Use concise, topic-based paths such as `<topic>.md` or `notes/<slug>.md`; do not use reserved OKF filenames `index.md` or `log.md` for concept imports.
-- Use `memory_write` (see the `memory` write workflow) for each memory, with `description` as a string and `tags` as a string array. `create` refuses an existing note.
+- Use `memory_write` (see the `memory` write workflow) for each memory, with `description` as a string. `create` refuses an existing note.
 - Prefer existing project memory structure when known.
 - Avoid overwriting existing memories unless the user explicitly approves an update.
 - When updating an existing memory, `memory_read` it first and merge with `memory_edit` or a reviewed `overwrite` rather than replacing blindly.

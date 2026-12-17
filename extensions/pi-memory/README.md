@@ -52,7 +52,7 @@ Only for hosts without the Obsidian CLI that keep a full, synced copy of the vau
 
 - Same vault-relative paths, path validation, OKF check, and error messages as the CLI backend.
 - Writes are atomic: a dot-prefixed temp file in the target folder (ignored by Obsidian and Sync), fsynced, then `link()` for `create` (fails if the note exists) or `rename()` for `overwrite` and `memory_edit`.
-- `memory_search` supports plain words and `"phrases"` (case-insensitive substrings), `/regex/` (case-insensitive), and `tag:name` (frontmatter `tags`, nested: `tag:memory` matches `memory/nas`). All terms must match the same note. Any other Obsidian operator (`path:`, `file:`, `line:`, `section:`, `[property]`, `OR`, `-term`, parentheses) fails with a clear message.
+- `memory_search` supports plain words and `"phrases"` (case-insensitive substrings), `/regex/` (case-insensitive), and `tag:name` (frontmatter `tags`). All terms must match the same note. Any other Obsidian operator (`path:`, `file:`, `line:`, `section:`, `[property]`, `OR`, `-term`, parentheses) fails with a clear message.
 - `memory_check` reports `Backend: disk (<path>)` or `Backend: obsidian-cli`.
 
 ## /mem
@@ -73,8 +73,6 @@ A new note:
 type: Note
 title: "<first sentence or line, at most 80 characters>"
 description: "<same>"
-tags:
-  - memory/inbox
 created: "YYYY-MM-DD"
 updated: "YYYY-MM-DD"
 timestamp: "YYYY-MM-DDTHH:MM:SS±hh:mm"
@@ -83,7 +81,7 @@ timestamp: "YYYY-MM-DDTHH:MM:SS±hh:mm"
 <the text as typed>
 ```
 
-`type: Note` and the `memory/inbox` tag are placeholders; set a real type, description and tags later with `memory_edit`. Typed text only; there is no classifier, last-message or selection capture. Per [the memory skill](../../skills/memory/SKILL.md), never capture secrets.
+`type: Note` is a placeholder; set a real type and description later with `memory_edit`. Typed text only; there is no classifier, last-message or selection capture. Per [the memory skill](../../skills/memory/SKILL.md), never capture secrets.
 
 ## Tools
 

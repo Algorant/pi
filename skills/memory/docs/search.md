@@ -37,7 +37,7 @@ Then summarize from the `memory_read` outputs.
 | `"exact phrase"` | Exact phrase |
 | `typescript OR javascript` | Either term |
 | `-draft` | Exclude a term |
-| `tag:memory/probe` | Notes with a tag (frontmatter `tags` included); memory tags are nested under `memory/` |
+| `tag:probe` | Notes with a tag (frontmatter `tags` included); memory notes carry none, so this finds vault notes outside memory |
 | `/regex/` | Regular expression, for example `/\bAPI\b/` |
 | `path:research` | Notes whose path contains the text |
 | `[type:Decision]` | Frontmatter property filter |
@@ -51,7 +51,7 @@ On headless hosts using the disk backend (`pi-memory.vaultPath`, for example hom
 ```
 memory_search({ query: "typescript" })
 memory_search({ query: "architecture OR component OR module", scope: "all" })
-memory_search({ query: "tag:memory/user", scope: "global" })
+memory_search({ query: "tag:user", scope: "global" })
 memory_search({ query: "[type:Decision]" })
 memory_search({ query: "/\\bAPI\\b/" })
 ```

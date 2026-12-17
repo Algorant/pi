@@ -68,7 +68,7 @@ function parseQuery(query: string): Term[] {
 		const operator = token.match(/^([a-z-]+):(.*)$/);
 		if (operator && operator[1] === "tag") {
 			const tag = operator[2].replace(/^#/, "").toLowerCase();
-			if (!tag) throw new Error("tag: needs a tag name, for example tag:memory/nas");
+			if (!tag) throw new Error("tag: needs a tag name, for example tag:nas");
 			terms.push({ kind: "tag", tag });
 			continue;
 		}
