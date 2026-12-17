@@ -7,7 +7,7 @@ export type HandoffDetails = { request?: string; at?: string; carry?: number; he
 
 /**
  * `handoff` card: one line while collapsed (`⇢ handoff · recorded · applies at the next idle
- * boundary`), the first line of the carry-over as the body, and the boxed carry text, request id
+ * boundary`), the first line of the carry-over as the body, and the full carry text, request id
  * and refusal reason only when expanded. This is a manual owner action, never a routine step.
  */
 export function createHandoffRenderer() {
@@ -29,18 +29,35 @@ function buildHandoffBox({ args, result, options, theme, text, pending, error, c
 		};
 	}
 	const status = pending ? "recording…" : "recorded · applies at the next idle boundary";
-	const first = carry.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
-	const sections = options.expanded ? [section("Carry-over", [
-		theme.fg("toolOutput", truncatePlain(carry, 3000)),
-		details?.request ? fieldLine(theme, "request", details.request, "dim") : undefined,
-		details?.carry ? fieldLine(theme, "carry", `${details.carry} characters`, "dim") : undefined,
-		details?.at ? fieldLine(theme, "recorded", details.at, "dim") : undefined,
-	])] : [];
+	const titleLine = joinTitleParts([status, durationLabel(context.state)]);
+	if (!options.expanded) {
+		return {
+			title,
+			status: titleLine,
+			tone,
+			body: [theme.fg("muted", truncatePlain(carrySummary(carry) || "no carry-over text", 160))],
+		};
+	}
+	// Expanded shows the carry as it was recorded, line by line and wrapped, so nothing is clipped;
+	// the collapsed body's first line would only repeat it, so it is left out here.
+	const carryLines = carry.replace(/\r/g, "").split("\n").map((line) => theme.fg("toolOutput", line.length ? line : " "));
 	return {
 		title,
-		status: joinTitleParts([status, durationLabel(context.state)]),
+		status: titleLine,
 		tone,
-		body: [theme.fg("muted", truncatePlain(first || "no carry-over text", 160))],
-		sections,
+		sections: [
+			{ title: "Carry-over", lines: carryLines, wrap: true },
+			section(undefined, [
+				details?.request ? fieldLine(theme, "request", details.request, "dim") : undefined,
+				details?.carry ? fieldLine(theme, "carry", `${details.carry} characters`, "dim") : undefined,
+				details?.at ? fieldLine(theme, "recorded", details.at, "dim") : undefined,
+			]),
+		],
 	};
+}
+
+/** The carry's first line as a one-line summary; Markdown heading and list markers are structure, not content. */
+function carrySummary(carry: string): string {
+	const first = carry.replace(/\r/g, "").split("\n").map((line) => line.trim()).find(Boolean) ?? "";
+	return first.replace(/^#{1,6}\s+/, "").replace(/^(?:[-*+>]|\d+[.)])\s+/, "").trim();
 }
