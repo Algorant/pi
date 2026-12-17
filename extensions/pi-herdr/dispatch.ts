@@ -51,7 +51,7 @@ const DendraParameters = Type.Object({
   label: Label("the Task title (Worker); required without a Task; or the task first line (helper)"),
   task: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Helpers: the self-contained bounded assignment (required)." })),
   taskId: Type.Optional(Type.String({ minLength: 1, description: "Worker: existing root Task; exactly one taskId or brief." })),
-  brief: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Worker: the work in plain words. Exactly one taskId or brief; label required without a Task." })),
+  brief: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Worker: the work in plain words. Exactly one taskId or brief; label required without a Task. Never for Herdra: it starts Workers only from a taskId." })),
   worktree: Type.Optional(Type.Boolean({ description: "Worker: default true, false explicitly skips isolation and uses this checkout." })),
   needsAlgorant: Type.Optional(Type.Boolean({ description: "Default false; true delivers for Algorant judgement." })),
   prompt: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Worker: optional temporary direction; durable scope stays in the Task." })),
@@ -61,7 +61,7 @@ const DendraParameters = Type.Object({
 
 const ManusParameters = Type.Object({
   taskId: Type.Optional(Type.String({ minLength: 1, description: "Existing project Task; exactly one taskId or brief." })),
-  brief: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "The track in plain words. Exactly one taskId or brief; label required without a Task." })),
+  brief: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "The track in plain words. Exactly one taskId or brief; label required without a Task. Never for Herdra: it starts a manus only from a taskId." })),
   needsAlgorant: Type.Optional(Type.Boolean({ description: "Default false; true requires Algorant judgement before integration." })),
   label: Label("the Task title; the label is also its tab name and its slug its branch"),
   worktree: Type.Optional(Type.Boolean({ description: "Default true: own Worktrunk checkout; false explicitly skips it (research/shared checkout)." })),
@@ -74,12 +74,13 @@ const CephParameters = Type.Object({
   project: Type.String({ pattern: NAME, description: "Project name: the Ceph's hc name and its space name." }),
   folder: Type.String({ minLength: 1, description: "Existing project directory: its own Git checkout root with a prepared Tandem workspace (projectify makes them first)." }),
   kickoff: Type.String({ minLength: 1, maxLength: MAX_PROMPT_LENGTH, description: "Agreed context for the new Ceph; the caller's return route and \"report back when ready\" are appended." }),
+  taskId: Type.Optional(Type.String({ minLength: 1, description: "The root Task on the project's board this Ceph starts for. Required when Herdra starts it (file the Task first); optional for any other caller, as today." })),
   label: Type.Optional(Type.String({ minLength: 1, maxLength: LABEL_MAX, description: "Its name for Algorant, stored as hc label label=. Default: \"<project> Ceph\". The hc name stays the project (its route)." })),
   ...ModelOverride,
   from: From,
 }, { additionalProperties: false });
 
-type Caller = { address: string; route: string; label: string; core: string; space?: string; tab?: string; labels: Record<string, string> };
+type Caller = { name?: string; address: string; route: string; label: string; core: string; space?: string; tab?: string; labels: Record<string, string> };
 type Result = AgentToolResult<Record<string, unknown>>;
 
 const result = (text: string, details: Record<string, unknown>): Result => ({ content: [{ type: "text", text }], details });
@@ -90,7 +91,16 @@ async function caller(): Promise<Caller> {
   if (!id) throw new Error("Dispatch tools require a native hc terminal (HC_TERMINAL_ID is unset).");
   const [self, server] = await Promise.all([hcJson(["get", id]), hcJson(["server", "status"])]);
   if (typeof self.address !== "string" || typeof server.core?.id !== "string") throw new Error("hc did not return this terminal's address and core id.");
-  return { address: self.address, route: self.name || self.address, label: terminalWho(self).label, core: server.core.id, space: self.labels?.["herdr.space"] || undefined, tab: self.labels?.["herdr.tab"] || undefined, labels: self.labels ?? {} };
+  return { name: typeof self.name === "string" && self.name ? self.name : undefined, address: self.address, route: self.name || self.address, label: terminalWho(self).label, core: server.core.id, space: self.labels?.["herdr.space"] || undefined, tab: self.labels?.["herdr.tab"] || undefined, labels: self.labels ?? {} };
+}
+
+/** Herdra's one identity is its native hc name (the same rule as its model exemption): it starts
+ * a Ceph, manus or Worker only from a filed root Task, never from untracked words. */
+const isHerdra = (self: Caller): boolean => self.name === "herdra";
+
+function requireHerdraTask(self: Caller, taskId: string | undefined, what: string): void {
+  if (!isHerdra(self) || (typeof taskId === "string" && taskId.trim())) return;
+  throw new Error(`Herdra starts ${what} only from a Task: file it first and pass its root taskId. Nothing was started.`);
 }
 
 /** `from` must be an open request or blocker addressed to this terminal; checked before anything starts. */
@@ -226,6 +236,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
   async function dendraStart(params: { kind: string; label?: string; task?: string; taskId?: string; brief?: string; prompt?: string; worktree?: boolean; needsAlgorant?: boolean; model?: string; thinking?: string; from?: string }, signal: AbortSignal | undefined, ctx: ExtensionContext): Promise<Result> {
     const self = await caller();
     if (params.kind === "worker") {
+      requireHerdraTask(self, params.taskId, "a Worker");
       requireContract(params);
       if (params.label !== undefined) labelOf(params.label, "");
       if (params.task !== undefined) throw new Error("dendra_start worker takes taskId or brief, not task. Nothing was started.");
@@ -257,6 +268,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     const worktree = params.worktree ?? true;
     const needsAlgorant = params.needsAlgorant ?? false;
     const self = await caller();
+    requireHerdraTask(self, params.taskId, "a manus");
     if (params.label !== undefined) labelOf(params.label, "");
     requireOpenRequest(params.from, self);
     // The manus role (its own entry, never the orchestrator or worker one) or an explicit model is
@@ -354,8 +366,9 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     }
   }
 
-  async function cephStart(params: { project: string; folder: string; kickoff: string; label?: string; model?: string; thinking?: string; from?: string }, signal: AbortSignal | undefined, ctx: ExtensionContext): Promise<Result> {
+  async function cephStart(params: { project: string; folder: string; kickoff: string; taskId?: string; label?: string; model?: string; thinking?: string; from?: string }, signal: AbortSignal | undefined, ctx: ExtensionContext): Promise<Result> {
     const self = await caller();
+    requireHerdraTask(self, params.taskId, "a Ceph");
     // A Ceph's hc name is its project (its route and the duplicate check); its label names it for Algorant.
     const name = params.project;
     if (!NAME_PATTERN.test(name)) throw new Error(`Project "${name}" is not a valid hc name (1-32 of a-z 0-9 - _).`);
@@ -368,6 +381,13 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     if (repo.repoRoot !== folder) throw new Error(`Folder ${folder} is inside checkout ${repo.repoRoot}, not a project checkout root. Nothing was started.`);
     try { await command("tandem", ["sync", "status", "--json"], folder, 30_000); }
     catch (error) { throw new Error(`Folder ${folder} has no prepared Tandem workspace; projectify initializes it before ceph_start. ${diagnosticText(error)} Nothing was started.`); }
+    // The Ceph's first assignment is a filed root Task on its own board; a given id is checked here,
+    // before any space, model or terminal exists.
+    const task = params.taskId ? await tandemShow(params.taskId, folder) : undefined;
+    if (task) {
+      requireActiveTask(task, task.id, "Starting a Ceph");
+      assertRootTaskId(task.id);
+    }
     // Duplicate check on this machine and every connected one; hc ls lists their live terminals.
     const [listed, machines] = await Promise.all([hcJson(["ls", "--json"]), hcMachines()]);
     const terminals: any[] = Array.isArray(listed) ? listed : listed.terminals ?? [];
@@ -412,6 +432,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     const kickoff = [
       params.kickoff.trim(),
       "",
+      ...(task ? [`Your first Task is ${task.id}: ${task.title}. Read it with \`tandem show ${task.id}\` (board in ${folder}); its stages are the work to start.`] : []),
       `You are the Ceph of ${name} ("${label}"): hc name ${name}, in the main tab of its app space, cwd ${folder}.`,
       `Your return route is ${self.route}: report back when ready with agent_send terminal=${self.route} kind=result, body "[${name}] <outcome>" (line 1 at most 160 characters).`,
     ].join("\n");
@@ -435,7 +456,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
     }
     const closed = closeRequest(params.from, `${label} (${name})`, self);
     return result(`Started Ceph ${label} (${name}, ${started.address}) in ${folder}, space ${name} ${existing ? "(reused, not switched)" : "(new, not shown)"}; tab ${tab.tab === "pending" ? "adoption pending (it names its own tab main)" : tab.tabName}.${placeholder} Model ${describeSelection(cephChoice)}.${cephSwitch}${notChecked.length ? ` Duplicate check skipped unreachable ${notChecked.join(", ")}.` : ""} It reports back to ${self.route}; do not wait or poll.`,
-      { label, name, terminal: started.address, cwd: folder, space: spaceId, spaceName: name, createdSpace: !existing, notChecked, route: self.route, model: cephModel, selection: cephChoice, modelSet: cephChoice.set, modelQuota: cephChoice.quota, ...(orchestrator.switched ? { modelSwitched: orchestrator.switched } : {}), brief: kickoff, ...tab, ...closed });
+      { label, name, terminal: started.address, ...(task ? { taskId: task.id, title: task.title } : {}), cwd: folder, space: spaceId, spaceName: name, createdSpace: !existing, notChecked, route: self.route, model: cephModel, selection: cephChoice, modelSet: cephChoice.set, modelQuota: cephChoice.quota, ...(orchestrator.switched ? { modelSwitched: orchestrator.switched } : {}), brief: kickoff, ...tab, ...closed });
     } catch (error) {
       // A switch that already happened is a committed machine change: never hide it behind a
       // later failure of the space, tab or launch.
@@ -446,21 +467,21 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
   const tools = [
     {
       name: "dendra_start", label: "Dendra Start", executionMode: "sequential" as const,
-      description: "Start one child of this Pi: a read-only helper (scout, researcher or reviewer; task required, its report arrives in your inbox) or a Worker (exactly taskId OR brief; required label without a Task; worktree default true, explicit false skips it; needsAlgorant marks it for Algorant judgement; handoffs through worker_handoff). model (exact provider/id) and thinking are optional for every kind: omitted, the role default; given, exact and preflighted (catalog, auth, provider policy, quota) before anything is created, refused rather than substituted, and kept by the child through startup, continuation and a provider 429. The result shows the resolved model, thinking and default/override. label (2-5 plain words) names it for Algorant; its slug is the hc name (and a Worker's branch), returned. A temporary machine policy can pause reviewer launches; nothing is started then. A role default is resolved after the read-only checks and, when quota alone blocks that set, cut over first; an explicit model is never cut over. Never selects/focuses, waits or polls. from closes the inbox request it dispatches.",
+      description: "Start one child of this Pi: a read-only helper (scout, researcher or reviewer; task required, its report arrives in your inbox) or a Worker (exactly taskId OR brief; required label without a Task; worktree default true, explicit false skips it; needsAlgorant marks it for Algorant judgement; handoffs through worker_handoff). Herdra starts a Worker only from a root taskId, never from a brief. model (exact provider/id) and thinking are optional for every kind: omitted, the role default; given, exact and preflighted (catalog, auth, provider policy, quota) before anything is created, refused rather than substituted, and kept by the child through startup, continuation and a provider 429. The result shows the resolved model, thinking and default/override. label (2-5 plain words) names it for Algorant; its slug is the hc name (and a Worker's branch), returned. A temporary machine policy can pause reviewer launches; nothing is started then. A role default is resolved after the read-only checks and, when quota alone blocks that set, cut over first; an explicit model is never cut over. Never selects/focuses, waits or polls. from closes the inbox request it dispatches.",
       promptSnippet: "Delegate a bounded helper or Worker (exactly taskId OR brief; label required Task-free); optional model/thinking choose any child's exact model; outcomes arrive in your inbox.",
       parameters: DendraParameters,
       execute: (_id: string, params: any, signal: AbortSignal | undefined, _u: unknown, ctx: ExtensionContext) => dendraStart(params, signal, ctx),
     },
     {
       name: "manus_start", label: "Manus Start",
-      description: "Start a manus: a full Pi in its own tab of your app space for exactly one taskId OR brief. Task-free label required. Worktree defaults true (created through Worktrunk from your HEAD); false explicitly skips it for research/shared checkout. needsAlgorant delivers for human judgement. It resolves the model before any worktree, record or terminal: the native manus role (or the selected model set's manus cell), cut over first when quota alone blocks its set, or the optional exact model/thinking you pass (preflighted, never cut over, kept by the child); it passes that exact model and shows it, with default/override, in the result. There is no orchestrator or worker fallback. label (2-5 plain words, default the Task title) names it and its tab; its slug is the hc name and branch. Writes the manus record you later finish or discard; it reports through your inbox and never merges or closes itself. Labels task= and starter=, never changes Algorant's view, never waits. from closes the inbox request it dispatches.",
+      description: "Start a manus: a full Pi in its own tab of your app space for exactly one taskId OR brief. Herdra starts a manus only from a root taskId, never from a brief. Task-free label required. Worktree defaults true (created through Worktrunk from your HEAD); false explicitly skips it for research/shared checkout. needsAlgorant delivers for human judgement. It resolves the model before any worktree, record or terminal: the native manus role (or the selected model set's manus cell), cut over first when quota alone blocks its set, or the optional exact model/thinking you pass (preflighted, never cut over, kept by the child); it passes that exact model and shows it, with default/override, in the result. There is no orchestrator or worker fallback. label (2-5 plain words, default the Task title) names it and its tab; its slug is the hc name and branch. Writes the manus record you later finish or discard; it reports through your inbox and never merges or closes itself. Labels task= and starter=, never changes Algorant's view, never waits. from closes the inbox request it dispatches.",
       promptSnippet: "Delegate a track in your own space with exactly taskId OR brief, label required Task-free; worktree default true, needsAlgorant for human judgement, optional model/thinking; reports through your inbox.",
       parameters: ManusParameters,
       execute: (_id: string, params: any, signal: AbortSignal | undefined, _u: unknown, ctx: ExtensionContext) => manusStart(params, signal, ctx),
     },
     {
       name: "ceph_start", label: "Ceph Start",
-      description: "Start a project's Ceph: a Pi named after the project in the main tab of its app space (a new project's space is created without switching, as is an existing one). Requires the project's git checkout and Tandem workspace (projectify first); refuses when a Ceph already runs on this or a connected machine. After those read-only checks it resolves the model, the orchestrator role (cut over first when quota alone blocks the set) or the optional exact model/thinking you pass (preflighted, never cut over, kept by the child), and launches the Pi with that exact model so its kickoff is consumed; the result shows it with default/override. The kickoff ends with your return route.",
+      description: "Start a project's Ceph: a Pi named after the project in the main tab of its app space (a new project's space is created without switching, as is an existing one). Herdra must name taskId, the root Task on the project's board it starts the Ceph for; any other caller may omit it. Requires the project's git checkout and Tandem workspace (projectify first); refuses when a Ceph already runs on this or a connected machine. After those read-only checks it resolves the model, the orchestrator role (cut over first when quota alone blocks the set) or the optional exact model/thinking you pass (preflighted, never cut over, kept by the child), and launches the Pi with that exact model so its kickoff is consumed; the result shows it with default/override. The kickoff ends with your return route.",
       promptSnippet: "Start a named Ceph for a prepared project (projectify first), optional model/thinking; it reports back to you when ready.",
       parameters: CephParameters,
       execute: (_id: string, params: any, signal: AbortSignal | undefined, _u: unknown, ctx: ExtensionContext) => cephStart(params, signal, ctx),
