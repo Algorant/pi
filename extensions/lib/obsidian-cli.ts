@@ -62,7 +62,7 @@ export const LAUNCH_POLL_MS = 500;
 // Cross-process launch guard: one stamp beside the lock, so separate vault processes cannot
 // each spawn `uwsm-app -- obsidian` while the app is starting or already up.
 export const LAUNCH_STAMP_FILE = "pi-obsidian-cli.launch";
-export const LAUNCH_BACKOFF_MS = 15_000;
+export const LAUNCH_BACKOFF_MS = 60_000;
 
 export class ObsidianCliError extends Error {
 	constructor(message: string) {
