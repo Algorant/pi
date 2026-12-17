@@ -1,22 +1,21 @@
 // Tag handling for saved bookmark notes: validation and the preferred-tag list.
 
-/** Namespaces that would drown out topical tags: the media catalog, pi-memory notes, and the tweet marker. A namespace excludes itself and everything below it. */
-export const EXCLUDED_TAG_NAMESPACES = ["mediaDB", "memory", "tweet"];
+/** Namespaces that would drown out topical tags: pi-memory notes and the tweet marker. A namespace excludes itself and everything below it. */
+export const EXCLUDED_TAG_NAMESPACES = ["memory", "tweet"];
 export const PREFERRED_TAG_LIMIT = 60;
 export const MAX_TAGS_PER_NOTE = 15;
 export const MAX_NOTES_PER_CALL = 50;
 const MAX_TAG_LENGTH = 80;
 /** The rule `validateTag` enforces, worded for the sync report's curate advice. */
-export const TAG_RULE = `letters, digits, "_", "-", "/" only (no "#", no spaces), at least one non-digit, no empty "/" segment, at most ${MAX_TAG_LENGTH} characters`;
+export const TAG_RULE = `letters, digits, "_", "-" only (no "#", no spaces, no slashes), at least one non-digit, at most ${MAX_TAG_LENGTH} characters`;
 
-/** Obsidian tag without `#`: letters, digits, `_`, `-`, `/`; at least one non-digit; no empty `/` segments. */
+/** Obsidian tag without `#`: letters, digits, `_`, `-`; at least one non-digit; no slashes. */
 export function validateTag(tag: unknown): string {
 	if (typeof tag !== "string" || !tag) throw new Error("Tag must be a non-empty string.");
 	if (tag.length > MAX_TAG_LENGTH) throw new Error(`Tag is too long: ${JSON.stringify(tag.slice(0, 20))}…`);
 	if (tag.startsWith("#")) throw new Error(`Tag must not start with "#": ${JSON.stringify(tag)}`);
-	if (!/^[\p{L}\p{N}_\-/]+$/u.test(tag)) throw new Error(`Tag has characters Obsidian does not allow (use letters, digits, "_", "-", "/"; no spaces): ${JSON.stringify(tag)}`);
+	if (!/^[\p{L}\p{N}_\-]+$/u.test(tag)) throw new Error(`Tag has characters Obsidian does not allow (use letters, digits, "_", "-"; no spaces, no slashes): ${JSON.stringify(tag)}`);
 	if (!/[^\p{N}]/u.test(tag)) throw new Error(`Tag must contain a non-digit character: ${JSON.stringify(tag)}`);
-	if (tag.split("/").some((part) => !part)) throw new Error(`Tag has an empty "/" segment: ${JSON.stringify(tag)}`);
 	return tag;
 }
 
