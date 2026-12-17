@@ -4,7 +4,7 @@ import { OPENAI_FAST_SET_EVENT, OPENAI_FAST_STATE_EVENT, type OpenAIFastState } 
 import { KIND_KEY, terminalWho } from "../../scripts/whois.ts";
 import { holdActive, LocalAgencySettingsError, localAgencySettings, quotaHolds, type QuotaHolds } from "./local-settings.ts";
 import { ModelSetUnavailableError, committedCellModels, resolveRoleEntry, type ResolvedRoleEntry } from "./model-roles.ts";
-import { resolveRoleForSwitch, type RoleResolution } from "./herdra-role.ts";
+import { matchingHerdraRule, resolveRoleForSwitch, switchRole, withSwitchThinking, type RoleResolution, type RoleSwitch } from "./herdra-role.ts";
 import { workerContextRequested } from "./workers/context.ts";
 import { hcProfileRequested } from "./subagents/profile.ts";
 import { carriedExplicitFailure, explicitFlagPresent, explicitLaunch, EXPLICIT_MODEL_FLAG, EXPLICIT_PAIR_CONTROL_EVENT, recordExplicitPair, recordExplicitStartup, verifyExplicitLaunch } from "./launch-model.ts";
@@ -25,11 +25,14 @@ import { registerProvider429Recovery } from "./provider-rate-limit.ts";
  * itself before any label/kind interpretation and before any settings read, so a
  * label, an odd kind or a malformed "pi-agency" section can never put it back under
  * automatic management: no role row is applied to it at startup or resume, no healthy
- * reconciliation or quota cutover moves it, and a provider 429 never switches it. Its
- * model, thinking and Fast are Algorant's alone; nothing here re-pins an earlier choice,
- * so a later move away from Neon simply stands. This is the brain only: a Ceph, manus,
- * Worker or helper it launches is a separate session with its own identity and stays
- * managed.
+ * reconciliation or ordinary quota cutover moves it, and a provider 429 never switches
+ * it. Its model, thinking and Fast are Algorant's alone, except that on each turn a
+ * named rule in the top-level "pi-agency-cutover-rules" that matches (herdra, else all)
+ * is honored through `herdra-cutover role herdra`: the ordinary 90% column walk stays
+ * skipped, and a matched rule's optional thinking is applied on the switch without
+ * editing model-roles.json. A later move away from Neon simply stands. This is the
+ * brain only: a Ceph, manus, Worker or helper it launches is a separate session with
+ * its own identity and stays managed.
  *
  * A manus always uses its own independent role. If the named-set or manus
  * resolution fails, the session never runs on its unchecked startup model: every
@@ -124,6 +127,8 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
   let refusal: string | undefined;
   /** The managed actor for this session, resolved on every session start; undefined when unmanaged. */
   let actor: { role: Role } | undefined;
+  /** Herdra's own exempt session: only named cutover rules may move it, never the ordinary walk. */
+  let herdraRules = false;
   registerProvider429Recovery(pi, async () => actor ? { role: actor.role } : undefined);
   /**
    * The model this session started on (or last took from the policy map), in memory only. A model
@@ -153,9 +158,67 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
     ctx.ui.notify(text, "warning");
   };
 
+  /**
+   * Herdra's pre-turn rule gate. Reads the named rules and cached quota windows in process; only
+   * when a herdra/all rule matches does it ask `herdra-cutover role herdra`. Passing only the
+   * current set as --eligible lets a matching rule win while leaving the ordinary 90% walk no
+   * target, so Herdra never takes the walk it is exempt from. A failure is one notice, never an
+   * abort or retry.
+   */
+  const herdraRuleTurn = async (ctx: ExtensionContext) => {
+    let currentSet: string | undefined;
+    try {
+      currentSet = localAgencySettings().modelSets?.herdra;
+    } catch {
+      return; // a malformed "pi-agency" section still never moves or refuses the brain
+    }
+    if (!currentSet) return;
+    let matched: ReturnType<typeof matchingHerdraRule>;
+    try {
+      matched = matchingHerdraRule();
+    } catch (error) {
+      tell(ctx, `Herdra cutover rules are invalid, so no named rule was applied: ${error instanceof Error ? error.message : String(error)}`, "herdra:rules-invalid");
+      return;
+    }
+    if (!matched) return;
+    const ruleThinking = matched.rule.thinking;
+    if (matched.rule.to === currentSet && (ruleThinking === undefined || pi.getThinkingLevel() === ruleThinking)) return;
+    let outcome: RoleSwitch;
+    try {
+      outcome = await switchRole("herdra", [currentSet], { expect: currentSet, current: currentSet, excludeCaller: true });
+    } catch (error) {
+      tell(ctx, `Herdra cutover rule ${matched.target} did not run: ${error instanceof Error ? error.message : String(error)}`, `herdra:rule-failure:${matched.target}`);
+      return;
+    }
+    if (outcome.status === "held") {
+      tell(ctx, `Automatic cutover for herdra is held until the hold clears: ${outcome.reason ?? "no model change was made"}`, "herdra:rule-held");
+      return;
+    }
+    if (outcome.status !== "switched" && outcome.status !== "unchanged") return;
+    if (outcome.status === "unchanged") {
+      if (outcome.thinking !== undefined && pi.getThinkingLevel() !== outcome.thinking) {
+        pi.setThinkingLevel(outcome.thinking);
+        ctx.ui.notify(`Herdra rule ${matched.target}: thinking set to ${outcome.thinking} on set ${currentSet}`, "info");
+      }
+      return;
+    }
+    try {
+      const value = withSwitchThinking(resolveRoleEntry("herdra", ctx.modelRegistry), outcome.thinking);
+      const { entry, catalog, quota } = value;
+      if (!(await pi.setModel(catalog))) throw new Error(`No credentials for ${entry.model}`);
+      pi.setThinkingLevel(entry.thinking);
+      const wanted = entry.fast === true;
+      if ((fast?.enabled === true) !== wanted) pi.events.emit(OPENAI_FAST_SET_EVENT, { enabled: wanted });
+      ctx.ui.notify(`Herdra cutover rule ${matched.target}: set ${outcome.from ?? "unset"} → ${outcome.to ?? "unset"}; now ${entry.model} (${entry.thinking}), Fast ${wanted ? "on" : "off"}${quota ? `; quota ${quota}` : ""}`, "info");
+    } catch (error) {
+      tell(ctx, `Herdra cutover rule ${matched.target} moved the set ${outcome.from ?? "unset"} → ${outcome.to ?? "unset"}, but this session could not apply it: ${error instanceof Error ? error.message : String(error)}`, `herdra:rule-apply:${outcome.to}`);
+    }
+  };
+
   pi.on("session_start", async (event, ctx) => {
     refusal = undefined;
     actor = undefined;
+    herdraRules = false;
     baseline = undefined;
     reconciliationOwed = false;
     notices.clear();
@@ -208,7 +271,11 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
     // An exempt brain (Herdra's) owns its model outright and is done here: `refusal`, `actor`,
     // `baseline`, the reconciliation and the notices were just cleared above on this same start,
     // so a reload, resume or revive of a session that was managed before carries nothing forward.
-    if (exempt) return;
+    // The one narrow exception is the pre-turn named cutover rule gate.
+    if (exempt) {
+      herdraRules = true;
+      return;
+    }
     try {
       named = localAgencySettings().modelSets !== undefined;
     } catch {
@@ -268,6 +335,12 @@ export function registerOrchestratorModel(pi: ExtensionAPI): void {
   });
   pi.on("thinking_level_select", async (_event, ctx) => {
     await publishExplicitPair(ctx);
+  });
+
+  /** Herdra's named-rule exception, before each run; the ordinary managed gate below skips it. */
+  pi.on("before_agent_start", async (_event, ctx) => {
+    if (!herdraRules) return;
+    await herdraRuleTurn(ctx);
   });
 
   /** The pre-turn role gate, before this run builds its provider request (task-745). */

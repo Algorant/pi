@@ -2,8 +2,11 @@ import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { holdActive, localAgencySettings, quotaHolds, type ModelSetRole } from "./local-settings.ts";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { readCachedLimits } from "../pi-providers/quota/quota-service.ts";
+import { cutoverRules, holdActive, localAgencySettings, quotaHolds, type CutoverRule, type ModelSetRole } from "./local-settings.ts";
 import { ModelSetUnavailableError, eligibleReviewSetNames, eligibleSetNames, type RoleRegistry } from "./model-roles.ts";
+import { THINKING_LEVELS } from "./subagents/profile.ts";
 
 const run = promisify(execFile);
 
@@ -15,15 +18,16 @@ const run = promisify(execFile);
  * compares `--expect` with the set in force, and commits exactly one role key under its
  * lock while opening the grouped cutover for that role's long-lived Pis.
  *
- * The wire result is exactly `{status, role, from, to, operation, partial, reason}`;
- * nothing here launches on a decision parsed from stdout — the caller re-resolves the
- * committed map through the ordinary resolver, so the launch always follows what the
- * machine now says.
+ * The wire result is `{status, role, from, to, operation, partial, reason}` and optionally
+ * `thinking` (only when a matched named cutover rule specifies one); nothing here launches on a
+ * decision parsed from stdout — the caller re-resolves the committed map through the ordinary
+ * resolver, so the launch always follows what the machine now says, with the rule's thinking
+ * applied to that resolved entry in memory (model-roles.json is never edited).
  */
 export const HERDRA_CUTOVER = join(homedir(), "Projects/herdra/bin/herdra-cutover");
 
 export type RoleSwitchStatus = "switched" | "unchanged" | "blocked" | "stale" | "held";
-export type RoleSwitch = { status: RoleSwitchStatus; role: string; from: string | null; to: string | null; operation: string | null; partial: boolean; reason: string | null };
+export type RoleSwitch = { status: RoleSwitchStatus; role: string; from: string | null; to: string | null; operation: string | null; partial: boolean; reason: string | null; thinking?: ThinkingLevel };
 /**
  * One `--eligible` item: a plain set name, or (review only, Herdra 4f80fe7) a set with the
  * providers whose entries this caller could use, so Herdra judges that row's quota alone.
@@ -43,7 +47,7 @@ export function parseRoleSwitch(text: string, role: string): RoleSwitch {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`${HERDRA_CUTOVER} role ${role} printed ${JSON.stringify(parsed).slice(0, 300)}`);
   const value = parsed as Record<string, unknown>;
   const keys = Object.keys(value).sort().join(",");
-  if (keys !== "from,operation,partial,reason,role,status,to") throw new Error(`${HERDRA_CUTOVER} role ${role} printed unexpected fields (${keys})`);
+  if (keys !== "from,operation,partial,reason,role,status,to" && keys !== "from,operation,partial,reason,role,status,thinking,to") throw new Error(`${HERDRA_CUTOVER} role ${role} printed unexpected fields (${keys})`);
   if (typeof value.status !== "string" || !STATUSES.has(value.status)) throw new Error(`${HERDRA_CUTOVER} role ${role} printed status ${String(value.status)}`);
   if (value.role !== role) throw new Error(`${HERDRA_CUTOVER} answered for role ${String(value.role)}, not ${role}`);
   if (value.from !== null && typeof value.from !== "string") throw new Error(`${HERDRA_CUTOVER} role ${role} printed a non-string from`);
@@ -51,6 +55,9 @@ export function parseRoleSwitch(text: string, role: string): RoleSwitch {
   if (value.operation !== null && typeof value.operation !== "string") throw new Error(`${HERDRA_CUTOVER} role ${role} printed a non-string operation`);
   if (typeof value.partial !== "boolean") throw new Error(`${HERDRA_CUTOVER} role ${role} printed a non-boolean partial`);
   if (value.reason !== null && typeof value.reason !== "string") throw new Error(`${HERDRA_CUTOVER} role ${role} printed a non-string reason`);
+  if (value.thinking !== undefined && (typeof value.thinking !== "string" || !THINKING_LEVELS.has(value.thinking as ThinkingLevel))) {
+    throw new Error(`${HERDRA_CUTOVER} role ${role} printed thinking ${String(value.thinking)} (known: ${[...THINKING_LEVELS].join(", ")})`);
+  }
   return value as RoleSwitch;
 }
 
@@ -70,6 +77,37 @@ export async function switchRole(role: ModelSetRole, eligible: readonly Eligible
     throw new Error(`${HERDRA_CUTOVER} role ${role} failed: ${detail}`);
   }
   return parseRoleSwitch(text, role);
+}
+
+/** Apply a matched rule's thinking level to a re-resolved entry, in memory only. */
+export function withSwitchThinking<T extends { set?: string }>(value: T, thinking: ThinkingLevel | undefined): T {
+  if (thinking === undefined) return value;
+  const entry = (value as { entry?: unknown }).entry;
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return value;
+  return { ...value, entry: { ...(entry as Record<string, unknown>), thinking } } as T;
+}
+
+/** The query's provider id mapped to the limits meter name (the matrix's openai-codex is limits' openai). */
+const ruleMeterOf = (provider: string): string => (provider === "openai-codex" ? "openai" : provider);
+
+export type HerdraRuleMatch = { target: "herdra" | "all"; rule: CutoverRule };
+
+/**
+ * In-process pre-check for Herdra's own gate: does a herdra or all named cutover rule's quota
+ * window currently meet its percent? Uses the existing cached provider readings (same windows and
+ * current-reset test as bin/herdra-cutover's matchingRule), so a turn with no matching rule runs
+ * no child process. A role-specific rule beats all. The command still re-matches authoritatively
+ * before any switch; this only decides whether asking it can matter.
+ */
+export function matchingHerdraRule(now = Date.now(), rules = cutoverRules()): HerdraRuleMatch | undefined {
+  for (const target of ["herdra", "all"] as const) {
+    const rule = rules[target];
+    if (!rule) continue;
+    const reading = readCachedLimits(rule.when.provider) ?? readCachedLimits(ruleMeterOf(rule.when.provider));
+    const window = reading?.windows.find((candidate) => candidate.label === rule.when.window && candidate.resetAt !== null && candidate.resetAt !== undefined && Date.parse(candidate.resetAt) > now);
+    if (window && typeof window.usedPercent === "number" && Number.isFinite(window.usedPercent) && window.usedPercent >= rule.when.percent) return { target, rule };
+  }
+  return undefined;
 }
 
 /** A role resolution, or the reason nothing may be launched on it. */
@@ -125,7 +163,7 @@ export async function resolveRoleForSwitch<T extends { set?: string }>(role: Mod
   if (outcome.status === "held") return { refusal: `Automatic quota cutover for ${role} is held: ${outcome.reason ?? "no model change was made"}`, outcome };
   // The selector's output is never trusted as the model; re-resolve its committed map once.
   try {
-    const value = resolve();
+    const value = withSwitchThinking(resolve(), outcome.thinking);
     const model = (value as any)?.entry?.model ?? (value as any)?.argument ?? (value as any)?.model;
     if (options.blockedProvider && typeof model === "string" && model.startsWith(`${options.blockedProvider}/`)) {
       return { refusal: `The selected ${role} set still resolves to rate-limited provider ${options.blockedProvider}; no retry was made.`, outcome };

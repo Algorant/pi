@@ -199,3 +199,56 @@ export function activeQuotaOverride(meter: string, label: string, now: number, o
   const entry = overrides[meter]?.[label];
   return entry !== undefined && Date.parse(entry.until) > now ? entry : undefined;
 }
+
+export const CUTOVER_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type CutoverThinking = (typeof CUTOVER_THINKING_LEVELS)[number];
+export type CutoverRuleTarget = ModelSetRole | "all";
+export type CutoverRule = { when: { provider: string; window: string; percent: number }; to: string; once: boolean; thinking?: CutoverThinking };
+export type CutoverRules = Readonly<Partial<Record<CutoverRuleTarget, CutoverRule>>>;
+const CUTOVER_RULE_TARGETS = [...MODEL_SET_ROLES, "all"] as const;
+
+/**
+ * The independent, machine-local cutover override rules beside holds. Older readers ignore
+ * this top-level key. Mirrors bin/herdra-cutover's schema exactly so a malformed rule fails
+ * here, naming its path, and an absent section means no named rules.
+ */
+export function cutoverRules(): CutoverRules {
+  const path = localSettingsPath();
+  const text = settingsText(path);
+  if (text === undefined) return {};
+  const settings: unknown = JSON.parse(text);
+  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) throw new Error(`${path}: settings must be an object.`);
+  const section = (settings as Record<string, unknown>)["pi-agency-cutover-rules"];
+  if (section === undefined) return {};
+  if (typeof section !== "object" || section === null || Array.isArray(section)) throw new Error(`${path}: "pi-agency-cutover-rules" must be an object.`);
+  const rules: Partial<Record<CutoverRuleTarget, CutoverRule>> = {};
+  for (const [target, entry] of Object.entries(section as Record<string, unknown>)) {
+    const at = `"pi-agency-cutover-rules".${target}`;
+    if (!(CUTOVER_RULE_TARGETS as readonly string[]).includes(target)) throw new Error(`${path}: "pi-agency-cutover-rules" has unknown role "${target}" (roles: ${CUTOVER_RULE_TARGETS.join(", ")}).`);
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) throw new Error(`${path}: ${at} must be an object.`);
+    const record = entry as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      if (key !== "when" && key !== "to" && key !== "once" && key !== "thinking") throw new Error(`${path}: ${at} has unknown key "${key}" (known: when, to, once, thinking).`);
+    }
+    if (typeof record.when !== "object" || record.when === null || Array.isArray(record.when)) throw new Error(`${path}: ${at}.when must be an object.`);
+    const clause = record.when as Record<string, unknown>;
+    for (const key of Object.keys(clause)) {
+      if (key !== "provider" && key !== "window" && key !== "percent") throw new Error(`${path}: ${at}.when has unknown key "${key}" (known: provider, window, percent).`);
+    }
+    if (typeof clause.provider !== "string" || !/^[a-z0-9-]+$/.test(clause.provider)) throw new Error(`${path}: ${at}.when.provider must be a provider id.`);
+    if (typeof clause.window !== "string" || !(QUOTA_WINDOW_LABELS as readonly string[]).includes(clause.window)) throw new Error(`${path}: ${at}.when.window has unknown window "${String(clause.window)}" (known: ${QUOTA_WINDOW_LABELS.join(", ")}).`);
+    if (typeof clause.percent !== "number" || !Number.isFinite(clause.percent) || clause.percent <= 0 || clause.percent > 100) throw new Error(`${path}: ${at}.when.percent must be a number in (0, 100].`);
+    if (typeof record.to !== "string" || record.to === "") throw new Error(`${path}: ${at}.to must be a set name.`);
+    if (typeof record.once !== "boolean") throw new Error(`${path}: ${at}.once must be true or false.`);
+    if (record.thinking !== undefined && (typeof record.thinking !== "string" || !(CUTOVER_THINKING_LEVELS as readonly string[]).includes(record.thinking))) {
+      throw new Error(`${path}: ${at}.thinking must be one of ${CUTOVER_THINKING_LEVELS.join(", ")}.`);
+    }
+    rules[target as CutoverRuleTarget] = {
+      when: { provider: clause.provider, window: clause.window, percent: clause.percent },
+      to: record.to,
+      once: record.once,
+      ...(record.thinking === undefined ? {} : { thinking: record.thinking as CutoverThinking }),
+    };
+  }
+  return rules;
+}
