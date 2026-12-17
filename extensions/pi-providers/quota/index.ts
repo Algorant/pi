@@ -64,7 +64,7 @@ export function buildFetchers(ctx: ExtensionCommandContext): Partial<Record<Limi
   return {
     anthropic: fetchAnthropicLimits,
     openai: (signal) => fetchCodexPlanLimits(signal),
-    xai: fetchXaiLimits,
+    xai: (signal) => fetchXaiLimits(ctx, signal),
     radius: (signal) => fetchRadiusLimits(ctx, signal),
     "google-antigravity": fetchAntigravityLimits,
     "opencode-go": (signal) => fetchOpenCodeGoLimits(ctx, signal),

@@ -264,22 +264,24 @@ function loadAnthropicCredentials(): { accessToken?: string } {
 }
 
 /**
- * Pi-managed xAI OAuth only. API-key auth (`auth.json` `xai.type=api_key` or an
- * `XAI_API_KEY` env var) is deliberately ignored so an api-key account never
- * selects the plan provider.
+ * Pi-managed xAI OAuth presence only. An expired-but-refreshable grant counts as
+ * configured, because the registry refreshes the token at fetch time and the
+ * token itself is never read or copied here. API-key auth (`auth.json`
+ * `xai.type=api_key` or an `XAI_API_KEY` env var) is deliberately ignored so an
+ * api-key account never selects the plan provider.
  */
-function loadXaiCredentials(): { accessToken?: string } {
+function hasXaiOAuth(): boolean {
 	try {
 		const authPath = join(getAgentDir(), "auth.json");
-		if (!existsSync(authPath)) return {};
-		const data = JSON.parse(readFileSync(authPath, "utf8"));
-		const entry = data.xai;
-		if (entry?.type !== "oauth") return {};
-		return typeof entry.access === "string" && entry.access ? { accessToken: entry.access } : {};
+		if (!existsSync(authPath)) return false;
+		const entry = JSON.parse(readFileSync(authPath, "utf8")).xai;
+		if (entry?.type !== "oauth") return false;
+		return (typeof entry.access === "string" && entry.access.length > 0)
+			|| (typeof entry.refresh === "string" && entry.refresh.length > 0);
 	} catch {
 		// Ignore malformed auth files; the UI will show no credentials/error state.
+		return false;
 	}
-	return {};
 }
 
 /**
@@ -301,16 +303,18 @@ function hasRadiusOAuth(): boolean {
 }
 
 /**
- * Pi-managed plan credentials, resolved from Pi as before; `getProviderAuth().apiKey`
- * reports OAuth accounts as unconfigured, so each loader reads its own source.
- * The OpenAI Codex-plan meter is not one of them: its limits-owned sign-in is
- * checked asynchronously by the SDK (`hasCodexLimitsLogin`), so this reports
- * false for `openai`.
+ * Pi-managed plan credentials. Anthropic reads its own token from `auth.json` or
+ * the environment; xAI and Radius are presence checks only, because their tokens
+ * come from the model registry at fetch time (`getProviderAuth().apiKey` reports
+ * OAuth accounts as unconfigured, so a presence check comes first). The OpenAI
+ * Codex-plan meter is not one of them: its limits-owned sign-in is checked
+ * asynchronously by the SDK (`hasCodexLimitsLogin`), so this reports false for
+ * `openai`.
  */
 export function hasUsageCredentials(provider: UsageProvider): boolean {
 	if (provider === "google-antigravity") return hasAgyBinary();
 	if (provider === "anthropic") return !!loadAnthropicCredentials().accessToken;
-	if (provider === "xai") return !!loadXaiCredentials().accessToken;
+	if (provider === "xai") return hasXaiOAuth();
 	if (provider === "radius") return hasRadiusOAuth();
 	return false;
 }
@@ -359,6 +363,7 @@ export function readCachedLimits(provider: string): (LimitState & Pick<ProviderL
 			failureAt: typeof parsed.failureAt === "number" ? parsed.failureAt : undefined,
 			retryAt: typeof parsed.retryAt === "number" ? parsed.retryAt : undefined,
 			retrySource: parsed.retrySource === "retry-after" || parsed.retrySource === "local-backoff" ? parsed.retrySource : undefined,
+			error: typeof parsed.error === "string" && parsed.error ? parsed.error : undefined,
 		};
 	} catch {
 		return undefined;
@@ -413,10 +418,11 @@ export function reserveLimitsAttempt(provider: string, attemptedAt = Date.now())
 		attemptedAt: Math.max(current?.attemptedAt ?? 0, attemptedAt),
 		...(current?.failureAt !== undefined ? { failureAt: current.failureAt } : {}),
 		...(current?.retryAt !== undefined ? { retryAt: current.retryAt, retrySource: current.retrySource } : {}),
+		...(current?.error ? { error: current.error } : {}),
 	});
 }
 
-function recordLimitsFailure(provider: string, failedAt: number, deadline: { retryAt?: number; retrySource?: "retry-after" | "local-backoff" }): void {
+function recordLimitsFailure(provider: string, failedAt: number, deadline: { retryAt?: number; retrySource?: "retry-after" | "local-backoff" }, message: string): void {
 	const current = readCachedLimits(provider);
 	const keepCurrentDeadline = current?.retryAt !== undefined && (deadline.retryAt === undefined || current.retryAt >= deadline.retryAt);
 	const retry = keepCurrentDeadline
@@ -431,6 +437,7 @@ function recordLimitsFailure(provider: string, failedAt: number, deadline: { ret
 		...planFieldsFor(provider, current),
 		attemptedAt: Math.max(current?.attemptedAt ?? 0, failedAt),
 		failureAt: Math.max(current?.failureAt ?? 0, failedAt),
+		error: message,
 		...retry,
 	});
 }
@@ -446,8 +453,8 @@ class UsageHttpError extends Error {
 	readonly status: number;
 	readonly retryAfterMs?: number;
 
-	constructor(status: number, retryAfterMs?: number) {
-		super(`HTTP ${status}`);
+	constructor(status: number, retryAfterMs?: number, detail?: string) {
+		super(detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`);
 		this.name = "UsageHttpError";
 		this.status = status;
 		this.retryAfterMs = retryAfterMs;
@@ -565,7 +572,7 @@ export async function refreshLimitsProvider<T>(
 		result = await fetch();
 	} catch (error) {
 		if (!options.signal?.aborted && !isCodexLoginNeeded(error)) {
-			await withLimitsCacheLock(() => recordLimitsFailure(provider, now(), getUsageFailureDeadline(error, now())));
+			await withLimitsCacheLock(() => recordLimitsFailure(provider, now(), getUsageFailureDeadline(error, now()), error instanceof Error ? error.message : String(error)));
 		}
 		throw error;
 	}
@@ -960,39 +967,36 @@ export async function fetchAnthropicLimits(signal?: AbortSignal): Promise<Provid
 	}
 }
 
-const XAI_CLI_USER_URL = "https://cli-chat-proxy.grok.com/v1/user";
 const XAI_CLI_SETTINGS_URL = "https://cli-chat-proxy.grok.com/v1/settings";
 const XAI_CLI_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
-const XAI_CLIENT_IDENTIFIER = "grok-shell";
-const XAI_CLIENT_VERSION = "0.2.101";
-const XAI_MAX_USER_ID_LENGTH = 256;
-const XAI_USER_ID_PATTERN = /^[\x21-\x7e]+$/;
+const XAI_ERROR_DETAIL_LIMIT = 300;
 
-/** Headers the unofficial cli-chat-proxy expects from a Grok CLI client. */
-function xaiProxyHeaders(accessToken: string, userId?: string): Record<string, string> {
-	const headers: Record<string, string> = {
+/**
+ * The unofficial cli-chat-proxy accepts the stored bearer token as-is; it needs
+ * no client-version branding headers (verified live: every header variant returns
+ * 200 with the same payload) and no user id round-trip.
+ */
+function xaiProxyHeaders(accessToken: string): Record<string, string> {
+	return {
 		Authorization: `Bearer ${accessToken}`,
 		Accept: "application/json",
-		"X-XAI-Token-Auth": "xai-grok-cli",
-		"x-grok-client-identifier": XAI_CLIENT_IDENTIFIER,
-		"x-grok-client-version": XAI_CLIENT_VERSION,
-		"x-grok-client-mode": "interactive",
 	};
-	if (userId) headers["x-userid"] = userId;
-	return headers;
 }
 
-function parseXaiUserId(data: any): string {
-	const userId = data?.userId;
-	if (
-		typeof userId !== "string"
-		|| !userId
-		|| userId.length > XAI_MAX_USER_ID_LENGTH
-		|| !XAI_USER_ID_PATTERN.test(userId)
-	) {
-		throw new Error("invalid xAI user id");
+/** A 403 explains itself in the body; that sentence is the error, not the bare code. */
+async function xaiHttpError(response: Response): Promise<UsageHttpError> {
+	if (response.status !== 403) return createUsageHttpError(response);
+	const text = await response.text().catch(() => "");
+	let detail = text;
+	try {
+		const parsed = JSON.parse(text);
+		if (typeof parsed?.error === "string") detail = parsed.error;
+		else if (typeof parsed?.message === "string") detail = parsed.message;
+	} catch {
+		// A non-JSON body is already the message.
 	}
-	return userId;
+	const line = detail.replace(/\s+/g, " ").trim().slice(0, XAI_ERROR_DETAIL_LIMIT);
+	return new UsageHttpError(403, parseRetryAfter(response.headers.get("Retry-After")), line || undefined);
 }
 
 function centsValue(value: unknown): number | undefined {
@@ -1015,11 +1019,14 @@ function xaiPeriodLabel(type: unknown): string {
 /**
  * Map the unofficial cli-chat-proxy `billing?format=credits` snapshot to at most
  * one window. The proxy reports a single current period (`USAGE_PERIOD_TYPE_WEEKLY`
- * or `..._MONTHLY`). Unified-billing snapshots may omit `creditUsagePercent`;
- * percent falls back to `used / monthlyLimit` when the limit is positive, then
- * to 0% when a current period is present. No second meter is synthesized.
+ * or `..._MONTHLY`). Unified-billing snapshots omit `creditUsagePercent`; percent
+ * falls back to `used / monthlyLimit` when the limit is positive, then to 0% only
+ * when the payload's `currentPeriod` contains now (protobuf omits zeroes, so a
+ * running period reports no percent at 0% used). An ended period, or a legacy
+ * `billingPeriodEnd`-only snapshot, without a percent is unknown: no window, never
+ * a fabricated 0%. No second meter is synthesized.
  */
-export function mapXaiUsage(data: any): RateWindow[] {
+export function mapXaiUsage(data: any, now = Date.now()): RateWindow[] {
 	const config = data?.config && typeof data.config === "object" ? data.config : data;
 	if (!config || typeof config !== "object") return [];
 	const percent = nonNegative(config.creditUsagePercent);
@@ -1029,8 +1036,8 @@ export function mapXaiUsage(data: any): RateWindow[] {
 		? (used / monthlyLimit) * 100
 		: undefined;
 	const period = config.currentPeriod && typeof config.currentPeriod === "object" ? config.currentPeriod : undefined;
-	const hasPeriod = !!period || typeof config.billingPeriodEnd === "string";
-	const usedPercent = percent ?? ratio ?? (hasPeriod ? 0 : undefined);
+	const periodRunning = !!period && Date.parse(period.start) <= now && Date.parse(period.end) > now;
+	const usedPercent = percent ?? ratio ?? (periodRunning ? 0 : undefined);
 	if (usedPercent === undefined) return [];
 	const end = typeof period?.end === "string"
 		? period.end
@@ -1045,8 +1052,15 @@ export function mapXaiUsage(data: any): RateWindow[] {
 	}];
 }
 
-export async function fetchXaiLimits(signal?: AbortSignal): Promise<ProviderLimits> {
-	const { accessToken } = loadXaiCredentials();
+/**
+ * xAI Grok plan meter. The OAuth access token comes from Pi's model registry,
+ * which refreshes an expired grant itself (exactly as for Radius); the token is
+ * never copied out of `auth.json` here. Meter selection still requires a stored
+ * xAI OAuth account (`hasUsageCredentials`), so an API-key account never reaches
+ * this unofficial cli-chat-proxy reading.
+ */
+export async function fetchXaiLimits(ctx: Pick<ExtensionContext, "modelRegistry">, signal?: AbortSignal): Promise<ProviderLimits> {
+	const accessToken = (await ctx.modelRegistry.getProviderAuth("xai"))?.auth?.apiKey;
 	if (!accessToken) throw new MissingUsageCredentialsError("xai");
 	const controller = new AbortController();
 	const abort = () => controller.abort();
@@ -1054,24 +1068,17 @@ export async function fetchXaiLimits(signal?: AbortSignal): Promise<ProviderLimi
 	else signal?.addEventListener("abort", abort, { once: true });
 	const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
 	try {
-		const userRes = await fetch(XAI_CLI_USER_URL, {
-			headers: xaiProxyHeaders(accessToken),
-			redirect: "error",
-			signal: controller.signal,
-		});
-		if (!userRes.ok) throw createUsageHttpError(userRes);
-		const userId = parseXaiUserId(await userRes.json());
-		const billingRes = await fetch(XAI_CLI_BILLING_URL, {
-			headers: xaiProxyHeaders(accessToken, userId),
-			redirect: "error",
-			signal: controller.signal,
-		});
-		if (!billingRes.ok) throw createUsageHttpError(billingRes);
-		const windows = mapXaiUsage(await billingRes.json());
-		const plan = await resolvePlan("xai", async () => mapXaiPlan(await getJson(XAI_CLI_SETTINGS_URL, {
-			headers: xaiProxyHeaders(accessToken, userId),
-			redirect: "error",
-		}, controller.signal)));
+		const read = async (url: string) => {
+			const res = await fetch(url, {
+				headers: xaiProxyHeaders(accessToken),
+				redirect: "error",
+				signal: controller.signal,
+			});
+			if (!res.ok) throw await xaiHttpError(res);
+			return await res.json();
+		};
+		const windows = mapXaiUsage(await read(XAI_CLI_BILLING_URL));
+		const plan = await resolvePlan("xai", async () => mapXaiPlan(await read(XAI_CLI_SETTINGS_URL)));
 		return { windows, ...plan };
 	} finally {
 		clearTimeout(timeout);

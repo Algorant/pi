@@ -16,7 +16,7 @@ export { POWERBAR_METER_WIDTH };
 const PLAN_FETCHERS: Record<UsageProvider, (ctx: ExtensionContext, signal?: AbortSignal) => Promise<ProviderLimits | RateWindow[]>> = {
 	anthropic: (_ctx, signal) => fetchAnthropicLimits(signal),
 	openai: (_ctx, signal) => fetchCodexPlanLimits(signal),
-	xai: (_ctx, signal) => fetchXaiLimits(signal),
+	xai: (ctx, signal) => fetchXaiLimits(ctx, signal),
 	radius: (ctx, signal) => fetchRadiusLimits(ctx, signal),
 	"google-antigravity": (_ctx, signal) => fetchAntigravityLimits(signal),
 };

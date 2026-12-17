@@ -109,7 +109,10 @@ if (refreshProvider !== undefined && selectedProvider === undefined && refreshPr
 const budgetMs = (maxAgeSeconds ?? 0) * 1000;
 
 const candidates = selectedProvider ? [selectedProvider as LimitsProvider] : [...LIMITS_PROVIDERS];
-const runtime = selectedProvider && selectedProvider !== "radius" && !API_PROVIDERS.includes(selectedProvider as typeof API_PROVIDERS[number]) ? undefined : await ModelRuntime.create();
+// Providers whose fetch resolves a token through Pi's registry (locked OAuth
+// refresh); the others read their own source or spawn their own binary.
+const REGISTRY_PROVIDERS = new Set<string>(["radius", "xai", ...API_PROVIDERS]);
+const runtime = selectedProvider && !REGISTRY_PROVIDERS.has(selectedProvider) ? undefined : await ModelRuntime.create();
 const ctx = { modelRegistry: runtime ? new ModelRegistry(runtime) : undefined } as unknown as ExtensionCommandContext;
 const started = Date.now();
 const configured = candidates.filter((provider) => providerConfigured(provider, ctx));
@@ -181,6 +184,9 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
     : view!.status as LimitsProviderReading["status"];
   const loginNeeded = provider === "openai" && status === "error" && (view?.loginNeeded === true || !openaiSignedIn);
   const attempt = hold?.kind === "suppressed" ? hold.cache.attemptedAt : status === "error" ? source.attemptedAt : undefined;
+  // A held or suppressed attempt never reaches the controller, so its failure
+  // text comes from the provider's own cache file.
+  const failureText = hold ? hold.cache.error : view?.error;
   return {
     provider,
     label: LABELS[provider],
@@ -204,7 +210,7 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
     ...((provider === "anthropic" || provider === "xai" || provider === "radius") ? planRow(source) : {}),
     ...(source.money?.length ? { money: source.money } : {}),
     ...(source.balance ? { balance: source.balance } : {}),
-    ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : status === "error" && view?.error ? { error: view.error } : {}),
+    ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : status === "error" && failureText ? { error: failureText } : {}),
   };
 });
 if (selectedProvider && !configured.includes(selectedProvider as LimitsProvider)) {
