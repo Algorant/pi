@@ -115,7 +115,7 @@ export function registerTaskMove(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "task_move",
     label: "Task Move",
-    description: "Move a root task through Herdra's task lifecycle. Calls the Herdra CLI only; it does not write Tandem. start creates with board+route+title+body, routes an existing task with board+task+route (route self needs no assignee), or claims a Worker/manus task with board+task+self+assignee pi:<slug>. review uses board+task+decision+question (decision is approve, planning, decide, look or action); withdraw uses board+task+questionId+reason; answer uses board+task+questionId+answer+note and optional trailing feedback; hold uses board+task+reason; resume uses board+task. Hold and resume are Herdra's only, on Algorant's direct instruction (or his window click); reason carries his words. Root task ids only; subtasks fail. Hold/resume do not send inbox requests. Nonzero CLI exits are reported without retry. Inherits HC_TERMINAL_ID; cwd is not authority.",
+    description: "Move a root task through Herdra's task lifecycle. Calls the Herdra CLI only; it does not write Tandem. start creates with board+route+title+body, routes an existing task with board+task+route (route self needs no assignee), or claims a Worker/manus task with board+task+self+assignee pi:<slug>. review uses board+task+decision+question (decision is approve, planning, decide, look or action); review notes: line 1 is a plain-text headline of at most 80 characters, ## Summary is at most 800 characters, a Sideshow-linked note needs one \"Checked: <what you compared against the ask>\" line of at most 200 characters including the prefix, and ## Files is None or \"- <path or dir/> — <what changes>\" bullets (paths may contain spaces; \" — \" separates path from note). withdraw uses board+task+questionId+reason; answer uses board+task+questionId+answer+note and optional trailing feedback; hold uses board+task+reason; resume uses board+task. Hold and resume are Herdra's only, on Algorant's direct instruction (or his window click); reason carries his words. Root task ids only; subtasks fail. Hold/resume do not send inbox requests. Nonzero CLI exits return isError and are not retried. Inherits HC_TERMINAL_ID; cwd is not authority.",
     promptSnippet: "Move a root task through Herdra's task lifecycle without writing Tandem directly.",
     promptGuidelines: ["Use task_move for Herdra-owned task lifecycle operations; do not write Tandem directly for these transitions."],
     parameters: Type.Object({
@@ -138,7 +138,7 @@ export function registerTaskMove(pi: ExtensionAPI): void {
     ...createTaskMoveRenderer(),
     async execute(_id, params: TaskMoveInput, signal) {
       const result = await runTaskMove(params, HERDRA_TASKS, signal);
-      return { content: [{ type: "text", text: result.text }], details: result.details };
+      return { content: [{ type: "text", text: result.text }], details: result.details, ...(result.details.ok ? {} : { isError: true }) };
     },
   });
 }
