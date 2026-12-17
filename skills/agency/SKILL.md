@@ -54,7 +54,9 @@ State it once per new assignment in the start report you already send your start
 
 ## Starting one
 
-- `ceph_start {project, folder, kickoff, taskId?, label?}` (Herdra must pass the root `taskId`; other callers may omit it); `manus_start {taskId | brief, label?, worktree?}` (own worktree by default, `worktree:false` for research; Herdra must pass `taskId`); `dendra_start {kind:"worker"|"scout"|"researcher"|"reviewer", taskId|brief, task, label?}` (Herdra's Worker starts must pass `taskId`).
+- `ceph_start {project, folder, kickoff, taskId?, label?}`: projectify first; Herdra must pass an active root `taskId`, other callers may omit it.
+- `manus_start {taskId | brief, label?, worktree?}`: `label` is required with a brief; own worktree by default (`worktree:false` for research); Herdra must pass an active root `taskId`.
+- `dendra_start`: helpers (`kind:"scout"|"researcher"|"reviewer"`) take `{task, label?}`; workers take `{taskId | brief, label?}` (`label` required with a brief); Herdra's workers must use an active root `taskId`.
 - A brief is a Task id or plain words; `label` is 2-5 plain words. When you report on a task, set `task` and `state`.
 - **A build brief carries what, how and why.** When the build follows an approved design, the Task (or brief) states what is being built (the chosen option, linked), how (the prior art to port from, by name), and why (the reason that option won, in Algorant's words). Port what prior art already solves; reverse-engineer only a gap none of it covers, and say so in the report. Algorant (2026-12-01): "we don't need to reverse engineer anything ourselves. we have plenty of prior art to draw from. the agent needs full context for what we are building, how, and why."
 - **One ask, one row.** When an ask breaks into several pieces, file them as subtasks of that ask (`--parent <id>`), not as new root asks; only a genuinely separate ask gets its own root Task.
