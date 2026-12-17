@@ -1,0 +1,428 @@
+#!/usr/bin/env node
+/**
+ * pi-config-catalog [--dry-run]
+ *
+ * Rewrite the Obsidian Pi Config catalog from the installed Pi config:
+ * one note per extension and skill under Agentic/pi-config/, the Base that
+ * lists them, and the Pi Config row in All Bases. Reads ~/.pi/agent (the
+ * installed tree, never a checkout) and resolves the vault from
+ * ~/.config/obsidian/obsidian.json. Run after `pi update --extensions`, or by
+ * hand any time.
+ *
+ * Extensions: each direct child of agent/extensions holding index.ts or a
+ * package.json (the omarchy gate has only the latter); lib/ is skipped. Skills:
+ * each direct child of agent/skills holding SKILL.md, symlinks included. Git
+ * dates come from ~/.pi; an untracked path (an Omarchy link) uses its mtime.
+ *
+ * --dry-run scans and prints counts, writing nothing.
+ */
+
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+
+const argv = process.argv.slice(2);
+if (argv.includes("--help") || argv.includes("-h")) {
+  process.stdout.write("usage: pi-config-catalog [--dry-run]\n\nSee the header of this script.\n");
+  process.exit(0);
+}
+const known = new Set(["--dry-run"]);
+const unknown = argv.find((flag) => !known.has(flag));
+if (unknown) {
+  process.stderr.write(`pi-config-catalog: unknown argument ${unknown} (supported: --dry-run)\n`);
+  process.exit(2);
+}
+const dryRun = argv.includes("--dry-run");
+
+const HOME = homedir();
+const PI_REPO = join(HOME, ".pi");
+const AGENT_DIR = join(PI_REPO, "agent");
+const OMARCHY_ROOT = "/usr/share/omarchy/";
+
+function fail(message) {
+  process.stderr.write(`pi-config-catalog: ${message}\n`);
+  process.exit(1);
+}
+
+function isDir(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/* ---------- vault ---------- */
+
+const obsidianJson = join(HOME, ".config", "obsidian", "obsidian.json");
+if (!existsSync(obsidianJson)) {
+  fail(`cannot resolve the vault: ${obsidianJson} is missing`);
+}
+let vaultConfig;
+try {
+  vaultConfig = JSON.parse(readFileSync(obsidianJson, "utf8"));
+} catch (error) {
+  fail(`cannot resolve the vault: ${obsidianJson} is not valid JSON (${error.message})`);
+}
+const vaults = Object.values(vaultConfig.vaults ?? {});
+const masterVault = vaults.find((vault) => typeof vault.path === "string" && basename(vault.path) === "MasterVault");
+if (!masterVault) {
+  const seen = vaults.map((vault) => vault.path).filter(Boolean).join(", ") || "none";
+  fail(`cannot resolve the vault: no MasterVault in ${obsidianJson} (configured: ${seen})`);
+}
+const VAULT = masterVault.path;
+if (!isDir(VAULT)) {
+  fail(`cannot resolve the vault: MasterVault path ${VAULT} is not a directory`);
+}
+const NOTES_DIR = join(VAULT, "Agentic", "pi-config");
+const BASE_FILE = join(VAULT, "Dashboards", "Bases", "Pi Config.base");
+const ALL_BASES_FILE = join(VAULT, "Dashboards", "Bases", "Bases.base");
+
+/* ---------- text helpers ---------- */
+
+function oneParagraph(text) {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[*`]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function yamlString(value) {
+  return JSON.stringify(value);
+}
+
+function isoDate(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** Frontmatter lines of a markdown file, or null when it has none. */
+function frontmatter(text) {
+  if (!text.startsWith("---\n")) return null;
+  const end = text.indexOf("\n---", 3);
+  if (end < 0) return null;
+  return text.slice(4, end).split("\n");
+}
+
+/** Collapse a YAML block scalar (indented lines, `>` or `|`) into one paragraph. */
+function blockScalar(lines, start) {
+  const body = [];
+  let indent = null;
+  for (let i = start; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === "") {
+      body.push("");
+      continue;
+    }
+    const space = line.length - line.trimStart().length;
+    if (indent === null) indent = space;
+    if (space < indent) break;
+    body.push(line.slice(indent));
+  }
+  return oneParagraph(body.join(" "));
+}
+
+/** The description of a skill, from SKILL.md frontmatter. */
+function skillDescription(skillMd) {
+  const text = readFileSync(skillMd, "utf8");
+  const lines = frontmatter(text);
+  if (!lines) fail(`${skillMd} has no frontmatter description`);
+  const index = lines.findIndex((line) => /^description:/.test(line));
+  if (index < 0) fail(`${skillMd} has no frontmatter description`);
+  const raw = lines[index].slice("description:".length).trim();
+
+  if (/^[>|][+-]?$/.test(raw)) return blockScalar(lines, index + 1);
+
+  let value = raw;
+  for (let i = index + 1; i < lines.length && /^\s+\S/.test(lines[i]) && !/^\s*[\w-]+:/.test(lines[i]); i += 1) {
+    value += ` ${lines[i].trim()}`;
+  }
+  if (value.startsWith('"') && value.endsWith('"') && value.length > 1) {
+    value = value.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  } else if (value.startsWith("'") && value.endsWith("'") && value.length > 1) {
+    value = value.slice(1, -1).replace(/''/g, "'");
+  }
+  return oneParagraph(value);
+}
+
+/** `## Purpose` prose, else the first prose paragraph, from an extension README. */
+function readmeDescription(readme) {
+  const lines = readFileSync(readme, "utf8").split("\n");
+  const heading = lines.findIndex((line) => /^##\s+purpose\s*$/i.test(line.trim()));
+  if (heading >= 0) {
+    const body = [];
+    for (const line of lines.slice(heading + 1)) {
+      if (/^#{1,6}\s/.test(line)) break;
+      body.push(line);
+    }
+    const paragraph = oneParagraph(body.join(" "));
+    if (paragraph) return paragraph;
+  }
+
+  let fenced = false;
+  let paragraph = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      fenced = !fenced;
+      if (paragraph.length) break;
+      continue;
+    }
+    if (fenced) continue;
+    if (trimmed === "") {
+      if (paragraph.length) break;
+      continue;
+    }
+    if (/^#{1,6}\s/.test(trimmed) || /^([-*+]\s|\d+\.\s|\||>|!\[|---)/.test(trimmed)) {
+      if (paragraph.length) break;
+      continue;
+    }
+    paragraph.push(trimmed);
+  }
+  return oneParagraph(paragraph.join(" "));
+}
+
+function extensionDescription(dir, id) {
+  const pkg = join(dir, "package.json");
+  if (existsSync(pkg)) {
+    try {
+      const parsed = JSON.parse(readFileSync(pkg, "utf8"));
+      if (typeof parsed.description === "string" && parsed.description.trim()) {
+        return oneParagraph(parsed.description);
+      }
+    } catch (error) {
+      fail(`${pkg} is not valid JSON (${error.message})`);
+    }
+  }
+  const readme = join(dir, "README.md");
+  if (!existsSync(readme)) fail(`${dir} has neither a package.json description nor a README.md`);
+  const description = readmeDescription(readme);
+  if (!description) fail(`${readme} has no Purpose section or prose paragraph to describe ${id}`);
+  return description;
+}
+
+/* ---------- inventory ---------- */
+
+function entries(parent, required) {
+  if (!isDir(parent)) fail(`${parent} is not a directory`);
+  const found = [];
+  for (const name of readdirSync(parent).sort()) {
+    if (name === "lib") continue;
+    const dir = join(parent, name);
+    if (!isDir(dir) || !required.some((entry) => existsSync(join(dir, entry)))) continue;
+    found.push({ id: name, dir });
+  }
+  return found;
+}
+
+/** File count and size under a path; follows symlinks and skips node_modules. */
+function measure(root) {
+  let files = 0;
+  let bytes = 0;
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules") continue;
+      const path = join(dir, entry.name);
+      let info;
+      try {
+        info = statSync(path);
+      } catch {
+        continue;
+      }
+      if (info.isDirectory()) stack.push(path);
+      else if (info.isFile()) {
+        files += 1;
+        bytes += info.size;
+      }
+    }
+  }
+  return { files, kilobytes: Math.round(bytes / 1024) };
+}
+
+function updated(relativePath, anchor) {
+  let commit = "";
+  try {
+    commit = execFileSync("git", ["-C", PI_REPO, "log", "-1", "--format=%cs", "--", relativePath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    commit = "";
+  }
+  if (commit) return commit;
+  return isoDate(statSync(anchor).mtime);
+}
+
+function item(kind, id, dir) {
+  const linkTarget = lstatSync(dir).isSymbolicLink() ? realpathSync(dir) : null;
+  const source = linkTarget && linkTarget.startsWith(OMARCHY_ROOT) ? "omarchy" : "pi";
+  const anchor = kind === "extension"
+    ? ["index.ts", "package.json", "README.md"].map((name) => join(dir, name)).find((path) => existsSync(path))
+    : join(dir, "SKILL.md");
+  if (!anchor) fail(`${dir} has no index.ts, package.json or README.md to date the extension from`);
+  const { files, kilobytes } = measure(dir);
+  return {
+    kind,
+    id,
+    dir,
+    source,
+    files,
+    kilobytes,
+    updated: updated(join(kind === "extension" ? "agent/extensions" : "agent/skills", id), anchor),
+    description: kind === "extension" ? extensionDescription(dir, id) : skillDescription(anchor),
+  };
+}
+
+const extensions = entries(join(AGENT_DIR, "extensions"), ["index.ts", "package.json"]).map(({ id, dir }) => item("extension", id, dir));
+const skills = entries(join(AGENT_DIR, "skills"), ["SKILL.md"]).map(({ id, dir }) => item("skill", id, dir));
+const items = [...extensions, ...skills];
+
+/* ---------- notes ---------- */
+
+function noteBody(entry) {
+  const path = `~/.pi/agent/${entry.kind === "extension" ? "extensions" : "skills"}/${entry.id}`;
+  const lines = [entry.description, "", `Path: \`${path}\`.`];
+  if (entry.source === "omarchy") lines.push("", "Omarchy-linked skill: this entry is a symlink into `/usr/share/omarchy`.");
+  return `${lines.join("\n")}\n`;
+}
+
+function noteText(entry) {
+  return [
+    "---",
+    `kind: ${entry.kind}`,
+    `description: ${yamlString(entry.description)}`,
+    `files: ${entry.files}`,
+    `size: ${entry.kilobytes}`,
+    `updated: ${entry.updated}`,
+    `source: ${entry.source}`,
+    "tags:",
+    "  - pi-config",
+    "---",
+    "",
+    noteBody(entry),
+  ].join("\n");
+}
+
+/* ---------- bases ---------- */
+
+const BASE_TEXT = `filters:
+  and:
+    - file.inFolder("Agentic/pi-config")
+    - file.ext == "md"
+    - file != this.file
+views:
+  - type: table
+    name: All
+    order:
+      - file.name
+      - kind
+      - description
+      - files
+      - size
+      - updated
+      - source
+    sort:
+      - property: updated
+        direction: DESC
+  - type: table
+    name: Extensions
+    filters:
+      and:
+        - kind == "extension"
+    order:
+      - file.name
+      - kind
+      - description
+      - files
+      - size
+      - updated
+      - source
+    sort:
+      - property: updated
+        direction: DESC
+  - type: table
+    name: Skills
+    filters:
+      and:
+        - kind == "skill"
+    order:
+      - file.name
+      - kind
+      - description
+      - files
+      - size
+      - updated
+      - source
+    sort:
+      - property: updated
+        direction: DESC
+`;
+
+const BASE_ROW = '["Dashboards/Bases/Pi Config.base","🔧","Pi Config","Every Pi extension and skill"],';
+
+/** The Bases.base text with the Pi Config row present, everything else untouched. */
+function withBaseRow(text) {
+  if (text.includes('"Dashboards/Bases/Pi Config.base"')) return text;
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => /^\s+entry:\s*\|-/.test(line));
+  if (start < 0) fail(`${ALL_BASES_FILE} has no entry formula to add the Pi Config row to`);
+  const rowPattern = /^\s*\["([^"]*)","([^"]*)","([^"]*)","([^"]*)"\],?\s*$/;
+  let insertAt = -1;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^\s*\]/.test(lines[i])) break;
+    const row = lines[i].match(rowPattern);
+    if (!row) continue;
+    if (row[3].toLowerCase() > "pi config") {
+      insertAt = i;
+      break;
+    }
+  }
+  if (insertAt < 0) {
+    insertAt = lines.findIndex((line, i) => i > start && /^\s*\]\.filter/.test(line));
+    if (insertAt < 0) fail(`${ALL_BASES_FILE} entry formula has no closing list to extend`);
+  }
+  lines.splice(insertAt, 0, `      ${BASE_ROW}`);
+  return lines.join("\n");
+}
+
+/* ---------- run ---------- */
+
+const planned = items.map((entry) => ({ file: `${entry.kind}-${entry.id}.md`, text: noteText(entry) }));
+const owned = new Set(planned.map(({ file }) => file));
+const stale = existsSync(NOTES_DIR)
+  ? readdirSync(NOTES_DIR).filter((name) => /^(extension|skill)-.+\.md$/.test(name) && !owned.has(name))
+  : [];
+if (!existsSync(ALL_BASES_FILE)) fail(`${ALL_BASES_FILE} is missing`);
+const basesText = readFileSync(ALL_BASES_FILE, "utf8");
+const nextBasesText = withBaseRow(basesText);
+
+process.stdout.write(`extensions: ${extensions.length}\n`);
+for (const entry of extensions) process.stdout.write(`  ${entry.id} (${entry.source}, ${entry.files} files, ${entry.updated})\n`);
+process.stdout.write(`skills: ${skills.length}\n`);
+for (const entry of skills) process.stdout.write(`  ${entry.id} (${entry.source}, ${entry.files} files, ${entry.updated})\n`);
+process.stdout.write(`vault: ${VAULT}\n`);
+
+if (dryRun) {
+  process.stdout.write(
+    `dry run: would write ${planned.length} notes in Agentic/pi-config/, ${basename(BASE_FILE)}, ` +
+      `${nextBasesText === basesText ? "no All Bases row change" : "the All Bases row"}, ` +
+      `and remove ${stale.length} stale note(s); nothing written\n`,
+  );
+  process.exit(0);
+}
+
+mkdirSync(NOTES_DIR, { recursive: true });
+for (const { file, text } of planned) writeFileSync(join(NOTES_DIR, file), text);
+for (const name of stale) rmSync(join(NOTES_DIR, name));
+mkdirSync(join(VAULT, "Dashboards", "Bases"), { recursive: true });
+writeFileSync(BASE_FILE, BASE_TEXT);
+if (nextBasesText !== basesText) writeFileSync(ALL_BASES_FILE, nextBasesText);
+process.stdout.write(
+  `wrote ${planned.length} notes in Agentic/pi-config/, removed ${stale.length} stale note(s), ` +
+    `wrote Dashboards/Bases/Pi Config.base` +
+    `${nextBasesText === basesText ? "" : " and added the Pi Config row to Bases.base"}\n`,
+);
