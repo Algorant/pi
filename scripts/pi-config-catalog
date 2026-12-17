@@ -19,17 +19,27 @@
  * Project entries are the ones living in Algorant's own repos: each direct
  * child of ~/Projects except worktrees/ (a checkout, not a repo). Its skills
  * are the children of .pi/skills and .agents/skills holding SKILL.md; its
- * extensions are the `extensions` array of .pi/settings.json, resolved from
- * .pi as Pi resolves it. Each such note also carries project: <repo name> and
- * source: project, and is dated from that repo's git.
+ * extensions are the `extensions` array of .pi/settings.json that resolve
+ * inside that project's .pi, as Pi resolves them (a path leaving .pi is the
+ * project's own Pi instance, like Herdra's pi/herdra-list, not an extension
+ * here). Each such note also carries project: <repo name> and source: project,
+ * and is dated from that repo's git.
+ *
+ * CLIs: the commands this setup uses and maintains, one line each in CLIS. A CLI
+ * from Algorant's own repo or projects is primary; any other CLI is secondary
+ * and stays only while the file that requires it (a skill, or the agent
+ * guidance) names the command. One note per command (Herdra.md, pi.md are the
+ * command's own note), never one per helper script. Dashboards/Bases/CLIs.base
+ * reads those notes.
  *
  * Every note gets kind, files, size, updated and source (plus project for a
- * project entry). An Omarchy item (a skill linked into /usr/share/omarchy, or
- * the Pi extension that gates Omarchy extensions) also gets omarchy: true; the
- * Pi config Base filters on that property, so Omarchy rows appear only in its
- * All view. description is set only when the note has none and tags only
- * when it has no tags; a new note also gets type: glossary. Every other
- * property and the body are left alone.
+ * project entry); a CLI gets kind, tier and source instead of the size fields.
+ * An Omarchy item (a skill linked into /usr/share/omarchy, or the Pi extension
+ * that gates Omarchy extensions) also gets omarchy: true; the Pi config Base
+ * filters on that property, so Omarchy rows appear only in its All view.
+ * description is set only when the note has none and tags only when it has no
+ * tags; a new note also gets type: glossary. Every other property and the body
+ * are left alone.
  *
  * A skill and an extension can share a plain name (today omarchy). The skill
  * keeps it, and the extension that name clashes with takes a plain name of its
@@ -318,10 +328,16 @@ function item(kind, id, dir, project) {
   return entry;
 }
 
-/** A project's declared Pi extensions: .pi/settings.json resolves from .pi. */
+/**
+ * A project's declared Pi extensions: .pi/settings.json resolves from .pi. An
+ * entry that resolves outside .pi configures that project's own Pi instance (a
+ * feature module of it, like Herdra's pi/herdra-list) and is not an extension
+ * of this setup, so it is left out.
+ */
 function projectExtensions(project) {
   const root = join(PROJECTS_DIR, project);
-  const settingsPath = join(root, ".pi", "settings.json");
+  const pi = join(root, ".pi");
+  const settingsPath = join(pi, "settings.json");
   if (!existsSync(settingsPath)) return [];
   let settings;
   try {
@@ -332,7 +348,8 @@ function projectExtensions(project) {
   const declared = Array.isArray(settings.extensions) ? settings.extensions : [];
   return declared
     .filter((entry) => typeof entry === "string" && !/[*?!+]/.test(entry))
-    .map((entry) => join(root, ".pi", entry))
+    .map((entry) => join(pi, entry))
+    .filter((dir) => `${dir}/`.startsWith(`${pi}/`))
     .filter((dir) => isDir(dir) && ["index.ts", "package.json"].some((name) => existsSync(join(dir, name))))
     .map((dir) => ({ id: basename(dir), dir }));
 }
@@ -355,6 +372,81 @@ const projectOnlyExtensions = projects.flatMap((project) =>
 const items = [...extensions, ...skills, ...projectSkills, ...projectOnlyExtensions];
 const projectCount = projectSkills.length + projectOnlyExtensions.length;
 
+/* ---------- CLIs ---------- */
+
+/**
+ * The CLIs this setup uses and maintains: name, glossary note, flat tag, where
+ * the command comes from, and the file that requires it (none for a CLI of
+ * Algorant's own). Tier is read off the source, never picked: a repo he owns or
+ * a path in one of his projects is primary, anything else is secondary and
+ * enters only while its requiring file still names the command. A tool that is
+ * neither his nor required stays out, so ketch is out: Pi reaches it through
+ * its web tools, and no skill runs the command itself.
+ */
+const CLIS = [
+  ["tandem", "tandem-cli", "orchestration", "github:Algorant/tandem"],
+  ["vault", "vault", "obsidian", "~/.pi/agent/bin/vault"],
+  ["dbs", "dbs", "homelab", "~/.pi/agent/bin/dbs"],
+  ["herdra", "Herdra", "orchestration", "~/Projects/herdra/bin/herdra"],
+  ["3dp", "3dp-cli", "docs", "~/Projects/3dp/bin/3dp"],
+  ["mediafetch", "mediafetch", "media", "github:Algorant/mediafetch"],
+  ["hl", "hl", "homelab", "homelab-server:homelab-server/bin/hl"],
+  ["gitguard", "gitguard", "docs", "github:Algorant/gitguard"],
+  ["trmnl", "trmnl-cli", "docs", "~/Projects/home/devices/trmnl/bin/trmnl"],
+  ["hc", "hc", "orchestration", "herdr.dev", "skills/herdr/SKILL.md"],
+  ["herdr-app", "herdr-app", "orchestration", "herdr.dev", "skills/herdr/SKILL.md"],
+  ["pi", "pi", "docs", "pi.dev", "AGENTS.md"],
+  ["xurl", "xurl-cli", "web", "github:xdevplatform/xurl", "skills/xurl/SKILL.md"],
+  ["fnox", "fnox", "docs", "github:jdx/fnox", "skills/utils/SKILL.md"],
+  ["wt", "wt", "docs", "worktrunk", "skills/worktrunk/SKILL.md"],
+  ["pass-cli", "pass-cli", "docs", "github:ProtonPass/pass-cli", "skills/utils/SKILL.md"],
+  ["sideshow", "sideshow-cli", "docs", "npm:sideshow", "skills/sideshow/SKILL.md"],
+  ["browse", "browse", "web", "npm:@opencode/browse", "skills/browsing/SKILL.md"],
+  ["croc", "croc", "docs", "github:schollz/croc", "skills/utils/SKILL.md"],
+];
+
+/** A secondary CLI enters only while its requiring file names the command. */
+function requiredBy(name, requiredByFile) {
+  const path = join(AGENT_DIR, requiredByFile);
+  if (!existsSync(path)) fail(`${name} is required by ${requiredByFile}, but ${path} does not exist`);
+  const command = new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`, "m");
+  if (!command.test(readFileSync(path, "utf8"))) {
+    fail(`${requiredByFile} no longer names ${name}: remove the CLI or restore the mention`);
+  }
+  return requiredByFile;
+}
+
+/** A new CLI note takes its purpose from the owning project's README. */
+function cliDescription(note, name, source) {
+  const dir = source.includes("/bin/") && /^(~\/|homelab-server:~\/)/.test(source)
+    ? join(HOME, source.replace(/^homelab-server:/, "").slice(2).split("/bin/")[0])
+    : "";
+  const readme = dir ? join(dir, "README.md") : "";
+  if (readme && existsSync(readme)) {
+    const description = readmeDescription(readme);
+    if (description) return description;
+  }
+  fail(`Agentic/glossary/${note}.md is missing and ${dir || source} has no README prose to describe ${name}`);
+}
+
+const clis = CLIS.map(([name, note, tagName, source, required]) => {
+  const primary = /^github:Algorant\//.test(source) || /^(~\/|homelab-server:)/.test(source);
+  if (required && primary) fail(`${name} comes from ${source} and is Algorant's own, so it takes no requiring file`);
+  if (!required && !primary) fail(`${name} is not Algorant's own; name the file that requires it`);
+  const exists = existsSync(join(NOTES_DIR, `${note}.md`));
+  return {
+    kind: "cli",
+    id: name,
+    note,
+    dir: source,
+    source,
+    tier: primary ? "primary" : "secondary",
+    tag: { name: tagName, named: true },
+    requiredBy: required ? requiredBy(name, required) : "",
+    description: exists ? "" : cliDescription(note, name, source),
+  };
+});
+
 /* ---------- notes ---------- */
 
 /* A skill and an extension can share a plain name; the skill keeps it and the
@@ -368,6 +460,11 @@ for (const entry of items) {
   if (taken) fail(`${taken.dir} and ${entry.dir} both claim Agentic/glossary/${entry.note}.md`);
   catalogue.push(entry);
 }
+for (const entry of clis) {
+  const taken = catalogue.find((other) => other.note === entry.note);
+  if (taken) fail(`the ${entry.id} CLI and ${taken.dir} both claim Agentic/glossary/${entry.note}.md`);
+  catalogue.push(entry);
+}
 
 /** The vault commands that put the catalog properties on one note. */
 function commands(entry, note, props, exists) {
@@ -378,12 +475,13 @@ function commands(entry, note, props, exists) {
   list.push(set("kind", entry.kind));
   if (!("description" in props)) list.push(set("description", entry.description, "text"));
   if (!("tags" in props)) list.push(set("tags", entry.tag.name, "list"));
-  list.push(
+  if (entry.kind === "cli") list.push(set("tier", entry.tier));
+  else list.push(
     set("files", entry.files, "number"),
     set("size", entry.kilobytes, "number"),
     set("updated", entry.updated, "date"),
-    set("source", entry.source),
   );
+  list.push(set("source", entry.source));
   if (entry.omarchy) list.push(set("omarchy", "true", "checkbox"));
   if (entry.project) list.push(set("project", entry.project));
   return list;
@@ -401,13 +499,15 @@ const planned = catalogue.map((entry) => {
 process.stdout.write(`extensions: ${extensions.length}\n`);
 process.stdout.write(`skills: ${skills.length}\n`);
 process.stdout.write(`project entries: ${projectCount} (${projectOnlyExtensions.length} extensions, ${projectSkills.length} skills)\n`);
+process.stdout.write(`CLIs: ${clis.length} (${clis.filter(({ tier }) => tier === "primary").length} primary)\n`);
 process.stdout.write(`vault: ${VAULT}\n`);
 for (const { entry, note, exists } of planned) {
-  process.stdout.write(
-    `  ${entry.kind} ${entry.id} -> ${note} (${exists ? "update" : "create"}, ${entry.source}, ` +
-      `${entry.files} files, ${entry.kilobytes} KB, ${entry.updated}, tag ${entry.tag.name}${entry.tag.named ? "" : " (default)"}` +
-      `${entry.omarchy ? ", omarchy" : ""}${entry.project ? `, project ${entry.project}` : ""})\n`,
-  );
+  const details = entry.kind === "cli"
+    ? `${entry.tier}, ${entry.source}${entry.requiredBy ? `, required by ${entry.requiredBy}` : ""}, tag ${entry.tag.name}`
+    : `${entry.source}, ${entry.files} files, ${entry.kilobytes} KB, ${entry.updated}, tag ${entry.tag.name}` +
+      `${entry.tag.named ? "" : " (default)"}${entry.omarchy ? ", omarchy" : ""}` +
+      `${entry.project ? `, project ${entry.project}` : ""}`;
+  process.stdout.write(`  ${entry.kind} ${entry.id} -> ${note} (${exists ? "update" : "create"}, ${details})\n`);
 }
 
 const created = planned.filter(({ exists }) => !exists).length;
