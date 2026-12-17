@@ -94,6 +94,14 @@ type Call = {
 
 type Item = { kind: "text"; } | { kind: "break"; } | { kind: "call"; id: string; name: string; args: unknown };
 
+/**
+ * Custom entries whose renderer draws a visible card in the transcript. Every other
+ * custom entry (pi-request-metrics, nstar-note, pi-reload bookkeeping, the quiet-mode
+ * state, model and profile records) renders nothing, so it must not split a turn's
+ * tool calls or clear Calm's working line between model rounds.
+ */
+const VISIBLE_CUSTOM_ENTRY_TYPES = new Set(["pi-model-cutover", "pi-reload-summary"]);
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
@@ -211,8 +219,12 @@ class ThreadIndex {
         items.push({ kind: "break" });
         continue;
       }
-      // The quiet-mode state entry draws nothing and is not conversation content.
-      if (entry.type === "custom" && entry.customType === QUIET_ENTRY_TYPE) continue;
+      if (entry.type === "custom") {
+        // Invisible bookkeeping entries are not conversation content: only a custom
+        // entry with a visible transcript card breaks the turn.
+        if (VISIBLE_CUSTOM_ENTRY_TYPES.has(String(entry.customType))) items.push({ kind: "break" });
+        continue;
+      }
       // Any other entry may render a card or summary with its own spacing.
       items.push({ kind: "break" });
     }
@@ -367,8 +379,11 @@ function threadLines(row: ToolRow, width: number, presentation: ThreadPresentati
   const call = index.view(id);
   if (!call) {
     // A call is constructed while its arguments stream, before Pi persists the
-    // assistant message; draw one running line rather than its full card, then
-    // hand over to the turn line as soon as the branch carries the call.
+    // assistant message. Calm draws no tool row in the thread at all: the live
+    // call appears in the working line above the editor, never here.
+    if (level === "calm") return [];
+    // Quiet draws one running line rather than its full card, then hands over to
+    // the turn line as soon as the branch carries the call.
     const pending = row.result === undefined || row.isPartial === true;
     const verdict = classifyToolResult(name, row.args, row.result, pending);
     const line = quietRowLine(theme, name, verdict, row.args);
