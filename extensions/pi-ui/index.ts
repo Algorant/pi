@@ -31,10 +31,12 @@ export default function piUi(pi: ExtensionAPI) {
   registerPastedImages(pi);
   registerImagePolicy(pi);
   registerClearScreen(pi);
-  registerUserMessageUi(pi);
   // Quiet mode is a session-only, opt-in layer over the tool rows; it owns its command
-  // and passes its controller to the tool UI so rows redraw when it toggles.
-  registerToolUi(pi, { quiet: registerQuietMode(pi) });
+  // and passes its controller to the tool UI so rows redraw when it toggles, and to the
+  // user rails so a quiet message loses its inner padding.
+  const quiet = registerQuietMode(pi);
+  registerUserMessageUi(pi, { quiet });
+  registerToolUi(pi, { quiet });
   registerPowerbar(pi);
   registerLimits(pi);
   registerWorkingMessage(pi);

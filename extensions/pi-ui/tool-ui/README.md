@@ -18,7 +18,8 @@ This is the home for the OMP-inspired, not copied, Pi tool-call presentation sch
 ```text
 tool-ui/
   index.ts               # register/export tool UI subsystem
-  quiet.ts               # opt-in quiet rows: one line, counted runs, warning/error/running rows
+  quiet.ts               # fallback quiet rows: one line, counted runs, warning/error/running rows
+  quiet-thread.ts        # the live thread patch: stacked rows, one counted line per turn, calm
   core/
     card.ts              # framed card component and boxed renderer helper
     render-cache.ts      # cross-frame render memoization for card components
@@ -76,40 +77,44 @@ Tool loadouts are per session. After this cutover start a fresh session; `/tree`
 
 ## Quiet rows
 
-`quiet.ts` is the opt-in, session-only `/quiet-mode` layer (`../quiet-mode.ts` owns the command and the
-state). While the mode is off, the wrapper draws exactly the renderer it would have drawn without it: the
-same components, slot ownership, shell and lines (verified by a cell-for-cell PTY comparison).
+`../quiet-mode.ts` owns the opt-in, session-only `/quiet-mode` state and command. `quiet-thread.ts` owns the
+thread presentation: one guarded prototype patch of Pi's own `ToolExecutionComponent.render`, which probes
+`ToolExecutionComponent.prototype.render` and `setExpanded` at load. If either seam is missing, nothing is
+patched and `quiet.ts` keeps drawing the earlier one-line rows, with one visible diagnostic and a `console.error`
+(calm degrades to quiet). Every value the patch reads — mode level, theme, session branch — is a live getter, and
+a `/reload` rebinds the patch to the new extension instance rather than leaving it on the replaced context.
 
-While it is on, a settled row draws one physical line, and Pi's global expansion (`Ctrl+O`) always draws the
-unchanged card, so nothing is replaced or lost:
+While the mode is on, a settled row draws one physical line, and Pi's global expansion (`Ctrl+O`) always draws the
+unchanged original component, so every card is one keystroke away:
 
-- **success** — `✓ Read · backups/manifest-b.json`;
-- **warning** — `! Read · backups/big.log · 1093/5000 lines`;
-- **failure** — `✗ Bash · grep -c complete backups/missing-index.json · exit 2`;
-- **running** — `● Bash · ls -l /srv/offsite/backups`;
-- **foreign renderer** — `• Probe Read · backups/manifest-a.json` (neutral, visible, never grouped).
+- **success / any tool** — one line for the whole turn: `✓ 3 tools · read · grep · ls · 18s`;
+- **warning** — `! Read · backups/big.log · 1245/5000 lines`;
+- **failure** — `✗ Bash · cat backups/missing.json · exit 1`;
+- **running** — `● 3 tools · read · grep · ls · now: ls · 14s`;
+- **question** — `ask_me`, and any result carrying a question envelope, keeps its own line instead of joining.
 
-Consecutive successful calls of the five cards pi-ui owns (`read`, `bash`, `edit`, `write`, `codemode`) collapse
-onto the first row of the run (`✓ 3 tool calls · Edit ×1 · Write ×1 · Bash ×1`); the successful siblings draw no
-lines. A warning, failure, running call, user message, assistant text, custom/inbox message or foreign tool row
-ends the run, so a summary never spans a reply or hides a state that matters. Nested codemode calls stay inside
-the codemode card and are never rows.
+The group is every tool call since the last user or custom message, whatever the tool (Pi built-in, pi-ui card,
+or another extension's card), and it spans several assistant tool rounds in one user turn. Counts are static
+template text built from the branch (`read`, `read ×2`), never model-written; the duration is the real span of the
+recorded execution windows, read at paint time, never a timer. Only failures, warnings, `ask_me` questions and
+results with a question envelope (`questions`, `questionId`) break out onto their own line; they end nothing, so
+the turn's other calls still share the one line. Nested codemode calls stay inside the codemode card.
 
-Classification uses only the result: `isError`, Pi's `details` (read `truncation.truncated`, codemode nested-call
-`status`, `parsedJson.warnings`, `cancelled`, and the same envelope fields the owner cards use) and the result
-text. It never reads a card's private model or re-derives a card's warning from guessed wording. A tool whose
-warning semantics pi-ui does not own (a card from another extension, or Pi's own default renderer) stays a
-visible one-line row with a neutral `•` and never joins a run, so an unclassified warning cannot disappear.
+`calm` draws no line for successful or running calls at all; `quiet-mode.ts` puts the current calls on Pi's
+working line above the editor (`read ✓ · grep ✓ · ls ● backups · 14s`). Failures and questions still draw their
+single row in the thread. Nothing is persisted: the group is rebuilt from `ctx.sessionManager.getBranch()`, so
+`/reload` and a resume rebuild the same line.
 
-Runs come from Pi's own session branch (`ctx.sessionManager.getBranch()`), so `/reload` and a session resume
-rebuild the same rows without any persisted render state. Each rendered row registers Pi's `context.invalidate`;
-a mode toggle redraws every row, and when a result changes a run's membership the controller redraws the affected
-rows and their siblings after the current frame (`queueMicrotask`). Rows are keyed by top-level `toolCallId`,
-cleared on `session_start`, `session_tree` and `session_shutdown`; no state outlives the session.
+Rows stack: the blank line Pi's tool component pushes above every row is removed, and one blank stays only where
+text meets the first visible tool row. A user message's rails drop their two inner blank lines, and the invisible
+`pi-ui-quiet-mode` entry renderer returns nothing at all, so the toggle costs zero rows.
 
-HTML export is unaffected: `pi --export` embeds the session and renders tool rows with Pi's own template, not
-through this interactive resolver chain, so a quiet session exports the complete rows. An export made with the
-extension loaded still succeeds and contains no quiet line or card markup.
+`quiet.ts` remains the degraded fallback and the owner of the per-tool warning classification (`isError`, Pi's
+`details`, and the result text; never a card's private model). While the thread seam owns the rows, every renderer
+this resolver wraps hands out the untouched card, so `Ctrl+O` and Pi's HTML export both carry the full stock cards.
+`pi --export` embeds the session and renders with Pi's own template for read/bash/edit/write; other cards go
+through this resolver and reach the export as their full card, never as a quiet line. An older Pi whose seam is
+missing keeps the previous one-line rows.
 
 ## Render memoization
 

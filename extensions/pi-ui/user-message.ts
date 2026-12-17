@@ -49,13 +49,15 @@ export function renderBottomRail(theme: Theme, availableWidth: number): string {
   return theme.fg(RAIL_ROLE, RAIL_GLYPH.repeat(Math.max(1, availableWidth)));
 }
 
-export function addRails(markdown: string, theme: Theme, availableWidth: number): string {
+export function addRails(markdown: string, theme: Theme, availableWidth: number, compact = false): string {
   const top = renderTopRail(theme, availableWidth);
   const bottom = renderBottomRail(theme, availableWidth);
-  return `${top}\n\n${markdown}\n\n${bottom}`;
+  // Quiet Mode drops the two inner blanks, so a user message reads as one rail,
+  // its text, and the closing rail with no padding rows.
+  return compact ? `${top}\n${markdown}\n${bottom}` : `${top}\n\n${markdown}\n\n${bottom}`;
 }
 
-export function registerUserMessageUi(pi: ExtensionAPI): void {
+export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { enabled: () => boolean } } = {}): void {
   let currentCtx: ExtensionContext | undefined;
 
   pi.on("session_start", async (_event, ctx) => {
@@ -78,6 +80,6 @@ export function registerUserMessageUi(pi: ExtensionAPI): void {
     }
     if (context.messageType !== "user") return markdown;
     const displayed = markdown.replace(ATTACHED_IMAGE_PATH_RE, "[pasted image attached]");
-    return addRails(displayed, ctx.ui.theme, context.availableWidth);
+    return addRails(displayed, ctx.ui.theme, context.availableWidth, options.quiet?.enabled() === true);
   });
 }

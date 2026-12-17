@@ -15,20 +15,18 @@ import {
 import type { ToolUiTone } from "./core/types";
 
 /**
- * Opt-in quiet tool rows (Algorant's `/quiet-mode`, herdra:task-508).
+ * Fallback quiet tool rows (Algorant's `/quiet-mode`, herdra:task-508).
  *
- * While the mode is on, a settled tool row draws one physical line: `✓` success,
- * `!` warning, `✗` failure, `●` still running. Consecutive successful calls of the
- * five cards pi-ui owns (`read`, `bash`, `edit`, `write`, `codemode`) collapse onto
- * the first row of the run (`✓ 3 tool calls · Read ×2 · Bash ×1`); the successful
- * siblings draw no lines. Pi's global expansion (`options.expanded` / Ctrl+O) always
- * draws the unchanged card, so the full details stay one keystroke away and are
- * never replaced in the session.
+ * `./quiet-thread.ts` owns the current thread presentation (stacked rows, one
+ * counted line per user turn for every tool, calm). This module is what draws a
+ * row when that patch is missing or has degraded: while the mode is on, a settled
+ * row draws one physical line (`✓` success, `!` warning, `✗` failure, `●` running),
+ * and consecutive successes of the five cards pi-ui owns collapse onto the first
+ * row of the run. Pi's global expansion (`options.expanded` / Ctrl+O) always draws
+ * the unchanged card. Classification lives here and is shared by both layers.
  *
- * Warning, failure and running rows are always their own visible row and end a run.
- * A tool whose card warning semantics pi-ui does not own stays a one-line row that
- * is never hidden or counted (its neutral `•` line is visible; expansion shows the
- * card), so an unclassified warning can never disappear.
+ * While the thread seam owns the rows, this wrapper always hands out the untouched
+ * card, so Ctrl+O and HTML export keep the full stock output.
  *
  * Nothing is persisted here: grouping is rebuilt from Pi's own session branch, and
  * `/reload` therefore rebuilds the same rows. The mode itself is owned by
@@ -43,6 +41,9 @@ const QUIET_TOOLS = new Set(["read", "bash", "edit", "write", "codemode"]);
 
 export type QuietKind = "success" | "warning" | "error" | "running" | "opaque";
 export type QuietVerdict = { kind: QuietKind; reason?: string };
+
+/** The mode's three levels: off, one line per turn, and Calm (no thread tool rows). */
+export type QuietLevel = "off" | "quiet" | "calm";
 
 /** `true` when quiet mode may collapse and group this tool's rows. */
 export function isQuietTool(name: string): boolean {
@@ -214,7 +215,7 @@ function toneFor(kind: QuietKind): ToolUiTone {
 }
 
 /** One short, single-line target for a row, from the call arguments only. */
-function rowTarget(name: string, args: unknown): string {
+export function quietRowTarget(name: string, args: unknown): string {
   const values = record(args);
   if (!values) return "";
   if (name === "bash") return string(values.command);
@@ -228,7 +229,7 @@ function rowTarget(name: string, args: unknown): string {
 
 /** One compact line: glyph, tool name, its own short target, then the state reason. */
 export function quietRowLine(theme: Theme, name: string, verdict: QuietVerdict, args: unknown): string {
-  const target = truncatePlain(terminalSafeLine(rowTarget(name, args)), 96);
+  const target = truncatePlain(terminalSafeLine(quietRowTarget(name, args)), 96);
   const reason = truncatePlain(terminalSafeLine(verdict.reason ?? ""), 72);
   const parts = [`${statusIcon(theme, toneFor(verdict.kind))} ${toolName(theme, quietToolLabel(name))}`];
   if (target) parts.push(theme.fg("muted", `· ${target}`));
@@ -365,7 +366,12 @@ type QuietRow = { invalidate: () => void; signature: string };
  * `toolCallId` and cleared on every session lifecycle event; no row state is kept.
  */
 export class QuietModeController {
+  private levelValue: QuietLevel = "off";
   private on = false;
+  // True while the guarded thread seam owns the transcript rows: the renderer
+  // wrapper then always hands out the untouched card (Ctrl+O, HTML export),
+  // because it no longer decides what the thread draws.
+  private seamOwned = false;
   private branch: () => BranchEntry[] = () => [];
   private readonly rows = new Map<string, QuietRow>();
   private readonly index = new QuietIndex(() => this.branch());
@@ -375,8 +381,25 @@ export class QuietModeController {
     return this.on;
   }
 
+  level(): QuietLevel {
+    return this.levelValue;
+  }
+
+  setLevel(level: QuietLevel): void {
+    this.levelValue = level;
+    this.on = level !== "off";
+  }
+
   setEnabled(on: boolean): void {
-    this.on = on;
+    this.setLevel(on ? "quiet" : "off");
+  }
+
+  threadOwned(): boolean {
+    return this.seamOwned;
+  }
+
+  setThreadOwned(owned: boolean): void {
+    this.seamOwned = owned;
   }
 
   /** Point the group index at the active session branch, keeping rendered rows for a redraw. */
@@ -467,6 +490,10 @@ class QuietSlot implements Component {
   render(width: number): string[] {
     const inner = this.role === "call" ? this.state.quietCall : this.state.quietResultComp;
     const card = (): string[] => (inner ? [...inner.render(width)] : []);
+    // The thread seam chooses the thread lines and hides rows; this wrapper must
+    // not collapse anything it does not own. Pi's HTML export calls these same
+    // renderers with expanded false/true, so the full card reaches the export.
+    if (this.mode.threadOwned()) return card();
     if (!this.mode.enabled() || width <= 0) return card();
     const expanded = Boolean(this.state.quietOptions?.expanded || this.state.quietContext?.expanded);
     if (expanded) return card();
