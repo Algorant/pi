@@ -317,8 +317,8 @@ export function registerPowerbar(pi: ExtensionAPI) {
 				const planInfo = Array.isArray(raw) ? {} : planInfoOf(raw);
 				const limits: LimitState = { status: "ready", windows, ...(planType ? { planType } : {}), ...planInfo, fetchedAt };
 				limitsByProvider.set(provider, limits);
-				// The cache is shared with /limits: keep the balance and money rows a provider reads.
-				const extra = Array.isArray(raw) ? {} : { money: raw.money, balance: raw.balance };
+				// The cache is shared with /limits: keep the balance, money and reset rows a provider reads.
+				const extra = Array.isArray(raw) ? {} : { money: raw.money, balance: raw.balance, resets: raw.resets };
 				writeCachedLimits(provider, { windows, ...extra, ...(planType ? { planType } : {}), ...planInfo });
 			},
 			{ signal: controller.signal },

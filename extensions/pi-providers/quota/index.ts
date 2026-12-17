@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { BalanceInfo, MoneyLine, ProviderLimits, RateWindow, UsageProvider } from "./quota-service.ts";
+import type { BalanceInfo, MoneyLine, ProviderLimits, RateWindow, ResetCredits, UsageProvider } from "./quota-service.ts";
 import { CACHE_TTL_MS, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchRadiusLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, planInfoOf, readCachedLimits, refreshLimitsProvider, writeCachedLimits } from "./quota-service.ts";
 import { isCodexLoginNeeded } from "./codex-auth.ts";
 import { fetchAntigravityLimits } from "../antigravity/quota.ts";
@@ -40,6 +40,7 @@ export type ProviderView = {
   planError?: string;
   money?: MoneyLine[];
   balance?: BalanceInfo;
+  resets?: ResetCredits;
   fetchedAt?: number;
   /** The fetch failed because the limits-owned OpenAI sign-in is missing. */
   loginNeeded?: boolean;
@@ -107,6 +108,7 @@ export class LimitsController {
         ...planInfoOf(cached),
         money: cached?.money ?? [],
         balance: cached?.balance,
+        resets: cached?.resets,
         fetchedAt: cached?.fetchedAt,
         retryAt: (cached as ReturnType<typeof readCachedLimits>)?.retryAt,
         retrySource: (cached as ReturnType<typeof readCachedLimits>)?.retrySource,
@@ -144,13 +146,13 @@ export class LimitsController {
           () => fetcher(controller.signal),
           (raw, fetchedAt) => {
             // Codex Spark windows are omitted for the same reason as in the powerbar.
-            const { windows, money, balance, planType } = Array.isArray(raw)
-              ? { windows: filterPowerbarWindows(raw), money: [], balance: undefined, planType: undefined }
-              : { windows: filterPowerbarWindows(raw.windows), money: raw.money ?? [], balance: raw.balance, planType: provider === "openai" ? raw.planType : undefined };
+            const { windows, money, balance, resets, planType } = Array.isArray(raw)
+              ? { windows: filterPowerbarWindows(raw), money: [], balance: undefined, resets: undefined, planType: undefined }
+              : { windows: filterPowerbarWindows(raw.windows), money: raw.money ?? [], balance: raw.balance, resets: raw.resets, planType: provider === "openai" ? raw.planType : undefined };
             const planInfo = Array.isArray(raw) ? {} : planInfoOf(raw);
             if (controller.signal.aborted) return;
-            this.views.set(provider, { provider, status: "ready", windows, money, balance, ...(planType ? { planType } : {}), ...planInfo, fetchedAt });
-            writeCache(provider, { windows, money, balance, ...(planType ? { planType } : {}), ...planInfo });
+            this.views.set(provider, { provider, status: "ready", windows, money, balance, resets, ...(planType ? { planType } : {}), ...planInfo, fetchedAt });
+            writeCache(provider, { windows, money, balance, ...(resets ? { resets } : {}), ...(planType ? { planType } : {}), ...planInfo });
           },
           { maxAgeMs: this.deps.maxAgeMs, force: provider === this.deps.forceProvider, now, signal: controller.signal },
         );
@@ -163,8 +165,8 @@ export class LimitsController {
           const contention = error instanceof LimitsRefreshContentionError;
           const cache = blocked || cached ? error.cache : readCachedLimits(provider);
           const base = loginNeeded
-            ? { provider, windows: [], money: [], fetchedAt: undefined, balance: undefined }
-            : cache ? { ...previous, windows: cache.windows, fetchedAt: cache.fetchedAt, money: cache.money ?? [], balance: cache.balance } : previous;
+            ? { provider, windows: [], money: [], fetchedAt: undefined, balance: undefined, resets: undefined }
+            : cache ? { ...previous, windows: cache.windows, fetchedAt: cache.fetchedAt, money: cache.money ?? [], balance: cache.balance, resets: cache.resets } : previous;
           this.views.set(provider, {
             ...base,
             provider,

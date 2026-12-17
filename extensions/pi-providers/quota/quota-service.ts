@@ -40,6 +40,11 @@ export type LimitState = {
 export type MoneyLine = { label: string; text: string };
 /** A meter that always means consumed (B1), carrying an explicit money detail. */
 export type BalanceInfo = { usedPercent: number; detail: string };
+/**
+ * Plan reset grants a provider reports as still available: how many, and the
+ * soonest expiry of the counted ones. Grant ids and grant details stay out.
+ */
+export type ResetCredits = { available: number; until?: string };
 export const OPENAI_PLAN_TYPES = ["prolite"] as const;
 export type OpenAIPlanType = (typeof OPENAI_PLAN_TYPES)[number];
 
@@ -50,7 +55,7 @@ export function parseOpenAIPlanType(value: unknown): OpenAIPlanType | undefined 
 }
 
 /** Everything `/limits` renders for one provider. */
-export type ProviderLimits = { windows: RateWindow[]; money?: MoneyLine[]; balance?: BalanceInfo; planType?: OpenAIPlanType } & PlanInfo;
+export type ProviderLimits = { windows: RateWindow[]; money?: MoneyLine[]; balance?: BalanceInfo; resets?: ResetCredits; planType?: OpenAIPlanType } & PlanInfo;
 
 /**
  * The Claude / Grok plan label is its own read with its own status: `plan` is the
@@ -344,7 +349,17 @@ export function currentWindowUsage(windows: readonly RateWindow[], label: "Week"
 	return { usedPercent: week.usedPercent, resetDescription: formatReset(new Date(resetAt)) };
 }
 
-export function readCachedLimits(provider: string): (LimitState & Pick<ProviderLimits, "money" | "balance" | "planType">) | undefined {
+/** A stored reset figure is used only when it still carries a real count. */
+function resetCreditsOf(value: unknown): ResetCredits | undefined {
+	if (!value || typeof value !== "object") return undefined;
+	const available = nonNegative((value as { available?: unknown }).available);
+	if (available === undefined) return undefined;
+	const until = (value as { until?: unknown }).until;
+	const expiresAt = typeof until === "string" ? Date.parse(until) : NaN;
+	return { available, ...(Number.isFinite(expiresAt) ? { until: new Date(expiresAt).toISOString() } : {}) };
+}
+
+export function readCachedLimits(provider: string): (LimitState & Pick<ProviderLimits, "money" | "balance" | "planType" | "resets">) | undefined {
 	try {
 		const cachePath = CACHE_PATHS[provider];
 		if (!cachePath || !existsSync(cachePath)) return undefined;
@@ -356,6 +371,7 @@ export function readCachedLimits(provider: string): (LimitState & Pick<ProviderL
 			windows: parsed.windows,
 			money: Array.isArray(parsed.money) ? parsed.money : undefined,
 			balance: parsed.balance && typeof parsed.balance === "object" ? parsed.balance : undefined,
+			resets: resetCreditsOf(parsed.resets),
 			...(planType ? { planType } : {}),
 			...planFieldsFor(provider, parsed),
 			fetchedAt: typeof parsed.fetchedAt === "number" ? parsed.fetchedAt : undefined,
@@ -390,9 +406,9 @@ export function writeCachedLimits(provider: string, data: ProviderLimits): void 
 		const deadline = current?.retryAt !== undefined && current.retryAt > Date.now()
 			? { retryAt: current.retryAt, retrySource: current.retrySource }
 			: {};
-		const { windows, money, balance } = data;
+		const { windows, money, balance, resets } = data;
 		const planType = provider === "openai" ? parseOpenAIPlanType(data.planType) : undefined;
-		writeCacheFile(provider, { fetchedAt: Date.now(), windows, money, balance, ...(planType ? { planType } : {}), ...planFieldsFor(provider, data), ...deadline });
+		writeCacheFile(provider, { fetchedAt: Date.now(), windows, money, balance, ...(resets ? { resets } : {}), ...(planType ? { planType } : {}), ...planFieldsFor(provider, data), ...deadline });
 	} catch {
 		// Cache failures should not affect the UI.
 	}
@@ -413,6 +429,7 @@ export function reserveLimitsAttempt(provider: string, attemptedAt = Date.now())
 		windows: current?.windows ?? [],
 		money: current?.money,
 		balance: current?.balance,
+		...(current?.resets ? { resets: current.resets } : {}),
 		...(provider === "openai" && current?.planType ? { planType: current.planType } : {}),
 		...planFieldsFor(provider, current),
 		attemptedAt: Math.max(current?.attemptedAt ?? 0, attemptedAt),
@@ -433,6 +450,7 @@ function recordLimitsFailure(provider: string, failedAt: number, deadline: { ret
 		windows: current?.windows ?? [],
 		money: current?.money,
 		balance: current?.balance,
+		...(current?.resets ? { resets: current.resets } : {}),
 		...(provider === "openai" && current?.planType ? { planType: current.planType } : {}),
 		...planFieldsFor(provider, current),
 		attemptedAt: Math.max(current?.attemptedAt ?? 0, failedAt),
@@ -595,6 +613,19 @@ async function clearCachedLimits(provider: string): Promise<void> {
 	}
 }
 
+/**
+ * The Codex plan reports its reset grants inline in the usage reply as
+ * `available_count` (this account reports `applicable_available_count` the same),
+ * so the count costs no second request. No end date travels there and the
+ * separate credits endpoint returns an empty list on this account, so `until`
+ * stays absent rather than guessed.
+ */
+function mapCodexResets(value: unknown): ResetCredits | undefined {
+	if (!value || typeof value !== "object") return undefined;
+	const available = nonNegative((value as { available_count?: unknown }).available_count);
+	return available === undefined ? undefined : { available };
+}
+
 export async function fetchCodexPlanLimits(signal?: AbortSignal): Promise<ProviderLimits> {
 	try {
 		return await fetchCodexLimitsOnce(signal);
@@ -626,6 +657,7 @@ async function fetchCodexLimitsOnce(signal?: AbortSignal): Promise<ProviderLimit
 			plan_type?: unknown;
 			rate_limit?: unknown;
 			additional_rate_limits?: Array<{ limit_name?: string; metered_feature?: string; rate_limit?: unknown }>;
+			rate_limit_reset_credits?: unknown;
 		};
 		const windows: RateWindow[] = [];
 		addRateWindows(windows, data.rate_limit);
@@ -640,7 +672,8 @@ async function fetchCodexLimitsOnce(signal?: AbortSignal): Promise<ProviderLimit
 			}
 		}
 		const planType = parseOpenAIPlanType(data.plan_type);
-		return { windows, ...(planType ? { planType } : {}) };
+		const resets = mapCodexResets(data.rate_limit_reset_credits);
+		return { windows, ...(resets ? { resets } : {}), ...(planType ? { planType } : {}) };
 	} finally {
 		clearTimeout(timeout);
 		signal?.removeEventListener("abort", abort);
@@ -665,6 +698,20 @@ export type AnthropicUsageResponse = {
 	seven_day_opus?: AnthropicUsageWindow | null;
 	seven_day_sonnet?: AnthropicUsageWindow | null;
 	limits?: AnthropicUsageLimit[];
+	cedar_ember?: AnthropicCedarEmber | null;
+};
+
+/** One reset grant; only the fields the resets count needs. */
+type AnthropicResetGrant = {
+	resets_left?: unknown;
+	ends_at?: unknown;
+	paused?: unknown;
+	usable_now?: unknown;
+};
+
+type AnthropicCedarEmber = {
+	eligible?: unknown;
+	grants?: unknown;
 };
 
 function addAnthropicWindow(windows: RateWindow[], label: string, value: AnthropicUsageWindow | null | undefined): void {
@@ -700,6 +747,31 @@ export function mapAnthropicUsage(data: AnthropicUsageResponse): RateWindow[] {
 		}
 	}
 	return windows;
+}
+
+/**
+ * Reset grants the Claude plan reports (`cedar_ember`). Only a usable grant
+ * counts: `cedar_ember.eligible` is true, the grant is not `paused`, its
+ * `usable_now` is true and it has `resets_left` above zero; `until` is the
+ * soonest `ends_at` among those counted grants. A reply with no `cedar_ember`
+ * (the endpoint answers null to any other client identity) or `eligible:false`
+ * reports nothing at all, never a zero; an eligible reply with no usable grant
+ * reports the real 0.
+ */
+export function mapAnthropicResets(data: AnthropicUsageResponse): ResetCredits | undefined {
+	const cedar = data.cedar_ember;
+	if (!cedar || typeof cedar !== "object" || cedar.eligible !== true || !Array.isArray(cedar.grants)) return undefined;
+	let available = 0;
+	let until: number | undefined;
+	for (const grant of cedar.grants as AnthropicResetGrant[]) {
+		if (!grant || typeof grant !== "object" || grant.paused === true || grant.usable_now !== true) continue;
+		const resetsLeft = nonNegative(grant.resets_left);
+		if (resetsLeft === undefined || resetsLeft === 0) continue;
+		available += resetsLeft;
+		const endsAt = typeof grant.ends_at === "string" ? Date.parse(grant.ends_at) : NaN;
+		if (Number.isFinite(endsAt) && (until === undefined || endsAt < until)) until = endsAt;
+	}
+	return { available, ...(until === undefined ? {} : { until: new Date(until).toISOString() }) };
 }
 
 function nonNegative(value: unknown): number | undefined {
@@ -877,16 +949,17 @@ function ensureClaudeCodeVersion(): Promise<void> {
 }
 
 /**
- * Awaited rather than sync: a bad User-Agent lands in an aggressively
+ * The plan endpoints answer `cedar_ember` (the reset grants) only to the Claude
+ * CLI identity; `claude-code/<v>` gets null there, live-verified. Awaited rather
+ * than sync: a bad User-Agent lands in an aggressively
  * rate-limited bucket, so the very first request should not ship `unknown`
  * when a real version is cheaply available. Resolution is async and never
  * blocks the event loop.
  */
 async function getAnthropicUserAgent(): Promise<string> {
 	const configuredVersion = process.env.CLAUDE_CODE_VERSION?.trim();
-	if (configuredVersion) return `claude-code/${configuredVersion}`;
-	if (!cachedClaudeCodeVersion) await ensureClaudeCodeVersion();
-	return `claude-code/${cachedClaudeCodeVersion || "unknown"}`;
+	if (!configuredVersion && !cachedClaudeCodeVersion) await ensureClaudeCodeVersion();
+	return `claude-cli/${configuredVersion || cachedClaudeCodeVersion || "unknown"} (external, cli)`;
 }
 
 /** Whether the plan label needs a read now: missing or past 6h, and not retried within an hour of a failure. */
@@ -940,7 +1013,7 @@ export async function fetchAnthropicLimits(signal?: AbortSignal): Promise<Provid
 	else signal?.addEventListener("abort", abort, { once: true });
 	const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
 	try {
-		const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
+		const res = await fetch("https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1", {
 			method: "GET",
 			headers: {
 				Authorization: `Bearer ${accessToken}`,
@@ -951,7 +1024,9 @@ export async function fetchAnthropicLimits(signal?: AbortSignal): Promise<Provid
 			signal: controller.signal,
 		});
 		if (!res.ok) throw createUsageHttpError(res);
-		const windows = mapAnthropicUsage(await res.json() as AnthropicUsageResponse);
+		const data = await res.json() as AnthropicUsageResponse;
+		const windows = mapAnthropicUsage(data);
+		const resets = mapAnthropicResets(data);
 		const plan = await resolvePlan("anthropic", async () => mapAnthropicPlan(await getJson("https://api.anthropic.com/api/oauth/profile", {
 			method: "GET",
 			headers: {
@@ -961,7 +1036,7 @@ export async function fetchAnthropicLimits(signal?: AbortSignal): Promise<Provid
 				"Content-Type": "application/json",
 			},
 		}, controller.signal)));
-		return { windows, ...plan };
+		return { windows, ...(resets ? { resets } : {}), ...plan };
 	} finally {
 		clearTimeout(timeout);
 	}

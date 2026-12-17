@@ -210,6 +210,7 @@ const providers: LimitsProviderReading[] = configured.map((provider) => {
     ...((provider === "anthropic" || provider === "xai" || provider === "radius") ? planRow(source) : {}),
     ...(source.money?.length ? { money: source.money } : {}),
     ...(source.balance ? { balance: source.balance } : {}),
+    ...(source.resets ? { resets: source.resets } : {}),
     ...(status === "error" && loginNeeded ? { error: LIMITS_LOGIN_HINT } : status === "error" && failureText ? { error: failureText } : {}),
   };
 });
