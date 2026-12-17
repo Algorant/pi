@@ -357,9 +357,14 @@ function propertyProblem(edits: PropertyEdit[], values: PropertyValues): string 
 	return undefined;
 }
 
+// processFrontMatter is a silent no-op on a TFile whose extension is not md (a note created without the .md suffix is
+// attached as plain text), so name that cause instead of reporting a property that "did not take".
+const MARKDOWN_GUARD = "if(f.extension!=='md')throw new Error('Not a markdown note (extension is '+JSON.stringify(f.extension)+'): '+p.path+' — rename it with the .md suffix in Obsidian, then retry.');";
+
 // Runs inside Obsidian; no backslashes (see header). Sets or removes each property through processFrontMatter.
 const SET_PROPERTIES_BODY = [
 	"const f=app.vault.getFileByPath(p.path);if(!f)throw new Error('File not found: '+p.path);",
+	MARKDOWN_GUARD,
 	"await app.fileManager.processFrontMatter(f,fm=>{for(const e of p.edits){",
 	"if(e.value===null)delete fm[e.name];else fm[e.name]=e.value;}});",
 	"const t=await app.vault.read(f);const lines=t.split(String.fromCharCode(10));const set={};",
@@ -380,6 +385,7 @@ const READ_PROPERTIES_BODY = [
 const SET_PROPERTIES_BATCH_BODY = [
 	"const out=[];for(const u of p.units){const r={values:{}};",
 	"try{const f=app.vault.getFileByPath(u.path);if(!f)throw new Error('File not found: '+u.path);",
+	"if(f.extension!=='md')throw new Error('Not a markdown note (extension is '+JSON.stringify(f.extension)+'): '+u.path+' — rename it with the .md suffix in Obsidian, then retry.');",
 	"await app.fileManager.processFrontMatter(f,fm=>{for(const e of u.edits){",
 	"if(e.value===null)delete fm[e.name];else fm[e.name]=e.value;}});",
 	"const t=await app.vault.read(f);const lines=t.split(String.fromCharCode(10));const set={};",
