@@ -247,19 +247,20 @@ Run from the project root, through fnox so `PGPASSWORD` is injected. Exit 0 ok, 
 
 **Order matters:** store the Proton item first, verify it, and only then add `[secrets.PGPASSWORD]` to the project's `fnox.toml`. With `if_missing = "error"`, a reference to a missing item breaks every fnox command in the project (ffsync's `just sync` and `just dev` broke).
 
-After homelab-server creates the database, the role password exists only on homelab-server. Algorant stores it in Proton with the reviewed template [scripts/store-pg-password.sh](scripts/store-pg-password.sh): it reads the role file over ssh, strips the trailing newline, and gives the value to `pass-cli` on stdin without echo. Follow the `scriptify` skill: copy the template unchanged into a fresh `mktemp -d` directory (mode 0700), hand it over, verify with `fnox exec -- dbs status`, then delete the directory. Rotation (`postgres.py rotate <project>` by homelab-server) is the same script; it replaces the item. Read the Secrets section above for the surrounding rules.
+After homelab-server creates the database, the role password exists only on homelab-server. Algorant stores it in Proton with the reviewed template [scripts/store-pg-password.sh](scripts/store-pg-password.sh): it reads the role file over ssh, strips the trailing newline, and gives the value to `pass-cli` on stdin without echo. Follow the `scriptify` skill: copy the template unchanged into a fresh private directory on disk — `install -d -m 700 "$HOME/.local/state/scriptify"`, then `mktemp -d "$HOME/.local/state/scriptify/store-pg-password.XXXXXXXX"` — never the job's `$TMPDIR`, which is removed when that job ends. Hand it over, verify with `fnox exec -- dbs status`, and delete the directory only after the runner finished and that check passed. Rotation (`postgres.py rotate <project>` by homelab-server) is the same script; it replaces the item. Read the Secrets section above for the surrounding rules.
 
 - **Native HC** (`HC_TERMINAL_ID` set): the `scriptify` tool runs a script without arguments, so add an executable launcher beside the copy and hand that over. The exit code arrives in your inbox.
 
   ```sh
   project=<project>   # the dbs.toml project, e.g. codeparse
-  dir=$(mktemp -d)
+  install -d -m 700 "$HOME/.local/state/scriptify"
+  dir=$(mktemp -d "$HOME/.local/state/scriptify/store-pg-password.XXXXXXXX")
   install -m 0700 ~/.pi/agent/skills/utils/scripts/store-pg-password.sh "$dir/"
   printf '#!/usr/bin/env bash\nexec bash %q %q\n' "$dir/store-pg-password.sh" "$project" > "$dir/run.sh"
-  chmod 0700 "$dir/run.sh" && echo "$dir/run.sh"
+  chmod 0700 "$dir/run.sh" && printf '%s\n' "$dir/run.sh"
   ```
 
-  Then call `scriptify script_path=<dir>/run.sh reason="operator-only Proton Pass write of the <project> role password"`.
+  Then call `scriptify script_path=<the absolute path it printed> reason="operator-only Proton Pass write of the <project> role password"`: the tool takes a path, so a literal `~` or `$HOME` in the argument is not expanded.
 
 ### Rules
 

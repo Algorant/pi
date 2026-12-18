@@ -67,7 +67,7 @@ GH_TOKEN=$(ask_secret "GitHub token") || on_prompt_rc $?
 
 ## Interactive UI
 
-Start from [`sample.sh`](sample.sh) in this skill directory for script structure and a harmless demo; the Scriptify runner loads `theme.sh` automatically for bash handoff scripts. Call `banner`, `ok`, `step`, `danger`, `confirm`, `pick_*`, `ask`, `ask_secret`, `run`, and `summary` directly—do not copy the theme or waiting-signal blocks. The script stays self-contained in its actions: never `source` a dotfile from a handoff script. A reviewed template for one recurring operator handoff, storing a project's Postgres role password as a Proton item, lives in the `utils` skill's Databases section (`agent/skills/utils/scripts/store-pg-password.sh`).
+Start from [`sample.sh`](sample.sh) in this skill directory for script structure and a harmless demo; under HC the Scriptify runner loads `theme.sh` automatically for bash handoff scripts, so you call `banner`, `ok`, `step`, `danger`, `confirm`, `pick_*`, `ask`, `ask_secret`, `run`, and `summary` directly—never copy the theme or waiting-signal blocks. A handoff script that must also work when run plainly, as in the without-HC path, sources the `theme.sh` copy beside it, exactly as `sample.sh` does. The script stays self-contained in its actions: never `source` a dotfile from a handoff script. A reviewed template for one recurring operator handoff, storing a project's Postgres role password as a Proton item, lives in the `utils` skill's Databases section (`agent/skills/utils/scripts/store-pg-password.sh`).
 
 Gum is optional decoration, never a requirement. When a qualifying real terminal is in front of a person, gum makes banners, confirmations, menus, spinners, and status lines pleasant. Otherwise the automatically loaded helpers use plain `printf` / `read` fallbacks. Set `SCRIPTIFY_PLAIN=1` to request those plain fallbacks even in a terminal. Never install gum from the script: it comes with Omarchy as a system package (`/usr/bin/gum`, not a mise tool), so `command -v gum` is the whole check. Do not add glow, a `%` progress bar (gum has no progress command; measurable progress stays plain bash), or a compiled Charm helper.
 
@@ -168,7 +168,17 @@ When decorating inside a frame, gum drops color from anything captured with `$(.
 
 ## Placement and execution
 
-For a one-time user-run handoff, write to `$(mktemp -d)` or a clear named path under `/tmp`. Make it executable. If Algorant requests a lasting user-run utility, put it in the repository's established script location instead.
+For a one-time user-run handoff, give it a fresh private directory on disk, outside job scratch, and keep that directory until the run has finished and its effect is verified. The script is the file you wrote while drafting the handoff — keep it in the checkout or another private draft path, never `/tmp` — and it travels with the skill's own theme file:
+
+```sh
+install -d -m 700 "$HOME/.local/state/scriptify"
+dir=$(mktemp -d "$HOME/.local/state/scriptify/deploy-access.XXXXXXXX")
+cp /path/to/the/setup-deploy-key.sh "$HOME/.pi/agent/skills/scriptify/theme.sh" "$dir/"
+chmod 0700 "$dir/setup-deploy-key.sh"
+printf '%s\n' "$dir/setup-deploy-key.sh"   # /home/algorant/.local/state/scriptify/deploy-access.Ab12Cd34/setup-deploy-key.sh
+```
+
+Copy `$HOME/.pi/agent/skills/scriptify/theme.sh` beside any script that uses the helpers: the runner preloads that same file, and the script then works when run plainly too. Never `/tmp` (RAM) or an agent's `$TMPDIR`, which is removed when that job ends, so the file could vanish before he runs it. The `scriptify` tool takes a path, not a shell word, so pass the absolute path it printed — a literal `~` or `$HOME` in that argument is not expanded. Delete the directory only after the outcome arrives and the effect is verified. If Algorant requests a lasting user-run utility, put it in the repository's established script location instead.
 
 ### Native HC: the scriptify tool
 
@@ -196,7 +206,8 @@ Algorant asks for deploy access configured on their machine using a key that mus
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The Scriptify runner loads theme.sh; call its helpers directly.
+# theme.sh supplies the helpers; the runner also preloads it, and this copy sits beside it.
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/theme.sh"
 
 KEY="$HOME/.ssh/id_ed25519_deploy"
 HOST_ALIAS="deploy"
@@ -254,14 +265,14 @@ summary ok "Deploy access ready" "Verify with: ssh $HOST_ALIAS"
 exit 0
 ```
 
-Under HC, launched with `scriptify script_path=/tmp/tmp.8fJx2a/setup-deploy-key.sh reason="operator-only host password and personal deploy key"` and handed off as:
+Under HC, launched with `scriptify script_path=/home/algorant/.local/state/scriptify/deploy-access.Ab12Cd34/setup-deploy-key.sh reason="operator-only host password and personal deploy key"` (the absolute path printed above; `~` is not expanded in the tool argument) and handed off as:
 
 > The Scriptify window is open and the script has started. It first asks you to confirm, then ask for your password on the server. Its exit code comes back to me and I'll check the result.
 
 Without HC, give the command itself and ask Algorant to say when it's done:
 
 > ```
-> bash /tmp/tmp.8fJx2a/setup-deploy-key.sh
+> bash /home/algorant/.local/state/scriptify/deploy-access.Ab12Cd34/setup-deploy-key.sh
 > ```
 
 Note what the script does that a pasted command list cannot: it states up front everything it will touch, it checks for an existing key instead of overwriting one, it stops cleanly if `ssh-copy-id` is missing, it does not duplicate the config block on a second run, and it fails with a readable message if the password is wrong.

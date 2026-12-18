@@ -17,10 +17,13 @@
 # Role password files end with a newline. Anything that sends the raw bytes onward must
 # strip it first (`tr -d '\n'`); this script does.
 #
-# Use: copy this file into a mode-0700 `mktemp -d` directory (do not edit it), hand it
-# over as the utils skill's dbs Operator step says, then delete the directory. The
-# scriptify tool runs a launcher that execs `bash <copy> <project>` and
-# reports the exit code itself.
+# Use: copy this file unchanged into a fresh private directory on disk —
+#   install -d -m 700 "$HOME/.local/state/scriptify"
+#   dir=$(mktemp -d "$HOME/.local/state/scriptify/store-pg-password.XXXXXXXX")
+# — never an agent's $TMPDIR, which is removed when that job ends. Hand it over as the
+# utils skill's dbs Operator step says, and delete that directory only after the runner
+# finished and the result is verified. The scriptify tool runs a launcher that execs
+# `bash <copy> <project>` and reports the exit code itself.
 set -euo pipefail
 
 # ── Exit: one closing box ─────────────────────────────────────────────────────

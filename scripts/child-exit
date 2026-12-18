@@ -7,15 +7,163 @@
 # 429/rate-limit cause. The durable inbox log decides "reported";
 # when that can't be decided the notice is sent anyway. No watcher, no registry.
 #   hc run --bg --rm --no-notify --name build -- ~/.pi/agent/scripts/child-exit cargo build
+#
+# Disk scratch. Before the command runs, child-exit gives the job its own directory on disk,
+# /var/tmp/agents/<hc name>, exported as TMPDIR to the child and everything it starts:
+#   - It needs a terminal it can read and a name (HC_TERMINAL_ID, HC_TERMINAL_SOCKET, and
+#     `hc get`; every launch path passes --name). An unnamed or unreadable terminal is
+#     refused rather than left to work on RAM-backed /tmp.
+#   - /var/tmp/agents and the job directory are ours: a real directory, owned by this user,
+#     never writable by group or others (the shared root may already exist readable, e.g. 755)
+#     and never a symlink. A racing first job may create the root; it is only verified, not
+#     fixed up.
+#   - The job directory is created exclusively with mode 0700, so one that already exists is
+#     another job's scratch — or an orphan left by a hard loss — and is refused untouched,
+#     never reused and never removed.
+#   - The job holds a directory fd on its own directory for its whole life (fd 9, inherited
+#     by the child), so an owner cleanup can see a live job through /proc when name matching
+#     fails. No lock, no watcher, no registry.
+#   - Nothing it has not removed by the rules below is ever deleted: a directory that is not
+#     provably this job's own, at this job's own path, is left in place.
+#   - At exit it removes that directory only when `hc get` still succeeds for this terminal,
+#     that record is this job's own (same address and name), its keep is a real boolean false,
+#     and the fd's device+inode still equal the entry at that path (no symlink following, so a
+#     replacement is never deleted). A kept terminal, an unreadable record, a failed lookup,
+#     a changed identity or any doubt retains it and prints the path.
+#   - Refusal prints one line, exits 78 before the command runs, and still sends the exit
+#     notice when the terminal can be read.
+#   - A disposable proof inside an hc-test scratch core (session `test-*` with its socket under
+#     the scratch root) passes CHILD_EXIT_SCRATCH=off in the environment it gives the child, so
+#     it keeps that TMPDIR and touches nothing; anywhere else that value is ignored and noted,
+#     and CHILD_EXIT_SCRATCH=on deliberately takes scratch.
 set -u
 since=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
+here=$(dirname "$(readlink -f "$0")")
 how=""
-# hc kill hangs up the whole terminal: note it, let the child end, then report.
+scratch=          # the job directory this run created; empty when there is none
+scratch_id=       # its device:inode, read from the held fd
+scratch_name=     # this job's hc name, which the directory belongs to
+orig_tmpdir=      # TMPDIR as inherited
+orig_tmpdir_set=0 # 1 when the caller set TMPDIR at all
+own_tmpdir=0      # 1 when TMPDIR was replaced for this run
+
+notify() {  # notify <exit text>: one inbox result to the owner unless the child reported
+  trap '' HUP TERM
+  bun "$here/inbox" exited "$since" "$1" >&2
+}
+
+refuse() {  # refuse <reason>: never run the command
+  trap '' HUP TERM
+  printf 'child-exit: refusing to run: %s\n' "$1" >&2
+  if [ -n "${HC_TERMINAL_ID-}" ] && [ -n "${HC_TERMINAL_SOCKET-}" ]; then notify "exit 78"; fi
+  exit 78
+}
+
+field() {  # field <record json> <key>: one top-level field, empty when unreadable
+  (cd / && printf '%s' "$1" | bun -e 'const key = process.argv[1]; const r = JSON.parse(await Bun.stdin.text()); const v = r[key]; process.stdout.write(v === undefined || v === null ? "" : String(v))' "$2" 2>/dev/null)
+}
+
+keep_of() {  # keep_of <record json> <address> <name>: true|false only for this job's own record
+  (cd / && printf '%s' "$1" | bun -e 'const [address, name] = process.argv.slice(1); const r = JSON.parse(await Bun.stdin.text()); if (r.address !== address || r.name !== name || typeof r.keep !== "boolean") process.exit(3); process.stdout.write(r.keep ? "true" : "false")' "$2" "$3" 2>/dev/null)
+}
+
+scratch_is_test_core() {  # an hc-test scratch core: its session and socket live in the scratch root
+  case ${HC_SESSION-} in test-*) ;; *) return 1 ;; esac
+  case ${HC_TERMINAL_SOCKET-} in /tmp/?*/run/herdr-core/*) return 0 ;; esac
+  return 1
+}
+
+scratch_open() {
+  case ${CHILD_EXIT_SCRATCH-} in
+    off)
+      if scratch_is_test_core; then return 0; fi
+      printf 'child-exit: CHILD_EXIT_SCRATCH=off applies only in an hc-test scratch core; this job gets its own scratch\n' >&2
+      ;;
+  esac
+  if [ -z "${HC_TERMINAL_ID-}" ] || [ -z "${HC_TERMINAL_SOCKET-}" ]; then
+    refuse "no hc terminal identity (HC_TERMINAL_ID, HC_TERMINAL_SOCKET): start it with hc run --bg --rm --no-notify --name <job>"
+  fi
+  local record name root
+  if ! record=$(hc get "$HC_TERMINAL_ID" --json 2>/dev/null); then
+    refuse "hc cannot read terminal $HC_TERMINAL_ID, so there is no job name to put scratch under"
+  fi
+  name=$(field "$record" name)
+  if [ -z "$name" ]; then
+    refuse "terminal $HC_TERMINAL_ID has no name: hc run needs --name (1-32 of a-z 0-9 - _ ., starting with a letter or digit)"
+  fi
+  case $name in
+    [!a-z0-9]*|*[!a-z0-9._-]*) refuse "terminal $HC_TERMINAL_ID has an unusable name '$name': hc run needs --name (1-32 of a-z 0-9 - _ ., starting with a letter or digit)" ;;
+  esac
+  [ ${#name} -le 32 ] || refuse "terminal $HC_TERMINAL_ID has an unusable name '$name' (longer than 32)"
+
+  root=/var/tmp/agents
+  if [ ! -e "$root" ] && [ ! -L "$root" ]; then
+    mkdir -m 700 -- "$root" 2>/dev/null || true  # a racing first job may win; verified below
+  fi
+  [ -d "$root" ] && [ ! -L "$root" ] || refuse "$root is not a real directory"
+  [ "$(stat -c %u -- "$root")" = "$(id -u)" ] || refuse "$root is not owned by $(id -un)"
+  [ $(( 0$(stat -c %a -- "$root") & 0022 )) = 0 ] || refuse "$root is writable by group or others (chmod go-w $root)"
+
+  local job=$root/$name
+  if ! mkdir -m 700 -- "$job" 2>/dev/null; then
+    refuse "scratch $job already exists: another job's scratch or an orphan of a hard loss; it is left untouched (herdra clean reaps it once no live terminal holds that name)"
+  fi
+  if [ -L "$job" ] || [ ! -d "$job" ] || [ "$(stat -c %u -- "$job")" != "$(id -u)" ] \
+    || [ $(( 0$(stat -c %a -- "$job") & 0077 )) != 0 ]; then
+    refuse "scratch $job is not the private directory this job just created"
+  fi
+  if ! exec 9<"$job"; then
+    refuse "cannot hold scratch $job open; it is left in place"
+  fi
+  local fd_id path_id
+  fd_id=$(stat -L -c '%d:%i' /proc/self/fd/9 2>/dev/null)
+  path_id=$(stat -c '%d:%i' -- "$job" 2>/dev/null)
+  if [ -z "$fd_id" ] || [ "$fd_id" != "$path_id" ]; then
+    exec 9<&-
+    refuse "cannot confirm scratch $job is the directory this job opened; it is left in place"
+  fi
+  scratch=$job
+  scratch_id=$fd_id
+  scratch_name=$name
+  orig_tmpdir=${TMPDIR-}
+  [ -z "${TMPDIR+x}" ] || orig_tmpdir_set=1
+  own_tmpdir=1
+  export TMPDIR=$scratch
+}
+
+scratch_close() {
+  [ -n "$scratch" ] || return 0
+  local keep fd_id path_id why record
+  keep=
+  if record=$(hc get "${HC_TERMINAL_ID-}" --json 2>/dev/null); then
+    keep=$(keep_of "$record" "${HC_TERMINAL_ID-}" "$scratch_name")
+  fi
+  fd_id=$(stat -L -c '%d:%i' /proc/self/fd/9 2>/dev/null)
+  path_id=$(stat -c '%d:%i' -- "$scratch" 2>/dev/null)
+  if [ "$keep" != false ]; then
+    if [ -n "$keep" ]; then why="keep=$keep"; else why="its own terminal record could not be read"; fi
+    printf 'child-exit: kept %s (%s)\n' "$scratch" "$why" >&2
+  elif [ -z "$fd_id" ] || [ "$fd_id" != "$scratch_id" ]; then
+    printf 'child-exit: kept %s (the directory this job opened is no longer at that path)\n' "$scratch" >&2
+  elif [ -z "$path_id" ] || [ "$path_id" != "$scratch_id" ]; then
+    printf 'child-exit: kept %s (the path no longer names this job'\''s directory)\n' "$scratch" >&2
+  elif ! rm -rf -- "$scratch"; then
+    printf 'child-exit: could not remove %s\n' "$scratch" >&2
+  fi
+  exec 9<&-
+  if [ "$own_tmpdir" = 1 ]; then
+    if [ "$orig_tmpdir_set" = 1 ]; then export TMPDIR=$orig_tmpdir; else unset TMPDIR; fi
+  fi
+  scratch=
+}
+
 trap 'how=" (hangup)"' HUP
 trap 'how=" (terminated)"' TERM
 trap : INT
+scratch_open
 "$@"
 status=$?
 trap '' HUP TERM
-bun "$(dirname "$(readlink -f "$0")")/inbox" exited "$since" "exit ${status}${how}" >&2
+scratch_close
+notify "exit ${status}${how}"
 exit "$status"

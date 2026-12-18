@@ -9,7 +9,12 @@
 # trust.json/settings.json, any --agent-dir flag, and HOME=, PI_CODING_AGENT_DIR=,
 # --cwd, --session-dir values that are not exactly the scratch value or an absolute path
 # inside the root. Programs the core starts get its login environment, not this one: start
-# every Pi with the explicit `env -i ...` form in README.md (Clean-HOME proof).
+# every Pi with the explicit `env -i ...` form in README.md (Clean-HOME proof), and put
+# CHILD_EXIT_SCRATCH=off in that form for any child it starts under child-exit, since the core
+# forwards only its own settings and child-exit would otherwise create /var/tmp/agents/<name>
+# outside this root. child-exit honours that value only in a scratch core like this one (session
+# `test-*`, socket under the root) and ignores and reports it anywhere else. A proof of that
+# scratch itself passes CHILD_EXIT_SCRATCH=on with a unique --name instead.
 # Limit: an argument check, not a command firewall; a program run inside can reach anything
 # your user can.
 set -euo pipefail
