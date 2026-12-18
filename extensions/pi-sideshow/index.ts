@@ -20,7 +20,6 @@ import {
 import {
 	AddSurfaceSchema,
 	EditSurfaceSchema,
-	GetPostSchema,
 	ListPostsSchema,
 	PublishPostSchema,
 	ReplyToUserSchema,
@@ -29,7 +28,6 @@ import {
 	WaitForFeedbackSchema,
 	type AddSurfaceInput,
 	type EditSurfaceInput,
-	type GetPostInput,
 	type ListPostsInput,
 	type PublishPostInput,
 	type ReplyToUserInput,
@@ -47,6 +45,7 @@ import {
 	validateUploadInput,
 } from "./validation";
 import { forgetSession, reconstructSession, rememberSession, type SideshowState } from "./state";
+import { registerReadTools } from "./read";
 import { syncPiTrace } from "./trace";
 import { lowerExplanation } from "./explanation";
 import { FEEDBACK_GUIDELINE, POST_URL_GUIDELINE } from "./guidance";
@@ -105,18 +104,6 @@ async function requestFeedback(sessionId: string, waitSeconds: number, signal?: 
 	const result = asRecord(await requestJson(`/api/comments?${query}`, {}, signal));
 	const comments = Array.isArray(result.comments) ? result.comments.map(asRecord) : [];
 	return { result, comments };
-}
-
-/**
- * Every comment on one post, any author, read without moving the server's
- * delivery cursor (only author=user reads advance it). Recovers comments the
- * server attributed to the session agent, e.g. browser comments sent from a
- * non-same-origin viewer.
- */
-async function readPostComments(sessionId: string, postId: string, signal?: AbortSignal): Promise<SideshowComment[]> {
-	const query = new URLSearchParams({ session: sessionId, surface: postId, after: "0" });
-	const result = asRecord(await requestJson(`/api/comments?${query}`, {}, signal));
-	return Array.isArray(result.comments) ? result.comments.map(asRecord) : [];
 }
 
 function requireString(record: Record<string, unknown>, key: string, label: string): string {
@@ -485,28 +472,6 @@ function registerTools(pi: ExtensionAPI, state: SideshowState): void {
 	});
 
 	pi.registerTool({
-		name: "sideshow_get_post",
-		exposure: "codemode",
-		label: "Sideshow Get Post",
-		description: "Get one complete Sideshow post through GET /api/posts/:id. Returns the post fields (including current surfaces with stable ids and zero-based indexes, current version, and full bounded retained history) plus every comment on the post under postComments (all authors, read without consuming feedback).",
-		promptSnippet: "Inspect one full Sideshow post and its retained versions.",
-		promptGuidelines: [
-			"Use sideshow_get_post before a targeted surface edit when ids or current content are uncertain, and after sideshow_list_posts during restart or compaction recovery.",
-		],
-		parameters: GetPostSchema,
-		async execute(_toolCallId, params: GetPostInput, signal, _onUpdate, ctx) {
-			const post = asRecord(await requestJson(`/api/posts/${encodeURIComponent(params.id)}`, {}, signal));
-			const postId = requireString(post, "id", "post id");
-			const sessionId = requireString(post, "sessionId", "session id");
-			rememberSession(state, sessionId);
-			const comments = await readPostComments(sessionId, postId, signal);
-			const url = sessionUrl(sessionId);
-			const artifactUrl = postUrl(postId);
-			return textResult(jsonText({ ...post, postComments: comments }), { ...post, post, postId, sessionId, comments, url: url ?? null, sessionUrl: url ?? null, postUrl: artifactUrl ?? null, baseUrl: baseUrl() });
-		},
-	});
-
-	pi.registerTool({
 		name: "sideshow_upload_asset",
 		exposure: "codemode",
 		label: "Sideshow Upload",
@@ -574,4 +539,5 @@ export default function piSideshow(pi: ExtensionAPI) {
 
 	registerCommands(pi, state);
 	registerTools(pi, state);
+	registerReadTools(pi, state);
 }

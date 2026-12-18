@@ -58,6 +58,7 @@ export const SurfacesSchema = Type.Array(SurfaceSchema, {
 
 export const GetPostSchema = Type.Object({
 	id: Type.String({ minLength: 1, description: "Post id returned by sideshow_publish_post or sideshow_list_posts." }),
+	compact: Type.Optional(Type.Boolean({ description: "Return only the current post (title, current surfaces, image asset ids) without retained history or comments." })),
 });
 
 export const AddSurfaceSchema = Type.Object({
@@ -101,6 +102,16 @@ export const ReplyToUserSchema = Type.Object({
 	message: Type.String({ minLength: 1, description: "Plain-text reply" }),
 });
 
+export const FindPostsSchema = Type.Object({
+	query: Type.String({ minLength: 1, description: "Words to find in post titles or post text; comments are not searched." }),
+	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Maximum posts to return; default 20." })),
+});
+
+export const AssetSchema = Type.Object({
+	id: Type.String({ minLength: 1, description: "Asset id from an image surface or post.images." }),
+	path: Type.String({ minLength: 1, description: "Explicit absolute local file path to write, outside any Git work tree; no directories are created." }),
+});
+
 export const ListPostsSchema = Type.Object({
 	session: Type.Optional(Type.String({ minLength: 1, description: "Session id; defaults to remembered session unless all is true" })),
 	all: Type.Optional(Type.Boolean({ description: "List posts from every session" })),
@@ -127,3 +138,39 @@ export type UploadAssetInput = Static<typeof UploadAssetSchema>;
 export type GetPostInput = Static<typeof GetPostSchema>;
 export type AddSurfaceInput = Static<typeof AddSurfaceSchema>;
 export type EditSurfaceInput = Static<typeof EditSurfaceSchema>;
+export type FindPostsInput = Static<typeof FindPostsSchema>;
+export type AssetInput = Static<typeof AssetSchema>;
+
+const OutputRecord = Type.Record(Type.String(), Type.Unknown());
+
+export const FindHitSchema = Type.Object({
+	id: Type.String(),
+	sessionId: Type.String(),
+	title: Type.String(),
+	version: Type.Number(),
+	createdAt: Type.String(),
+	updatedAt: Type.String(),
+	snippet: Type.Optional(Type.String()),
+});
+
+export const FindPostsOutputSchema = Type.Array(FindHitSchema);
+
+export const GetPostOutputSchema = Type.Object({
+	id: Type.String(),
+	sessionId: Type.String(),
+	title: Type.String(),
+	version: Type.Number(),
+	createdAt: Type.Optional(Type.String()),
+	updatedAt: Type.Optional(Type.String()),
+	surfaces: Type.Array(OutputRecord),
+	images: Type.Array(Type.String()),
+	history: Type.Optional(Type.Array(Type.Unknown())),
+	postComments: Type.Optional(Type.Array(OutputRecord)),
+});
+
+export const AssetOutputSchema = Type.Object({
+	id: Type.String(),
+	path: Type.String(),
+	bytes: Type.Number(),
+	contentType: Type.String(),
+});
