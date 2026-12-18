@@ -8,9 +8,11 @@ import { buildCalmWorkingLine, installQuietThreadSeam, type ThreadPresentation }
  *
  * The mode is stored in the session branch as a custom entry
  * (`pi-ui-quiet-mode`, invisible through its entry renderer) and nowhere else:
- * never `settings.json`, never a global file, so every new session starts with
- * quiet mode off and a `/tree` switch shows that branch's own state. The footer
- * shows `Quiet` while the mode is on.
+ * never `settings.json`, never a global file. A brand-new session starts with
+ * quiet mode off; a Herdra handoff copies the active branch's entry into its
+ * successor (a same-file revive reads the entry from its own branch), and a
+ * `/tree` switch shows that branch's own state. The footer shows `Quiet` while
+ * the mode is on.
  *
  * This module owns the state, the command, the lifecycle, Thinking-row hiding
  * and Calm's working line. Steps 2-3 of the approved design live in

@@ -6,6 +6,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { createHandoffRenderer } from "../pi-ui/tool-ui/custom-tools/handoff.ts";
+import { QUIET_ENTRY_TYPE } from "../pi-ui/tool-ui/quiet.ts";
 import { HANDOFF_HOLD, inboxGate } from "../pi-agency/inbox/gate.ts";
 import { scopeRoot, resolveNotePath } from "../pi-memory/paths.ts";
 import { openSession, writeNote, type MemorySession } from "../pi-memory/session.ts";
@@ -62,6 +63,8 @@ type Swap = {
   from: { file: string; id: string };
   model: string;
   thinking: string;
+  /** The active branch's last quiet-mode entry, copied into the successor's own branch by setup. */
+  quiet?: { data: unknown };
 };
 
 /**
@@ -447,6 +450,10 @@ export function registerPiHandoff(pi: ExtensionAPI): void {
     if (!file) { refuse(ctx, dispatch.request, "this session has no file, so a replacement session cannot record its parent"); return; }
     const from = { file, id: ctx.sessionManager.getSessionId() ?? "" };
     const captured = { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "", thinking: String(pi.getThinkingLevel() ?? "") };
+    const quietEntry = (ctx.sessionManager.getBranch() as any[])
+      .filter((entry) => entry?.type === "custom" && entry.customType === QUIET_ENTRY_TYPE)
+      .at(-1);
+    const quiet = quietEntry ? { data: quietEntry.data } : undefined;
     inboxGate.hold(HANDOFF_HOLD);
     let swap: Swap;
     try {
@@ -455,7 +462,7 @@ export function registerPiHandoff(pi: ExtensionAPI): void {
       const when = clock();
       const path = await notePath(session, when);
       const { vaultPath } = await writeNote(session, "project", path, withFrontmatter(body, when, `Herdra handoff ${when.date} ${when.time}`), "create");
-      swap = { at: Date.now(), request: dispatch.request, note: body, memory: { projectId: session.projectId, path, vaultPath }, from, model: captured.model, thinking: captured.thinking };
+      swap = { at: Date.now(), request: dispatch.request, note: body, memory: { projectId: session.projectId, path, vaultPath }, from, model: captured.model, thinking: captured.thinking, ...(quiet ? { quiet } : {}) };
     } catch (error) {
       inboxGate.release(HANDOFF_HOLD);
       refuse(ctx, dispatch.request, reason(error));
@@ -464,7 +471,12 @@ export function registerPiHandoff(pi: ExtensionAPI): void {
     pendingSwap = swap;
     let result: { cancelled?: boolean } | undefined;
     try {
-      result = await ctx.newSession({ parentSession: from.file });
+      result = await ctx.newSession({
+        parentSession: from.file,
+        setup: async (sm) => {
+          if (swap.quiet) sm.appendCustomEntry(QUIET_ENTRY_TYPE, swap.quiet.data);
+        },
+      });
     } catch (error) {
       pendingSwap = undefined;
       inboxGate.release(HANDOFF_HOLD);
