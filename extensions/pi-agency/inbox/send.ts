@@ -8,7 +8,7 @@ import { appendEvent, appendEventLocked, inboxDir, inboxKey, localMachine, newId
 import { hcFind, hcJson, hcMachine, hcMachines, hcText, piBackground } from "../../pi-herdr/core.ts";
 import { hcAddress, terminalWho } from "../../../scripts/whois.ts";
 import { writeAtomic } from "../state.ts";
-import { listHcWorkerRecords } from "../workers/hc-record.ts";
+import { listHcWorkerRecordsForTask } from "../workers/hc-record.ts";
 
 export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"]; task?: string; state?: Envelope["state"] };
 type VerifiedState = { task: string; authority: "bound" };
@@ -16,6 +16,10 @@ type VerifiedState = { task: string; authority: "bound" };
 export class DropOutcomeError extends Error {
   constructor(readonly outcome: "not-enqueued" | "unknown", message: string) { super(message); }
 }
+
+/** A captured extension ctx is invalid after its session was replaced or reloaded. */
+export const isStaleContextError = (error: unknown): boolean =>
+  error instanceof Error && error.message.startsWith("This extension ctx is stale after session replacement or reload.");
 
 function localDrop(env: Envelope, recordSend: boolean): string {
   if (env.herdraHold !== undefined) throw new DropOutcomeError("not-enqueued", "herdraHold is written only by `inbox hold-reserved`, never sent");
@@ -215,6 +219,17 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
   }
   if (params.state === "blocked" && !params.body.split(/\r?\n/, 1)[0]?.trim()) throw new Error("state blocked requires a non-empty first-line note naming the action and who owes it.");
   if (!process.env.HC_TERMINAL_ID) throw new Error("agent_send requires a Pi running in an HC terminal (HC_TERMINAL_ID is unset).");
+  // Capture plain session metadata before any await: a reload or session replacement during the HC
+  // calls makes the captured ctx stale, and reading it afterwards throws. An already-stale ctx still
+  // has enough to route the message, so only its optional metadata is omitted.
+  let session: string | undefined;
+  let percent: number | undefined;
+  try {
+    session = context.sessionManager.getSessionId();
+    percent = context.getContextUsage()?.percent;
+  } catch (error) {
+    if (!isStaleContextError(error)) throw error;
+  }
   const [own, self] = await Promise.all([hcAddress(process.env.HC_TERMINAL_ID), hcJson(["get", process.env.HC_TERMINAL_ID])]);
   const senderTask = typeof self.labels?.task === "string" && /^[^:\s]+:task-[0-9]+$/.test(self.labels.task) ? self.labels.task : undefined;
   let stateAuthority: "bound" | "ceph" | undefined;
@@ -231,8 +246,8 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
       const who = terminalWho(self);
       let cephWorksDirectly = false;
       if (!boundToTask && params.task && who.kind === "ceph" && basename(resolve(self.cwd ?? "")) === params.task.slice(0, params.task.indexOf(":"))) {
-        const records = await listHcWorkerRecords();
         const taskId = params.task.slice(params.task.indexOf(":") + 1);
+        const records = await listHcWorkerRecordsForTask(taskId);
         const taskWorkers = records.filter((record) => record.taskId === taskId && record.child &&
           (record.taskKey === params.task || `${basename(resolve(record.integration.repoKey, ".."))}:${record.taskId}` === params.task));
         const liveChildren = await Promise.all(taskWorkers.map(async (record) => {
@@ -255,12 +270,11 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
   }
   const target = await resolveRecipient(params.terminal);
   const machine = localMachine();
-  const percent = context.getContextUsage()?.percent;
   // The sender's own hc `task=` label is the authoritative default for task routing.
   const task = verifiedState?.task ?? senderTask;
   const env: Envelope = {
     v: 1, id: newId(), at: new Date().toISOString(), kind: params.kind, reply_to: params.reply_to ?? null,
-    from: { machine, ...own, session: context.sessionManager.getSessionId(), ...(typeof percent === "number" ? { context: Math.round(percent) } : {}) },
+    from: { machine, ...own, ...(session !== undefined ? { session } : {}), ...(typeof percent === "number" ? { context: Math.round(percent) } : {}) },
     to: { machine, terminal: target, core: "", label: "" },
     body: splitHeadline(params.body),
     ...(params.control ? { control: params.control } : {}),

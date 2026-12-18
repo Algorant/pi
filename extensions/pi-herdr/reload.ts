@@ -10,7 +10,7 @@ import { livePis, pullBehind, reloadOwner, resourceRevision } from "../../script
 import { terminalWho } from "../../scripts/whois.ts";
 import type { Envelope, ReloadAck } from "../pi-agency/inbox/envelope.ts";
 import { inboxGate } from "../pi-agency/inbox/gate.ts";
-import { sendAgentMessage } from "../pi-agency/inbox/send.ts";
+import { isStaleContextError, sendAgentMessage } from "../pi-agency/inbox/send.ts";
 import { hcEndpoint, hcJson, hcMachines, reason } from "./core.ts";
 import { registerModelCutover, type Owner } from "./model-cutover.ts";
 import { sourceFingerprint } from "./fingerprint.ts";
@@ -198,18 +198,39 @@ export function registerPiReload(pi: ExtensionAPI): {
     // At most one attempt per request; no background retry or duplicate acknowledgement.
     const label = own!.label.slice(0, 80);
     const result = { verified: `reloaded, verified ${short(loaded)}`, current: `already current (${short(loaded)})`, "not-verified": `reload NOT verified (observed ${short(loaded)}, expected ${short(request.expected)})`, "not-reloaded": "not reloaded: repository HEAD changed; rerun explicitly", "not-applied": `not reloaded: still no idle boundary ${Math.round(DEFER_BOUND_MS / 60_000)} minutes after the request; rerun explicitly`, "not-foreground": "not reloaded: this Pi is a background job of its shell and would stop on tty input; restart it" }[outcome];
-    pi.appendEntry(OUTCOME, { id: request.id, result, loaded, expected: request.expected });
     const control: ReloadAck = { type: "pi-reload-ack", request: request.id, outcome, previous: request.previous, loaded, expected: request.expected, dirty: localChanges };
+    // The first entry consumes the request even if delivery fails, so no later boundary retries it or sends a duplicate.
+    const noteOutcome = (text: string, extra?: Record<string, unknown>) => {
+      try { pi.appendEntry(OUTCOME, { id: request.id, result: text, loaded, expected: request.expected, ...extra }); }
+      catch (error) { console.error(`[pi-reload] Could not record outcome ${request.id}: ${reason(error)}`); }
+    };
+    noteOutcome(result);
     // A request an older caller recorded for its own reload-last is acknowledged in place (this runtime's /pi-reload no longer writes one); everything else is one typed result, which the caller consumes silently on success.
-    if (isSuccess(outcome) && request.owner.core === own!.core && request.owner.terminal === own!.terminal) {
-      recordAck({ request: request.id, outcome, previous: request.previous, loaded, expected: request.expected, dirty: localChanges, label: own!.label, machine: "" });
-      return;
+    const local = isSuccess(outcome) && request.owner.core === own!.core && request.owner.terminal === own!.terminal;
+    try {
+      if (local) {
+        recordAck({ request: request.id, outcome, previous: request.previous, loaded, expected: request.expected, dirty: localChanges, label: own!.label, machine: "" });
+        return;
+      }
+      await sendAgentMessage(ctx, {
+        terminal: await route(request.owner), kind: "result", control,
+        ...(/^m[0-9a-f]{8}$/.test(request.id) ? { reply_to: request.id } : {}),
+        body: `${label}: ${result}`,
+      });
+    } catch (error) {
+      // Stale ctx/pi, an unreachable route and a failed send or record are contained here: an acknowledgement
+      // failure must never reject into Pi. Record the failure accurately and keep it visible locally.
+      const failure = reason(error);
+      const why = local ? "could not be recorded" : "was not sent";
+      noteOutcome(`${result}; acknowledgement ${why}: ${failure}`, { acknowledged: false });
+      try {
+        summarize([`Reload acknowledgement for ${label} (${request.id}) failed: ${failure}.`], [
+          local ? "The in-place acknowledgement record could not be written." : "The caller was not acknowledged; it still shows this target as awaiting an acknowledgement.",
+        ]);
+      } catch (recordError) {
+        console.error(`[pi-reload] Could not report acknowledgement failure for ${request.id}: ${reason(recordError)}`);
+      }
     }
-    await sendAgentMessage(ctx, {
-      terminal: await route(request.owner), kind: "result", control,
-      ...(/^m[0-9a-f]{8}$/.test(request.id) ? { reply_to: request.id } : {}),
-      body: `${label}: ${result}`,
-    });
   };
   /** Record, once per reason, that a recorded request is waiting: the session shows a pending state instead of nothing. */
   const defer = (requests: Recorded[], why: string) => {
@@ -233,22 +254,33 @@ export function registerPiReload(pi: ExtensionAPI): {
    * Only the private apply command can reload (ctx.reload() needs a command context), so anything that can apply hands over to it.
    */
   const applyNow = async (ctx: ExtensionContext) => {
-    if (!own || !supported || reloading) return;
-    const requests = pending(ctx);
-    if (!requests.length) { dispatched = ""; return; }
-    const overdue = requests.filter((request) => Date.now() - Date.parse(request.at) >= DEFER_BOUND_MS);
-    const waiting = requests.filter((request) => !overdue.includes(request));
-    // A request that has waited past its bound is answered here, even while the Pi is busy: it never stays silent.
-    for (const request of overdue) await acknowledge(ctx, request, "not-applied");
-    if (!ctx.isIdle()) { defer(waiting, "deferred: this Pi is working; applies at its next idle boundary"); return; }
-    if (ctx.hasPendingMessages()) { defer(waiting, "deferred: waiting for queued messages to finish; applies at its next idle boundary"); return; }
-    if (!waiting.length) { dispatched = ""; return; }
-    // One dispatch per idle boundary for the same requests; a dispatch that never ran is retried by the next boundary.
-    const ids = waiting.map((request) => request.id).join(",");
-    if (dispatched === ids) return;
-    dispatched = ids;
-    try { pi.sendUserMessage(`/pi-reload ${APPLY_ARG}`, { expandPromptTemplates: true }); }
-    catch (error) { dispatched = ""; defer(waiting, `deferred: dispatching the apply command failed: ${reason(error)}`); }
+    try {
+      if (!own || !supported || reloading) return;
+      const requests = pending(ctx);
+      if (!requests.length) { dispatched = ""; return; }
+      const overdue = requests.filter((request) => Date.now() - Date.parse(request.at) >= DEFER_BOUND_MS);
+      const waiting = requests.filter((request) => !overdue.includes(request));
+      // A request that has waited past its bound is answered here, even while the Pi is busy: it never stays silent.
+      for (const request of overdue) await acknowledge(ctx, request, "not-applied");
+      if (!ctx.isIdle()) { defer(waiting, "deferred: this Pi is working; applies at its next idle boundary"); return; }
+      if (ctx.hasPendingMessages()) { defer(waiting, "deferred: waiting for queued messages to finish; applies at its next idle boundary"); return; }
+      if (!waiting.length) { dispatched = ""; return; }
+      // One dispatch per idle boundary for the same requests; a dispatch that never ran is retried by the next boundary.
+      const ids = waiting.map((request) => request.id).join(",");
+      if (dispatched === ids) return;
+      dispatched = ids;
+      try { pi.sendUserMessage(`/pi-reload ${APPLY_ARG}`, { expandPromptTemplates: true }); }
+      catch (error) { dispatched = ""; defer(waiting, `deferred: dispatching the apply command failed: ${reason(error)}`); }
+    } catch (error) {
+      // A reload or session replacement during an acknowledgement makes this old runtime's ctx stale:
+      // it has nothing left to apply and must not reject a settled or delivery handler. Record other failures.
+      if (isStaleContextError(error)) return;
+      try {
+        summarize([`Reload apply failed: ${reason(error)}.`], ["The recorded request stays for the next idle boundary; rerun explicitly if it persists."]);
+      } catch (recordError) {
+        console.error(`[pi-reload] Could not record apply failure: ${reason(recordError)}`);
+      }
+    }
   };
 
   const fingerprintOf = (ctx: ExtensionContext) => sourceFingerprint(ctx.cwd);
@@ -541,9 +573,17 @@ export function registerPiReload(pi: ExtensionAPI): {
       summarize([`Reloading ${own!.label} for ${accepted.map((request) => request.id).join(", ")}.`], [...(edits.length ? [editsWarning(resourcePath, edits)] : []), "Typed inbox request consumed: no model turn for control dispatch. A success is acknowledged silently; only a failure starts a turn on the caller."]);
       await reload(ctx);
     } catch (error) {
+      // A session replacement during an acknowledgement makes this runtime's ctx stale; the new runtime owns the request.
+      if (isStaleContextError(error)) return;
       // Never silent: name what stopped the apply. The request stays recorded and the next idle boundary retries it, bounded by DEFER_BOUND_MS.
-      const ids = pending(ctx).map((request) => request.id);
-      summarize([`Reload deferred${ids.length ? ` for ${ids.join(", ")}` : ""}: ${reason(error)}.`], ["The recorded request retries at the next idle boundary; it is answered with an outcome if it still cannot apply."]);
+      let ids: string[] = [];
+      try { ids = pending(ctx).map((request) => request.id); }
+      catch (pendingError) { console.error(`[pi-reload] Could not list pending reload requests: ${reason(pendingError)}`); }
+      try {
+        summarize([`Reload deferred${ids.length ? ` for ${ids.join(", ")}` : ""}: ${reason(error)}.`], ["The recorded request retries at the next idle boundary; it is answered with an outcome if it still cannot apply."]);
+      } catch (recordError) {
+        console.error(`[pi-reload] Could not record reload deferral: ${reason(recordError)}`);
+      }
     }
     return;
   };

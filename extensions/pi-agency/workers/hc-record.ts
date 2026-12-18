@@ -374,6 +374,16 @@ export async function createHcManusRecord(params: HcManusRecordParams): Promise<
   await createHcWorkerRecord(record);
   return record;
 }
+/** The identity keys the targeted lookups index. Every update preserves them:
+ * both writers spread the current record and change only lifecycle/capture fields. */
+function controlIdentityKey(record: HcWorkerRecord): string {
+  return JSON.stringify([
+    record.deliveryId, record.childAgent, record.label ?? null, record.owner?.core ?? null,
+    record.invocationId, record.taskId ?? null, record.recoveryOfDeliveryId ?? null,
+    record.integration?.repoKey ?? null,
+  ]);
+}
+
 /** The owning Pi's read-modify-write of its own control record (its only writer);
  * the queue serializes that Pi's parallel tool calls. `change` returns the next
  * record, or the current one unchanged. */
@@ -383,6 +393,9 @@ export async function updateHcWorkerRecord(id: string, change: (current: HcWorke
     const current = await readHcWorkerRecord(id);
     const next = await change(current);
     if (next === current) return current;
+    if (controlIdentityKey(next) !== controlIdentityKey(current)) {
+      throw new Error(`Refusing to rewrite native Worker control ${id}: its indexed identity (delivery, agent, label, owner core, invocation, task, repository or recovery link) is immutable; nothing was written.`);
+    }
     const valid = validateHcWorkerRecord({ ...next, updatedAt: Math.max(Date.now(), current.updatedAt) });
     await writeWorkerRecordJson(path, valid);
     return valid;
@@ -438,4 +451,176 @@ export async function listHcWorkerRecords(): Promise<HcWorkerRecord[]> {
 }
 export async function listHcWorkerOutcomes(): Promise<HcWorkerOutcome[]> {
   return listNative(integrationOutcomeDirectory(), validateHcWorkerOutcome);
+}
+
+/** Lean, process-local lookup metadata for hot control lookups. It retains only the
+ * immutable identity keys of each file, never parsed records, and never replaces a
+ * fresh read of a matching record for authority. */
+type HcControlIdentity = {
+  deliveryId: string;
+  childAgent: string;
+  label?: string;
+  ownerCore: string;
+  invocationId: string;
+  repoKey: string;
+  taskId?: string;
+  recoveryOfDeliveryId?: string;
+};
+type HcControlIndex = {
+  entries: Map<string, HcControlIdentity>;
+  byAgent: Map<string, Set<string>>;
+  byInvocation: Map<string, Set<string>>;
+  byRepo: Map<string, Set<string>>;
+  byTask: Map<string, Set<string>>;
+  superseders: Map<string, Set<string>>;
+  queue: Promise<void>;
+};
+const controlIndexes = new Map<string, HcControlIndex>();
+const agentIndexKey = (core: string, name: string) => `${core}\u0000${name}`;
+const controlIdOf = (name: string) => name.slice(0, -5);
+const controlFileName = (name: string) => /^handoff-hc-.+\.json$/.test(name);
+
+function addIndexId(map: Map<string, Set<string>>, key: string | undefined, id: string): void {
+  if (key === undefined) return;
+  let ids = map.get(key);
+  if (!ids) map.set(key, ids = new Set());
+  ids.add(id);
+}
+function removeIndexId(map: Map<string, Set<string>>, key: string | undefined, id: string): void {
+  if (key === undefined) return;
+  const ids = map.get(key);
+  if (!ids) return;
+  ids.delete(id);
+  if (ids.size === 0) map.delete(key);
+}
+function addControlIdentity(index: HcControlIndex, identity: HcControlIdentity): void {
+  index.entries.set(identity.deliveryId, identity);
+  addIndexId(index.byAgent, agentIndexKey(identity.ownerCore, identity.childAgent), identity.deliveryId);
+  if (identity.label !== undefined) addIndexId(index.byAgent, agentIndexKey(identity.ownerCore, identity.label), identity.deliveryId);
+  addIndexId(index.byInvocation, identity.invocationId, identity.deliveryId);
+  addIndexId(index.byRepo, identity.repoKey, identity.deliveryId);
+  addIndexId(index.byTask, identity.taskId, identity.deliveryId);
+  addIndexId(index.superseders, identity.recoveryOfDeliveryId, identity.deliveryId);
+}
+function removeControlIdentity(index: HcControlIndex, identity: HcControlIdentity): void {
+  index.entries.delete(identity.deliveryId);
+  removeIndexId(index.byAgent, agentIndexKey(identity.ownerCore, identity.childAgent), identity.deliveryId);
+  if (identity.label !== undefined) removeIndexId(index.byAgent, agentIndexKey(identity.ownerCore, identity.label), identity.deliveryId);
+  removeIndexId(index.byInvocation, identity.invocationId, identity.deliveryId);
+  removeIndexId(index.byRepo, identity.repoKey, identity.deliveryId);
+  removeIndexId(index.byTask, identity.taskId, identity.deliveryId);
+  removeIndexId(index.superseders, identity.recoveryOfDeliveryId, identity.deliveryId);
+}
+function clearControlIndex(index: HcControlIndex): void {
+  index.entries.clear();
+  index.byAgent.clear();
+  index.byInvocation.clear();
+  index.byRepo.clear();
+  index.byTask.clear();
+  index.superseders.clear();
+}
+function controlIndexFor(directory: string): HcControlIndex {
+  let index = controlIndexes.get(directory);
+  if (!index) {
+    index = { entries: new Map(), byAgent: new Map(), byInvocation: new Map(), byRepo: new Map(), byTask: new Map(), superseders: new Map(), queue: Promise.resolve() };
+    controlIndexes.set(directory, index);
+  }
+  return index;
+}
+const identityOf = (record: HcWorkerRecord, deliveryId: string): HcControlIdentity => ({
+  deliveryId, childAgent: record.childAgent, ...(record.label !== undefined ? { label: record.label } : {}),
+  ownerCore: record.owner.core, invocationId: record.invocationId, repoKey: record.integration.repoKey,
+  ...(record.taskId !== undefined ? { taskId: record.taskId } : {}),
+  ...(record.recoveryOfDeliveryId !== undefined ? { recoveryOfDeliveryId: record.recoveryOfDeliveryId } : {}),
+});
+function skipControlRecord(id: string, error: unknown): void {
+  console.error(`[pi-agency] skipping unreadable native Worker record ${id}.json: ${error instanceof Error ? error.message : String(error)}`);
+}
+async function readControlIdentity(directory: string, id: string): Promise<{ kind: "ok"; identity: HcControlIdentity } | { kind: "missing" } | { kind: "skipped" }> {
+  let raw: string;
+  try { raw = await readFile(recordPath(directory, id), "utf8"); }
+  catch (error: any) {
+    if (error?.code === "ENOENT") return { kind: "missing" };
+    skipControlRecord(id, error);
+    return { kind: "skipped" };
+  }
+  try { return { kind: "ok", identity: identityOf(validateHcWorkerRecord(JSON.parse(raw)), id) }; }
+  catch (error) { skipControlRecord(id, error); return { kind: "skipped" }; }
+}
+async function readFreshControlRecord(directory: string, id: string): Promise<{ kind: "ok"; record: HcWorkerRecord } | { kind: "missing" } | { kind: "skipped" }> {
+  let raw: string;
+  try { raw = await readFile(recordPath(directory, id), "utf8"); }
+  catch (error: any) {
+    if (error?.code === "ENOENT") return { kind: "missing" };
+    skipControlRecord(id, error);
+    return { kind: "skipped" };
+  }
+  try { return { kind: "ok", record: validateHcWorkerRecord(JSON.parse(raw)) }; }
+  catch (error) { skipControlRecord(id, error); return { kind: "skipped" }; }
+}
+/** Re-enumerates current filenames on every lookup; no timestamp/cookie is trusted,
+ * so collisions cannot hide adds, removals or replacements. An unreadable or invalid
+ * file is never cached as present or valid; readdir errors propagate instead of
+ * serving a stale index. */
+async function refreshControlIndex(directory: string, index: HcControlIndex): Promise<void> {
+  let names: string[];
+  try { names = await readdir(directory); }
+  catch (error: any) {
+    if (error?.code === "ENOENT") { clearControlIndex(index); return; }
+    throw error;
+  }
+  const present = new Set<string>();
+  for (const name of names) if (controlFileName(name)) present.add(controlIdOf(name));
+  for (const [id, identity] of index.entries) if (!present.has(id)) removeControlIdentity(index, identity);
+  for (const id of present) {
+    if (index.entries.has(id)) continue;
+    const read = await readControlIdentity(directory, id);
+    if (read.kind === "ok") addControlIdentity(index, read.identity);
+  }
+}
+async function synchronizeControlIndex(directory: string): Promise<HcControlIndex> {
+  const index = controlIndexFor(directory);
+  const run = index.queue.then(() => refreshControlIndex(directory, index));
+  index.queue = run.then(() => undefined, () => undefined);
+  await run;
+  return index;
+}
+/** Selects candidates from lean metadata, then re-reads and validates each matching
+ * record fresh from disk. A vanished candidate triggers one directory resync/retry so
+ * a concurrent replace/removal is never returned as current. */
+async function lookupControlRecords(select: (index: HcControlIndex) => Iterable<string>): Promise<HcWorkerRecord[]> {
+  const directory = handoffRecordDirectory();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const index = await synchronizeControlIndex(directory);
+    const ids = [...select(index)];
+    const records: HcWorkerRecord[] = [];
+    let retry = false;
+    for (const id of ids) {
+      const read = await readFreshControlRecord(directory, id);
+      if (read.kind === "missing") {
+        if (attempt === 0) { retry = true; break; }
+        continue;
+      }
+      if (read.kind === "ok") records.push(read.record);
+    }
+    if (!retry) return records;
+  }
+  return [];
+}
+
+/** All control history for one Worker label/name on one core (fresh records). */
+export async function listHcWorkerRecordsForAgent(agent: string, core: string): Promise<HcWorkerRecord[]> {
+  return lookupControlRecords((index) => index.byAgent.get(agentIndexKey(core, agent)) ?? []);
+}
+/** All control history for one invocation, including recovery successors (fresh records). */
+export async function listHcWorkerRecordsForInvocation(invocationId: string): Promise<HcWorkerRecord[]> {
+  return lookupControlRecords((index) => index.byInvocation.get(invocationId) ?? []);
+}
+/** All control history captured for one Task, across owners and cores (fresh records). */
+export async function listHcWorkerRecordsForTask(taskId: string): Promise<HcWorkerRecord[]> {
+  return lookupControlRecords((index) => index.byTask.get(taskId) ?? []);
+}
+/** Current (non-superseded) control records for one repository (fresh records). */
+export async function listCurrentHcWorkerRecordsForRepo(repoKey: string): Promise<HcWorkerRecord[]> {
+  return lookupControlRecords((index) => [...(index.byRepo.get(repoKey) ?? [])].filter((id) => !index.superseders.has(id)));
 }

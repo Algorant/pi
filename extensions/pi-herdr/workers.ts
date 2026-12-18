@@ -14,7 +14,8 @@ import { registerWorkerContext, workerContextCapability, WORKER_CONTEXT_FLAG } f
 import { checksPassed, formatChecks, formatWorkerReport, validateWorkerReport, type WorkerReport } from "../pi-agency/workers/handoff-record.ts";
 import {
   acknowledgeHcWorkerStart, createHcDeliveryId, createHcInvocationId, createHcWorkerRecord, hcRecordPath, isManusRecord, listHcWorkerOutcomes,
-  listHcWorkerRecords, publishHcWorkerHandoff, readHcWorkerHandoff, readHcWorkerRecord, readHcWorkerStart, updateHcWorkerRecord,
+  listCurrentHcWorkerRecordsForRepo, listHcWorkerRecordsForAgent, listHcWorkerRecordsForInvocation,
+  publishHcWorkerHandoff, readHcWorkerHandoff, readHcWorkerRecord, readHcWorkerStart, updateHcWorkerRecord,
   withHcWorkerLifecycle, writeHcWorkerOutcome, type HcWorkerDirection, type HcWorkerHandoff, type HcWorkerOutcome, type HcWorkerRecord,
   type HcWorkerStart, type HcWorkerBenchmarkSelection, type HcWorkerSelection,
 } from "../pi-agency/workers/hc-record.ts";
@@ -134,7 +135,7 @@ function ownedBy(record: HcWorkerRecord, owner: Owner): boolean {
 }
 
 async function workerChain(agent: string, core: string): Promise<HcWorkerRecord[]> {
-  return (await listHcWorkerRecords()).filter((record) => (record.childAgent === agent || record.label === agent) && record.owner.core === core);
+  return listHcWorkerRecordsForAgent(agent, core);
 }
 
 async function currentRecord(agent: string, core: string): Promise<HcWorkerRecord> {
@@ -495,7 +496,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
 
   /** The current owner control of one invocation: recovery successors share its id. Read only. */
   async function invocationControl(invocationId: string): Promise<HcWorkerRecord> {
-    const mine = (await listHcWorkerRecords()).filter((record) => record.invocationId === invocationId);
+    const mine = await listHcWorkerRecordsForInvocation(invocationId);
     const superseded = new Set(mine.map((record) => record.recoveryOfDeliveryId).filter(Boolean));
     const current = mine.filter((record) => !superseded.has(record.deliveryId));
     if (current.length !== 1) throw new Error(`Native Worker invocation ${invocationId} has ${current.length} current owner control records; the owner must inspect it with worker_status.`);
@@ -897,7 +898,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     if (task) workerBrief(task.id, assignment!, planRequired);
     const prompt = workerDirection(params.prompt);
     const outcomes = await listHcWorkerOutcomes();
-    const active = leaves(await listHcWorkerRecords()).filter((record) => record.integration.repoKey === project.repoKey &&
+    const active = (await listCurrentHcWorkerRecordsForRepo(project.repoKey)).filter((record) => record.integration.repoKey === project.repoKey &&
       record.state !== "discarded" && !outcomes.some((outcome) => outcome.childAgent === record.childAgent && outcome.integration.repoKey === project.repoKey && outcome.removalCompletedAt));
     if (task && active.some((record) => record.taskId === task.id)) {
       const holder = active.find((record) => record.taskId === task.id)!;

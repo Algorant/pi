@@ -266,7 +266,10 @@ export class QuietIndex {
   private leaf: string | undefined;
   private readonly views = new Map<string, QuietGroup>();
 
-  constructor(private readonly branch: () => BranchEntry[]) {}
+  constructor(
+    private readonly branch: () => BranchEntry[],
+    private readonly leafId: () => string,
+  ) {}
 
   reset(): void {
     this.leaf = undefined;
@@ -290,14 +293,20 @@ export class QuietIndex {
   }
 
   private refresh(): void {
+    // Asked once per row: compare Pi's leaf id first and walk the branch only when it moved.
+    let leaf: string;
+    try {
+      leaf = this.leafId();
+    } catch {
+      return; // no session yet: every row stays its own line, never a hidden one
+    }
+    if (leaf === this.leaf) return;
     let entries: BranchEntry[];
     try {
       entries = this.branch();
     } catch {
-      return; // no session yet: every row stays its own line, never a hidden one
+      return;
     }
-    const leaf = entries.length > 0 ? String(entries[entries.length - 1]?.id ?? "") : "";
-    if (leaf === this.leaf) return;
     this.leaf = leaf;
     this.compute(entries);
   }
@@ -373,8 +382,9 @@ export class QuietModeController {
   // because it no longer decides what the thread draws.
   private seamOwned = false;
   private branch: () => BranchEntry[] = () => [];
+  private leafId: () => string = () => "";
   private readonly rows = new Map<string, QuietRow>();
-  private readonly index = new QuietIndex(() => this.branch());
+  private readonly index = new QuietIndex(() => this.branch(), () => this.leafId());
   private refreshQueued = false;
 
   enabled(): boolean {
@@ -403,8 +413,9 @@ export class QuietModeController {
   }
 
   /** Point the group index at the active session branch, keeping rendered rows for a redraw. */
-  bindBranch(source: () => BranchEntry[]): void {
+  bindBranch(source: () => BranchEntry[], leafId: () => string): void {
     this.branch = source;
+    this.leafId = leafId;
     this.index.reset();
   }
 

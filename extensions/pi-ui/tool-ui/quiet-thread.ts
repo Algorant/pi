@@ -1,5 +1,6 @@
 import { ToolExecutionComponent, type Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
+import { themeSignature } from "./core/render-cache";
 import { formatDuration, statusIcon, toolName, truncatePlain } from "./core/text";
 import { readToolTiming } from "./core/timing";
 import {
@@ -40,6 +41,8 @@ export type ThreadPresentation = {
   level: () => QuietLevel;
   theme: () => Theme | undefined;
   branch: () => BranchEntry[];
+  /** Pi's current leaf entry id: a cheap stand-in for the branch, which changes exactly when it moves. */
+  leaf: () => string;
   /** Start time of a currently running top-level call, recorded from Pi's own event. */
   liveStartedAt: (toolCallId: string) => number | undefined;
   /** The seam's assumptions failed at render time; quiet-mode.ts degrades once, loudly. */
@@ -76,7 +79,7 @@ type ToolRow = {
   imageComponents?: unknown[];
 };
 
-type Group = { ids: string[]; names: string[] };
+type Group = { ids: string[]; names: string[]; live: boolean };
 
 type Call = {
   id: string;
@@ -90,6 +93,8 @@ type Call = {
   endedAt?: number;
   display: boolean;
   leadingBlank: boolean;
+  /** The drawn line can change without a new entry: this call or its group still runs (the duration ticks). */
+  live: boolean;
 };
 
 type Item = { kind: "text"; } | { kind: "user"; } | { kind: "break"; } | { kind: "call"; id: string; name: string; args: unknown };
@@ -139,6 +144,10 @@ function groupLabel(name: string): string {
 class ThreadIndex {
   private key = "";
   private calls = new Map<string, Call>();
+  // Settled rows' drawn lines, by width and theme signature: a settled line
+  // changes only with a new entry, which recomputes. The theme signature, not
+  // the proxy's reference, detects a theme swap.
+  private drawn = new Map<string, { width: number; signature: string; lines: string[] }>();
   // The latest group only counts as the current turn when a user/custom message
   // did not follow it; otherwise a turn with no calls yet has no live line.
   private current: Group | undefined;
@@ -148,7 +157,18 @@ class ThreadIndex {
   reset(): void {
     this.key = "";
     this.calls.clear();
+    this.drawn.clear();
     this.current = undefined;
+  }
+
+  /** The settled row's lines drawn earlier at this width and theme, if any. */
+  cachedLines(id: string, width: number, signature: string): string[] | undefined {
+    const hit = this.drawn.get(id);
+    return hit && hit.width === width && hit.signature === signature ? hit.lines.slice() : undefined;
+  }
+
+  storeLines(id: string, width: number, signature: string, lines: string[]): void {
+    this.drawn.set(id, { width, signature, lines });
   }
 
   view(id: string): Call | undefined {
@@ -170,22 +190,23 @@ class ThreadIndex {
   }
 
   private refresh(): void {
-    const level = this.presentation.level();
+    // Every tool row asks on every frame, so the check must not walk the session:
+    // the leaf id moves exactly when the branch does, and only then is it read.
+    const key = `${this.presentation.level()}\u0000${this.presentation.leaf()}`;
+    if (key === this.key) return;
     let entries: BranchEntry[] = [];
     try {
       entries = this.presentation.branch();
     } catch {
       entries = [];
     }
-    const leaf = entries.length > 0 ? String(entries[entries.length - 1]?.id ?? "") : "";
-    const key = `${level}\u0000${leaf}`;
-    if (key === this.key) return;
     this.key = key;
     this.compute(entries);
   }
 
   private compute(entries: BranchEntry[]): void {
     this.calls = new Map();
+    this.drawn.clear();
     this.current = undefined;
 
     const results = new Map<string, ResultLike>();
@@ -236,7 +257,10 @@ class ThreadIndex {
       const group = run;
       for (const id of group.ids) {
         const call = this.calls.get(id);
-        if (call) call.group = group;
+        if (call) {
+          call.group = group;
+          if (group.live) call.live = true;
+        }
       }
       run = undefined;
       return group;
@@ -266,12 +290,14 @@ class ThreadIndex {
         endedAt: timing?.endedAt,
         display: false,
         leadingBlank: false,
+        live: known === undefined,
       };
       this.calls.set(item.id, call);
       if (attention) continue;
-      run ??= { ids: [], names: [] };
+      run ??= { ids: [], names: [], live: false };
       run.ids.push(item.id);
       run.names.push(item.name);
+      if (call.running) run.live = true;
     }
     const last = flush();
     if (last) this.current = last;
@@ -404,13 +430,23 @@ function threadLines(row: ToolRow, width: number, presentation: ThreadPresentati
     return ["", ...clip(line, width)];
   }
   if (!call.display) return [];
+  const signature = call.live ? "" : themeSignature(theme);
+  if (!call.live) {
+    const cached = index.cachedLines(id, width, signature);
+    if (cached) return cached;
+  }
 
   const line = call.attention || !call.group || call.group.ids.length === 1
     ? singleLine(theme, call, presentation)
     : turnLine(theme, call.group, index.members(call.group), presentation);
   if (!line) return [];
   const lines = clip(line, width);
-  return call.leadingBlank ? ["", ...lines] : lines;
+  const drawn = call.leadingBlank ? ["", ...lines] : lines;
+  if (!call.live) {
+    index.storeLines(id, width, signature, drawn);
+    return drawn.slice();
+  }
+  return drawn;
 }
 
 const SEAM = Symbol.for("pi-ui:quiet-thread-seam:pi-1.10");

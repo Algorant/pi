@@ -85,6 +85,13 @@ export function registerQuietMode(pi: ExtensionAPI): QuietModeController {
         return [];
       }
     },
+    leaf: () => {
+      try {
+        return currentCtx?.sessionManager.getLeafId() ?? "";
+      } catch {
+        return "";
+      }
+    },
     liveStartedAt: (toolCallId) => liveStarts.get(toolCallId),
     degrade: (reason) => {
       if (degraded || !seamOk) return;
@@ -134,7 +141,7 @@ export function registerQuietMode(pi: ExtensionAPI): QuietModeController {
   const startSession = (_event: unknown, ctx: ExtensionContext): void => {
     currentCtx = ctx;
     liveStarts.clear();
-    controller.bindBranch(() => ctx.sessionManager.getBranch());
+    controller.bindBranch(() => ctx.sessionManager.getBranch(), () => ctx.sessionManager.getLeafId() ?? "");
     apply(readLevel(ctx), ctx);
     controller.invalidateAll();
   };
