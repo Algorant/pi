@@ -28,8 +28,14 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
  */
 
 const HEADING_RE = /^##[ \t]+Decision[ \t]*$/;
+const INDENTED_HEADING_RE = /^ {1,3}##[ \t]+Decision[ \t]*$/;
 const ANY_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-const FENCE_RE = /^\s*(```|~~~)/;
+// A fence-like line at a Markdown heading's indent. Full fence pairing is
+// handled by scanMarkdownCode, not by matching one delimiter at a time.
+const FENCE_LIKE_RE = /^ {0,3}(?:`{3,}|~{3,})/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const INDENTED_CODE_RE = /^(?: {4,}|\t)/;
 const BULLET_RE = /^[-*+][ \t]/;
 const OPTION_RE = /^[-*+] \*\*([A-E])\. ([^*\n]+?)\*\*( \(recommended\))? — (\S.*)$/;
 const CONTINUATION_RE = /^[ \t]{2,}\S/;
@@ -69,7 +75,7 @@ function parseBlock(lines: string[], start: number): Block | undefined {
   const question: string[] = [];
   for (; i < lines.length; i++) {
     const line = lines[i];
-    if (FENCE_RE.test(line) || ANY_HEADING_RE.test(line)) return undefined;
+    if (FENCE_LIKE_RE.test(line) || ANY_HEADING_RE.test(line)) return undefined;
     if (BULLET_RE.test(line)) break;
     if (!line.trim()) continue;
     if (NOT_PLAIN_QUESTION_RE.test(line) || !isPlain(line)) return undefined;
@@ -100,23 +106,94 @@ function parseBlock(lines: string[], start: number): Block | undefined {
   if (options.filter((option) => option.recommended).length !== 1) return undefined;
   // Text glued to or indented under the last option would continue it in Markdown, so it is no box.
   const next = lines.findIndex((candidate, at) => at >= end && candidate.trim() !== "");
-  if (next === end && !ANY_HEADING_RE.test(lines[next]) && !FENCE_RE.test(lines[next])) return undefined;
+  if (next === end && !ANY_HEADING_RE.test(lines[next]) && !FENCE_LIKE_RE.test(lines[next])) return undefined;
   if (next > end && /^[ \t]/.test(lines[next])) return undefined;
   return { start, end, question: question.join(" "), options };
 }
 
 function findBlock(lines: string[]): Block | undefined {
-  let inFence = false;
+  const { code } = scanMarkdownCode(lines);
   for (let i = 0; i < lines.length; i++) {
-    if (FENCE_RE.test(lines[i])) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || !HEADING_RE.test(lines[i])) continue;
+    if (code[i] || !HEADING_RE.test(lines[i])) continue;
     const block = parseBlock(lines, i);
     if (block) return block;
   }
   return undefined;
+}
+
+/** Per-line code state from one real fence scan, plus whether the fence structure is ambiguous. */
+export interface MarkdownCodeScan {
+  code: boolean[];
+  ambiguous: boolean;
+}
+
+/**
+ * One shared CommonMark-style fence scan for both the fold and the Decision box.
+ * A fence opens on an unindented-enough run of three or more backticks or tildes
+ * (backtick info strings may not contain backticks) and closes only on the same
+ * character with at least the opening run's length. A line inside an open fence
+ * is code even when it looks like a smaller fence; four-space indentation is
+ * indented code and never opens one. An unclosed fence leaves the structure
+ * ambiguous, so a caller that folds a reply must leave it whole.
+ */
+export function scanMarkdownCode(lines: string[]): MarkdownCodeScan {
+  const code = new Array<boolean>(lines.length).fill(false);
+  let fence: { character: string; length: number } | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      code[i] = true;
+      const close = FENCE_CLOSE_RE.exec(line);
+      if (close && close[1][0] === fence.character && close[1].length >= fence.length) fence = undefined;
+      continue;
+    }
+    if (INDENTED_CODE_RE.test(line)) {
+      code[i] = true;
+      continue;
+    }
+    const open = FENCE_OPEN_RE.exec(line);
+    if (!open) continue;
+    const marker = open[1];
+    // CommonMark: a backtick fence's info string may not contain a backtick.
+    if (marker[0] === "`" && open[2].includes("`")) continue;
+    fence = { character: marker[0], length: marker.length };
+    code[i] = true;
+  }
+  return { code, ambiguous: fence !== undefined };
+}
+
+/** One Decision that remains visible when a reply is folded. */
+export type DecisionSection =
+  | { kind: "block"; start: number; end: number }
+  | { kind: "line"; at: number };
+
+/**
+ * Every Decision section outside code, in source order: a well-formed box, or a
+ * line that leads with `[[Decision]]` (the same test the assistant renderer
+ * uses). `undefined` means a `## Decision` heading is outside code but does not
+ * fit the box form; a caller that folds a reply must then leave it whole rather
+ * than guess which Decision text matters.
+ */
+export function scanDecisionSections(lines: string[]): DecisionSection[] | undefined {
+  const { code, ambiguous } = scanMarkdownCode(lines);
+  if (ambiguous) return undefined;
+  const sections: DecisionSection[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (code[i]) continue;
+    const line = lines[i];
+    if (HEADING_RE.test(line)) {
+      const block = parseBlock(lines, i);
+      if (!block) return undefined;
+      sections.push({ kind: "block", start: block.start, end: block.end });
+      i = block.end - 1;
+      continue;
+    }
+    // A 1-3 space heading is still Markdown, but the box parser only reads the
+    // column-0 form; the reply must stay whole rather than hide it.
+    if (INDENTED_HEADING_RE.test(line)) return undefined;
+    if (line.trimStart().startsWith("[[Decision]]")) sections.push({ kind: "line", at: i });
+  }
+  return sections;
 }
 
 // ---- drawing -------------------------------------------------------------

@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { beginAssistantFoldTransition, endAssistantFoldTransition } from "./assistant-message";
 import { QUIET_ENTRY_TYPE, QuietModeController, type QuietLevel } from "./tool-ui/quiet";
 import { buildCalmWorkingLine, installQuietThreadSeam, type ThreadPresentation } from "./tool-ui/quiet-thread";
 
@@ -194,9 +195,17 @@ export function registerQuietMode(pi: ExtensionAPI): QuietModeController {
     apply(level, ctx);
     controller.invalidateAll();
     // Force one transcript redraw while preserving the user's exact Ctrl+O state.
-    const expanded = ctx.ui.getToolsExpanded();
-    ctx.ui.setToolsExpanded(!expanded);
-    ctx.ui.setToolsExpanded(expanded);
+    // The transition flag makes the assistant seam redraw every reply on this
+    // pass even when Quiet is turning off; ordinary Ctrl+O with Quiet off then
+    // does no assistant work.
+    beginAssistantFoldTransition();
+    try {
+      const expanded = ctx.ui.getToolsExpanded();
+      ctx.ui.setToolsExpanded(!expanded);
+      ctx.ui.setToolsExpanded(expanded);
+    } finally {
+      endAssistantFoldTransition();
+    }
     ctx.ui.notify(
       level === "off" ? "Quiet mode off" : level === "calm" ? "Quiet mode calm" : "Quiet mode on",
       "info",

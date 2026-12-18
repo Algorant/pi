@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parseColor, visibleWidth, type Color } from "@earendil-works/pi-tui";
-import type { Theme } from "@earendil-works/pi-coding-agent";
-import { decorateDecisionBoxes } from "./decision-box";
+import { AssistantMessageComponent, type Theme } from "@earendil-works/pi-coding-agent";
+import { decorateDecisionBoxes, scanDecisionSections, scanMarkdownCode } from "./decision-box";
 
 /**
  * Assistant-side emphasis drawing (task-750).
@@ -31,6 +31,10 @@ import { decorateDecisionBoxes } from "./decision-box";
  * - A well-formed standalone `## Decision` section (task-826) is drawn as a thin
  *   muted-ochre box once the message settles; see ./decision-box.ts. Anything
  *   that does not fit its strict form keeps the rules above.
+ * - With Quiet or Calm on, a settled reply that ends in a genuine `[[TLDR]]`
+ *   paragraph outside code is folded to that TLDR first, every Decision section,
+ *   and a dim hidden-line count (task-1068); Pi's global `Ctrl+O` expands it and
+ *   folds it back through a guarded component hook. Anything unsafe stays whole.
  *
  * The ask-me context keeps the older pills through `decorateStatePills`. Pill
  * fills and icons there use theme roles; labels use the theme's `text` color,
@@ -356,16 +360,11 @@ function renderHeading(theme: Theme, word: string, availableWidth: number): stri
  */
 function decorateSections(markdown: string, theme: Theme, availableWidth: number, isStreaming: boolean, atTail: boolean): string {
   const lines = markdown.split("\n");
+  const { code } = scanMarkdownCode(lines);
   const out: string[] = [];
-  let inFence = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (FENCE_RE.test(line)) {
-      inFence = !inFence;
-      out.push(line);
-      continue;
-    }
-    if (inFence || INDENTED_CODE_RE.test(line)) {
+    if (code[i]) {
       out.push(line);
       continue;
     }
@@ -394,15 +393,160 @@ function decorateSections(markdown: string, theme: Theme, availableWidth: number
   return out.join("\n");
 }
 
+/** What the Quiet/Calm fold needs to know about this session at render time. */
+export interface AssistantFold {
+  /** Quiet or Calm is on for this session. */
+  enabled: boolean;
+  /** Pi's global tool-output expansion (`Ctrl+O`) is on. */
+  expanded: boolean;
+}
+
+const FOLD_HOOK = Symbol.for("pi-ui:assistant-fold-seam:pi-1.10");
+
+type FoldHookState = {
+  enabled: () => boolean;
+  /** A Quiet switch is forcing one redraw of every reply, including the switch off. */
+  transition: boolean;
+};
+
+type FoldHookRegistry = {
+  [key: symbol]: FoldHookState | undefined;
+};
+
+/** Force the next `setToolsExpanded` pass to invalidate every reply, then stop. */
+export function beginAssistantFoldTransition(): void {
+  const state = (globalThis as unknown as FoldHookRegistry)[FOLD_HOOK];
+  if (state) state.transition = true;
+}
+
+export function endAssistantFoldTransition(): void {
+  const state = (globalThis as unknown as FoldHookRegistry)[FOLD_HOOK];
+  if (state) state.transition = false;
+}
+
+/**
+ * Guarded seam for `Ctrl+O` (task-1068). Pi's own `setToolsExpanded` calls
+ * `setExpanded` on every chat child it treats as expandable, but
+ * `AssistantMessageComponent` has none, so replies never redrew on that key. The
+ * added method invalidates a reply only while Quiet or Calm is on (or during the
+ * one forced pass that switching Quiet off needs to restore full replies); with
+ * Quiet off, `Ctrl+O` does no assistant work. The Markdown transformer reads
+ * `getToolsExpanded()` at render time, so the fold follows the key in both
+ * directions. The exact prototype is probed first, and an existing foreign
+ * `setExpanded` is left alone. `false` means replies stay whole.
+ */
+export function installAssistantFoldHook(enabled: () => boolean): boolean {
+  const registry = globalThis as unknown as FoldHookRegistry;
+  try {
+    const constructor = AssistantMessageComponent as unknown;
+    if (typeof constructor !== "function") return false;
+    const prototype = (constructor as { prototype?: Record<string, unknown> }).prototype;
+    if (!prototype || typeof prototype.invalidate !== "function") return false;
+    const installed = registry[FOLD_HOOK];
+    if (installed) {
+      installed.enabled = enabled;
+      installed.transition = false;
+      return true;
+    }
+    if (typeof prototype.setExpanded === "function") return false;
+    const state: FoldHookState = { enabled, transition: false };
+    prototype.setExpanded = function (this: { invalidate?: () => void }): void {
+      const current = registry[FOLD_HOOK];
+      if (!current) return;
+      if (current.enabled() || current.transition) this.invalidate?.();
+    };
+    registry[FOLD_HOOK] = state;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const HIDDEN_MARK = "▸";
+
+/**
+ * The reply's genuine closing TLDR: the first line of its final paragraph, a
+ * `[[TLDR]]` line outside code. Trailing blank lines are not part of it.
+ */
+function closingTldr(lines: string[], code: boolean[]): { start: number; end: number } | undefined {
+  let last = lines.length - 1;
+  while (last >= 0 && lines[last].trim() === "") last--;
+  if (last < 0) return undefined;
+  let start = last;
+  while (start > 0 && lines[start - 1].trim() !== "") start--;
+  if (code[start] || !TLDR_RE.test(lines[start])) return undefined;
+  return { start, end: last + 1 };
+}
+
+/**
+ * Quiet/Calm fold: the closing TLDR first, every Decision section next, and one
+ * dim `▸ N lines` marker counting the hidden non-blank lines. Returns undefined
+ * whenever the reply must stay whole: streaming, no width, Quiet off, `Ctrl+O`
+ * expanded, no genuine closing TLDR, or a `## Decision` heading the box parser
+ * cannot read safely. Display only: the stored reply is never changed.
+ */
+function foldAssistantReply(
+  markdown: string,
+  theme: Theme,
+  availableWidth: number,
+  isStreaming: boolean,
+  fold: AssistantFold | undefined,
+): string | undefined {
+  if (!fold?.enabled || fold.expanded || isStreaming || availableWidth <= 0) return undefined;
+  const lines = markdown.split("\n");
+  const scan = scanMarkdownCode(lines);
+  if (scan.ambiguous) return undefined;
+  const tldr = closingTldr(lines, scan.code);
+  if (!tldr) return undefined;
+  const sections = scanDecisionSections(lines);
+  if (!sections) return undefined;
+  const shown = sections.filter((section) => {
+    const from = section.kind === "block" ? section.start : section.at;
+    const to = section.kind === "block" ? section.end : section.at + 1;
+    return to <= tldr.start || from >= tldr.end;
+  });
+  const displayed = new Array<boolean>(lines.length).fill(false);
+  for (let i = tldr.start; i < tldr.end; i++) displayed[i] = true;
+  for (const section of shown) {
+    const from = section.kind === "block" ? section.start : section.at;
+    const to = section.kind === "block" ? section.end : section.at + 1;
+    for (let i = from; i < to; i++) displayed[i] = true;
+  }
+  let hidden = 0;
+  for (let i = 0; i < lines.length; i++) if (!displayed[i] && lines[i].trim() !== "") hidden++;
+
+  const out: string[] = [];
+  if (availableWidth >= MIN_RULE) out.push(`${theme.fg(RULE_FALLBACK, "─".repeat(availableWidth))}  `);
+  const tldrLines = lines.slice(tldr.start, tldr.end);
+  if (hidden > 0) {
+    const count = `${HIDDEN_MARK} ${hidden} ${hidden === 1 ? "line" : "lines"}`;
+    tldrLines[0] = `${tldrLines[0]} ${theme.fg("dim", count)}`;
+  }
+  out.push(...tldrLines);
+  for (const section of shown) {
+    const from = section.kind === "block" ? section.start : section.at;
+    const to = section.kind === "block" ? section.end : section.at + 1;
+    out.push("", ...lines.slice(from, to));
+  }
+  return out.join("\n");
+}
+
 /** Display-only assistant Markdown: Decision boxes, and everything else through decorateSections. */
-export function decorateAssistantMarkdown(markdown: string, theme: Theme, availableWidth = 0, isStreaming = false): string {
+export function decorateAssistantMarkdown(
+  markdown: string,
+  theme: Theme,
+  availableWidth = 0,
+  isStreaming = false,
+  fold?: AssistantFold,
+): string {
   const edge = (text: string): string => {
     const blended = blendInto(theme, "warning", 0.5);
     return blended ? `\x1b[38;2;${blended.join(";")}m${text}\x1b[39m` : theme.fg("muted", text);
   };
+  const source = foldAssistantReply(markdown, theme, availableWidth, isStreaming, fold) ?? markdown;
   // A segment is the reply's tail when it ends the whole Markdown; segments before a Decision box do not.
-  const tail = markdown.trimEnd();
-  return decorateDecisionBoxes(markdown, theme, availableWidth, isStreaming, edge, (text) =>
+  const tail = source.trimEnd();
+  return decorateDecisionBoxes(source, theme, availableWidth, isStreaming, edge, (text) =>
     decorateSections(text, theme, availableWidth, isStreaming, tail.endsWith(text.trimEnd())),
   );
 }

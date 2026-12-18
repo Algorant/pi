@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { decorateAssistantMarkdown } from "./assistant-message";
+import { decorateAssistantMarkdown, installAssistantFoldHook } from "./assistant-message";
 
 /**
  * Patch-free user-message treatment (decision-23).
@@ -58,6 +58,8 @@ export function addRails(markdown: string, theme: Theme, availableWidth: number,
 }
 
 export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { enabled: () => boolean } } = {}): void {
+  // The Ctrl+O redraw seam is process-global; probe it once per loaded extension.
+  const foldHook = installAssistantFoldHook(() => options.quiet?.enabled() === true);
   let currentCtx: ExtensionContext | undefined;
 
   pi.on("session_start", async (_event, ctx) => {
@@ -76,7 +78,10 @@ export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { ena
     const ctx = currentCtx;
     if (!ctx?.hasUI) return markdown;
     if (context.messageType === "assistant") {
-      return decorateAssistantMarkdown(markdown, ctx.ui.theme, context.availableWidth, context.isStreaming);
+      return decorateAssistantMarkdown(markdown, ctx.ui.theme, context.availableWidth, context.isStreaming, {
+        enabled: foldHook && options.quiet?.enabled() === true,
+        expanded: ctx.ui.getToolsExpanded(),
+      });
     }
     if (context.messageType !== "user") return markdown;
     const displayed = markdown.replace(ATTACHED_IMAGE_PATH_RE, "[pasted image attached]");
