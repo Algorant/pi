@@ -203,7 +203,7 @@ export function registerQuietMode(pi: ExtensionAPI): QuietModeController {
     controller.invalidateAll();
     // Force one transcript redraw while preserving the user's exact Ctrl+O state.
     // The transition flag makes the assistant seam redraw every reply on this
-    // pass even when Quiet is turning off; ordinary Ctrl+O with Quiet off then
+    // pass even when Quiet is turning off; ordinary Ctrl+O then
     // does no assistant work.
     beginAssistantFoldTransition();
     try {

@@ -1,6 +1,11 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { decorateAssistantMarkdown, installAssistantFoldHook } from "./assistant-message";
+import {
+  beginAssistantFoldTransition,
+  decorateAssistantMarkdown,
+  endAssistantFoldTransition,
+  installAssistantFoldHook,
+} from "./assistant-message";
 
 /**
  * Patch-free user-message treatment (decision-23).
@@ -58,12 +63,29 @@ export function addRails(markdown: string, theme: Theme, availableWidth: number,
 }
 
 export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { enabled: () => boolean } } = {}): void {
-  // The Ctrl+O redraw seam is process-global; probe it once per loaded extension.
+  // The reply redraw seam is process-global; probe it once per loaded extension.
   const foldHook = installAssistantFoldHook(() => options.quiet?.enabled() === true);
   let currentCtx: ExtensionContext | undefined;
+  let repliesExpanded = false;
 
   pi.on("session_start", async (_event, ctx) => {
     currentCtx = ctx;
+    repliesExpanded = false;
+  });
+
+  pi.registerShortcut("alt+o", {
+    description: "Fold or unfold Quiet reply text",
+    handler: async (ctx) => {
+      repliesExpanded = !repliesExpanded;
+      beginAssistantFoldTransition();
+      try {
+        const expanded = ctx.ui.getToolsExpanded();
+        ctx.ui.setToolsExpanded(!expanded);
+        ctx.ui.setToolsExpanded(expanded);
+      } finally {
+        endAssistantFoldTransition();
+      }
+    },
   });
 
   pi.on("session_tree", async (_event, ctx) => {
@@ -80,7 +102,7 @@ export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { ena
     if (context.messageType === "assistant") {
       return decorateAssistantMarkdown(markdown, ctx.ui.theme, context.availableWidth, context.isStreaming, {
         enabled: foldHook && options.quiet?.enabled() === true,
-        expanded: ctx.ui.getToolsExpanded(),
+        expanded: repliesExpanded,
       });
     }
     if (context.messageType !== "user") return markdown;

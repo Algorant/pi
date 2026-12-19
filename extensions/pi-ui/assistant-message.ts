@@ -397,7 +397,7 @@ function decorateSections(markdown: string, theme: Theme, availableWidth: number
 export interface AssistantFold {
   /** Quiet or Calm is on for this session. */
   enabled: boolean;
-  /** Pi's global tool-output expansion (`Ctrl+O`) is on. */
+  /** Reply text is unfolded for this session (`Alt+O`, task-1073). */
   expanded: boolean;
 }
 
@@ -425,14 +425,12 @@ export function endAssistantFoldTransition(): void {
 }
 
 /**
- * Guarded seam for `Ctrl+O` (task-1068). Pi's own `setToolsExpanded` calls
+ * Guarded redraw seam (task-1068, task-1073). Pi's own `setToolsExpanded` calls
  * `setExpanded` on every chat child it treats as expandable, but
- * `AssistantMessageComponent` has none, so replies never redrew on that key. The
- * added method invalidates a reply only while Quiet or Calm is on (or during the
- * one forced pass that switching Quiet off needs to restore full replies); with
- * Quiet off, `Ctrl+O` does no assistant work. The Markdown transformer reads
- * `getToolsExpanded()` at render time, so the fold follows the key in both
- * directions. The exact prototype is probed first, and an existing foreign
+ * `AssistantMessageComponent` has none. The added method invalidates a reply
+ * only during a forced pass (an `Alt+O` press or a Quiet switch), so ordinary
+ * `Ctrl+O` folds tool cards only and does no assistant work. The Markdown
+ * transformer reads the session's reply-fold flag at render time. The exact prototype is probed first, and an existing foreign
  * `setExpanded` is left alone. `false` means replies stay whole.
  */
 export function installAssistantFoldHook(enabled: () => boolean): boolean {
@@ -453,7 +451,7 @@ export function installAssistantFoldHook(enabled: () => boolean): boolean {
     prototype.setExpanded = function (this: { invalidate?: () => void }): void {
       const current = registry[FOLD_HOOK];
       if (!current) return;
-      if (current.enabled() || current.transition) this.invalidate?.();
+      if (current.transition) this.invalidate?.();
     };
     registry[FOLD_HOOK] = state;
     return true;
@@ -481,8 +479,8 @@ function closingTldr(lines: string[], code: boolean[]): { start: number; end: nu
 /**
  * Quiet/Calm fold: the closing TLDR first, every Decision section next, and one
  * dim `▸ N lines` marker counting the hidden non-blank lines. Returns undefined
- * whenever the reply must stay whole: streaming, no width, Quiet off, `Ctrl+O`
- * expanded, no genuine closing TLDR, or a `## Decision` heading the box parser
+ * whenever the reply must stay whole: streaming, no width, Quiet off, `Alt+O`
+ * unfolded, no genuine closing TLDR, or a `## Decision` heading the box parser
  * cannot read safely. Display only: the stored reply is never changed.
  */
 function foldAssistantReply(
