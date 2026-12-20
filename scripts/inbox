@@ -24,6 +24,8 @@
  *                           send only a strictly keyed answer through the reservation-aware path
  *   inbox window-answer-reserved --task <board>:task-N --key answer:<board>:task-N:<questionId> <body>
  *                           reserve and queue a marked result to this terminal only
+ *   inbox window-review-pass --task <board>:task-N --question <questionId> [--post <post-link>] [--note-stdin]
+ *                           queue the fixed non-answer Review pass request to local Herdra; note-stdin reads the note verbatim
  *   inbox result <HC recipient> <outcome> queue a native program result (t7, a name, or machine/t7)
  *   inbox result --herdra-window-answer <board>:task-N <self> <answer>
  *                           Herdra's own window answer: a result to its own terminal carrying env.task
@@ -258,6 +260,49 @@ if (command === "window-answer-reserved") {
     from: { machine, ...self }, to: { machine, ...self }, body: text, task, key, herdraWindowAnswer: true };
   try { console.log(await requestAnswer(env)); }
   catch (error) { fail(error instanceof Error ? error.message : String(error)); }
+  process.exit(0);
+}
+
+if (command === "window-review-pass") {
+  const options = new Map<string, string>();
+  let noteStdin = false;
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (arg === "--note-stdin") {
+      if (noteStdin) fail(`${command}: --note-stdin may appear only once`);
+      noteStdin = true;
+    } else if (["--task", "--question", "--post"].includes(arg)) {
+      const value = rest[++index];
+      if (!value || value.startsWith("--") || options.has(arg)) fail(`${command}: ${arg} needs one value and may appear only once`);
+      options.set(arg, value);
+    } else fail(`${command}: unexpected argument ${arg}`);
+  }
+  const task = options.get("--task");
+  const question = options.get("--question");
+  const post = options.get("--post");
+  if (!task || !/^[^:\s]+:task-[0-9]+$/.test(task)) fail(`${command} needs a root --task <board>:task-N`);
+  if (!question || question !== question.trim() || /\s/.test(question)) fail(`${command} needs --question <questionId>`);
+  if (post && !/^https?:\/\/[^\s]+\/p\/[\w-]+(?:[?#][^\s]*)?$/.test(post)) fail(`${command} --post needs a Sideshow post link`);
+  if (!isHc()) fail(`${command} needs a native HC terminal`);
+  const self = await hcAddress(process.env.HC_TERMINAL_ID!);
+  const listed = await hcJson(["ls", "--json"]);
+  const herdras = (listed.terminals ?? []).filter((t: any) => t.state === "live" && !t.parent && !String(t.address).includes("/")
+    && String(t.where ?? "").toLowerCase() === "herdra / main");
+  if (herdras.length !== 1) fail(`${command} needs exactly one live parentless herdra / main terminal on this core (found ${herdras.length})`);
+  if (herdras[0].address !== self.terminal) fail(`${command} is Herdra's only: this terminal ${self.terminal} is not herdra / main (${herdras[0].address})`);
+  const note = noteStdin ? await Bun.stdin.text() : undefined;
+  const body = ["Review pass requested by Algorant", `Task: ${task}`, `Question id: ${question}`,
+    ...(post ? [`Sideshow: ${post}`] : []), ...(note !== undefined && note.length ? [`Note: ${note}`] : [])].join("\n");
+  const machine = localMachine();
+  const env: Envelope = { v: 1, id: newId(), at: new Date().toISOString(), kind: "request", reply_to: null,
+    from: { machine, ...self }, to: { machine, ...self }, body, task };
+  try { await dropHcEnvelope(env, self.terminal, true); }
+  catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof DropOutcomeError && error.outcome === "unknown") fail(`outcome unknown; do not resend ${env.id}: ${reason}`);
+    fail(`message ${env.id} was not enqueued: ${reason}`);
+  }
+  console.log(env.id);
   process.exit(0);
 }
 
@@ -566,5 +611,5 @@ if (command === "pause" || command === "resume") {
   reopenMessage(id, note.join(" ").trim() || `was closed: ${view.closed.note}`, await localActor());
   console.log(`Reopened ${id} (was closed: ${view.closed.note}).`);
 } else {
-  fail(`unknown command ${command} (open, recent, thread, close, reopen, archive, sweep, pause, resume, paused, request, request-reserved, window-answer-reserved, result, exited)`);
+  fail(`unknown command ${command} (open, recent, thread, close, reopen, archive, sweep, pause, resume, paused, request, request-reserved, window-answer-reserved, window-review-pass, result, exited)`);
 }
