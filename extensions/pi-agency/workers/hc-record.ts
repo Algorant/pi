@@ -1,7 +1,6 @@
 import { link, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, isAbsolute } from "node:path";
 import { newId } from "../state.ts";
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import {
   type WorkerAssignment, type WorkerQuestion, type WorkerReport,
   validateWorkerAssignment, validateWorkerQuestion, validateWorkerReport,
@@ -304,6 +303,12 @@ export const hcOutcomePath = (id: string) => recordPath(integrationOutcomeDirect
 const hcStartPath = (invocationId: string) => recordPath(handoffRecordDirectory(), `${invocationId}.started`);
 const hcHandoffPath = (invocationId: string) => recordPath(handoffRecordDirectory(), invocationId);
 
+/** Keep read-only standalone callers loadable without Pi's SDK; writes still use its shared file queue. */
+async function withWorkerFileMutationQueue<T>(path: string, run: () => Promise<T>): Promise<T> {
+  const { withFileMutationQueue } = await import("@earendil-works/pi-coding-agent");
+  return withFileMutationQueue(path, run);
+}
+
 async function readOptional<T>(path: string, validate: (value: unknown) => T): Promise<T | undefined> {
   let raw: string;
   try { raw = await readFile(path, "utf8"); }
@@ -389,7 +394,7 @@ function controlIdentityKey(record: HcWorkerRecord): string {
  * record, or the current one unchanged. */
 export async function updateHcWorkerRecord(id: string, change: (current: HcWorkerRecord) => HcWorkerRecord | Promise<HcWorkerRecord>): Promise<HcWorkerRecord> {
   const path = hcRecordPath(id);
-  return withFileMutationQueue(path, async () => {
+  return withWorkerFileMutationQueue(path, async () => {
     const current = await readHcWorkerRecord(id);
     const next = await change(current);
     if (next === current) return current;
@@ -417,14 +422,14 @@ export async function publishHcWorkerHandoff(handoff: HcWorkerHandoff): Promise<
 /** Serializes this owner's lifecycle mutations of one Worker (finish, discard,
  * continuation, pause, recovery) so parallel tool calls cannot interleave steps. */
 export function withHcWorkerLifecycle<T>(agent: string, run: () => Promise<T>): Promise<T> {
-  return withFileMutationQueue(join(handoffRecordDirectory(), `.lifecycle-${agent}`), run);
+  return withWorkerFileMutationQueue(join(handoffRecordDirectory(), `.lifecycle-${agent}`), run);
 }
 export async function readHcWorkerOutcome(id: string): Promise<HcWorkerOutcome> {
   return validateHcWorkerOutcome(JSON.parse(await readFile(hcOutcomePath(id), "utf8")));
 }
 export async function writeHcWorkerOutcome(outcome: HcWorkerOutcome): Promise<void> {
   const path = hcOutcomePath(outcome.deliveryId);
-  await withFileMutationQueue(path, () => writeWorkerRecordJson(path, validateHcWorkerOutcome(outcome)));
+  await withWorkerFileMutationQueue(path, () => writeWorkerRecordJson(path, validateHcWorkerOutcome(outcome)));
 }
 async function nativeIds(directory: string): Promise<string[]> {
   let names: string[];
