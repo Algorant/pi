@@ -25,20 +25,35 @@ type UsageTotals = { input: number; output: number; cost: number };
 
 /**
  * Session usage is accumulated forward from a cursor instead of rescanned on
- * every paint. The cursor is an entry count, so a restored session is scanned
- * once and later turns cost only their own new entries.
+ * every paint. SessionManager.getLeafId() guards the shallow getEntries() copy;
+ * its tail ID is tracked separately so /tree leaves do not trigger repeat copies.
  */
 function createUsageAccumulator() {
 	let totals: UsageTotals = { input: 0, output: 0, cost: 0 };
 	let cursor = 0;
+	let sessionId: string | undefined;
+	let lastObservedLeafId: string | null | undefined;
+	let lastEntriesTailId: string | undefined;
 	return {
 		reset() {
 			totals = { input: 0, output: 0, cost: 0 };
 			cursor = 0;
+			sessionId = undefined;
+			lastObservedLeafId = undefined;
+			lastEntriesTailId = undefined;
 		},
 		consume(ctx: ExtensionContext): UsageTotals {
-			const entries = ctx.sessionManager.getEntries();
-			if (entries.length < cursor) {
+			const manager = ctx.sessionManager;
+			const currentSessionId = manager.getSessionId();
+			const leafId = manager.getLeafId();
+			if (sessionId === currentSessionId && leafId === lastObservedLeafId) return totals;
+			if (sessionId !== currentSessionId) {
+				totals = { input: 0, output: 0, cost: 0 };
+				cursor = 0;
+				lastEntriesTailId = undefined;
+			}
+			const entries = manager.getEntries();
+			if (entries.length < cursor || (cursor > 0 && entries[cursor - 1]?.id !== lastEntriesTailId)) {
 				totals = { input: 0, output: 0, cost: 0 };
 				cursor = 0;
 			}
@@ -54,6 +69,9 @@ function createUsageAccumulator() {
 				totals.cost += usage.cost?.total ?? 0;
 			}
 			cursor = entries.length;
+			sessionId = currentSessionId;
+			lastObservedLeafId = leafId;
+			lastEntriesTailId = entries.at(-1)?.id;
 			return totals;
 		},
 	};
@@ -131,14 +149,13 @@ const FOOTER_TIERS: readonly FooterTier[] = [
 ];
 const MAX_POWERBAR_WINDOWS = 2;
 
-function formatLimits(ctx: ExtensionContext, theme: Theme, state: LimitState, tier: FooterTier, separator: string): string | undefined {
+function formatLimits(ctx: ExtensionContext, theme: Theme, state: LimitState, tier: FooterTier, separator: string, provider: UsageProvider | undefined): string | undefined {
 	if (state.status === "loading" && state.windows.length === 0) return theme.fg("dim", "limits …");
 	if (state.status === "error" && state.windows.length === 0) return theme.fg("warning", state.error === LIMITS_LOGIN_HINT ? LIMITS_LOGIN_HINT : "limits ?");
 	const windows = prioritizeWindowsForModel(filterPowerbarWindows(state.windows), ctx.model?.id).slice(0, MAX_POWERBAR_WINDOWS);
 	if (windows.length === 0) return undefined;
 
 	const now = Date.now();
-	const provider = getUsageProvider(ctx);
 	const rendered = windows.map((window) => {
 		const pct = Math.round(window.usedPercent);
 		// An unused 5h window's reset is Google's rolled-forward placeholder, not a
@@ -178,6 +195,7 @@ function buildLine(
 	totals: UsageTotals,
 	contextStats: { tokens?: number; percent?: number } | undefined,
 	quiet: boolean,
+	provider: UsageProvider | undefined,
 ): string {
 	if (width <= 1) return " ".slice(0, width);
 	// Herdr repaints a VS16 emoji at the right edge as a monochrome text glyph
@@ -208,7 +226,7 @@ function buildLine(
 		const tokens = tokenParts.length > 0 ? theme.fg("dim", tokenParts.join(" ")) : "";
 		const quietLabel = quiet ? theme.fg("accent", "Quiet") : "";
 		const left = [identity, tokens, formatContextBar(contextStats, theme, tier), quietLabel].filter(Boolean).join(separator);
-		const limitsText = formatLimits(ctx, theme, activeLimits, tier, separator);
+		const limitsText = formatLimits(ctx, theme, activeLimits, tier, separator, provider);
 		const right = limitsText ? `${limitsText}${separator}${modelText}` : modelText;
 		return { left, right };
 	};
@@ -239,6 +257,8 @@ export function registerPowerbar(pi: ExtensionAPI) {
 	const refreshInFlight = new Map<UsageProvider, Promise<void>>();
 	const refreshControllers = new Map<UsageProvider, AbortController>();
 	const usage = createUsageAccumulator();
+	let currentUsageProvider: UsageProvider | undefined;
+	let providerGeneration = 0;
 	// ctx.getContextUsage() walks the conversation, so it is measured once per event:
 	// calling it from the footer made every keystroke pay for a 33k-entry session.
 	let contextStats: { tokens?: number; percent?: number } | undefined;
@@ -261,6 +281,19 @@ export function registerPowerbar(pi: ExtensionAPI) {
 
 	// The powerbar owns the footer slot rather than a belowEditor widget so that no
 	// built-in footer renders beneath it. It always renders exactly one line.
+	function resolveCurrentUsageProvider(ctx: ExtensionContext): UsageProvider | undefined {
+		const next = getUsageProvider(ctx);
+		if (next !== currentUsageProvider) {
+			currentUsageProvider = next;
+			providerGeneration += 1;
+			limitsByProvider.clear();
+			for (const controller of refreshControllers.values()) controller.abort();
+			refreshControllers.clear();
+			refreshInFlight.clear();
+		}
+		return next;
+	}
+
 	function refresh() {
 		const ctx = currentCtx;
 		if (!ctx) return;
@@ -275,6 +308,7 @@ export function registerPowerbar(pi: ExtensionAPI) {
 		// ctx.getContextUsage() walks the conversation, so it is measured here and
 		// reused by every paint until the next event.
 		contextStats = getContextStats(ctx);
+		resolveCurrentUsageProvider(ctx);
 		ctx.ui.setFooter((_tui, theme) => ({
 			// A footer installed before a reload outlives it, and the ctx captured at
 			// install time throws once the session is replaced: this render must never
@@ -284,10 +318,9 @@ export function registerPowerbar(pi: ExtensionAPI) {
 				const current = currentCtx;
 				if (!current) return [""];
 				try {
-					const provider = getUsageProvider(current);
 					const totals = usage.consume(current);
 					const quietNow = quiet.on && quiet.sessionId === current.sessionManager.getSessionId();
-					return [buildLine(pi, current, theme, width, getLimitState(provider), codexWeekSnapshot, fast, totals, contextStats, quietNow)];
+					return [buildLine(pi, current, theme, width, getLimitState(currentUsageProvider), codexWeekSnapshot, fast, totals, contextStats, quietNow, currentUsageProvider)];
 				} catch {
 					return [""];
 				}
@@ -302,8 +335,9 @@ export function registerPowerbar(pi: ExtensionAPI) {
 	}
 
 	function scheduleLimitRefreshOrThrow(ctx: ExtensionContext, force = false) {
-		const provider = getUsageProvider(ctx);
+		const provider = resolveCurrentUsageProvider(ctx);
 		if (!provider) return;
+		const generation = providerGeneration;
 		if (isTruthyEnvFlag(process.env.PI_OFFLINE)) return;
 		if (refreshInFlight.has(provider)) return;
 		const limits = getLimitState(provider);
@@ -316,10 +350,12 @@ export function registerPowerbar(pi: ExtensionAPI) {
 		const fetcher = PLAN_FETCHERS[provider];
 		const controller = new AbortController();
 		refreshControllers.set(provider, controller);
-		const refreshPromise = refreshLimitsProvider(
+		let refreshPromise: Promise<void>;
+		refreshPromise = refreshLimitsProvider(
 			provider,
 			() => fetcher(ctx, controller.signal),
 			(raw, fetchedAt) => {
+				if (generation !== providerGeneration) return;
 				const windows = Array.isArray(raw) ? raw : raw.windows;
 				const planType = provider === "openai" && !Array.isArray(raw) ? raw.planType : undefined;
 				const planInfo = Array.isArray(raw) ? {} : planInfoOf(raw);
@@ -332,6 +368,7 @@ export function registerPowerbar(pi: ExtensionAPI) {
 			{ signal: controller.signal },
 		)
 			.catch((err) => {
+				if (generation !== providerGeneration) return;
 				if (err instanceof LimitsRefreshLockError) {
 					limitsByProvider.set(provider, { ...(readCachedLimits(provider) ?? loadingState), status: "error", error: err.message });
 					return;
@@ -360,8 +397,8 @@ export function registerPowerbar(pi: ExtensionAPI) {
 					});
 			})
 			.finally(() => {
-				refreshInFlight.delete(provider);
-				refreshControllers.delete(provider);
+				if (refreshInFlight.get(provider) === refreshPromise) refreshInFlight.delete(provider);
+				if (refreshControllers.get(provider) === controller) refreshControllers.delete(provider);
 				refresh();
 			});
 		refreshInFlight.set(provider, refreshPromise);
@@ -404,9 +441,13 @@ export function registerPowerbar(pi: ExtensionAPI) {
 		try { if (ctx.hasUI) ctx.ui.setFooter(undefined); } catch { /* already replaced */ }
 		for (const controller of refreshControllers.values()) controller.abort();
 		refreshControllers.clear();
+		refreshInFlight.clear();
+		providerGeneration += 1;
+		limitsByProvider.clear();
 		usage.reset();
 		currentCtx = undefined;
 		codexWeekSnapshot = undefined;
+		currentUsageProvider = undefined;
 		fast = { enabled: false, eligible: false };
 	});
 
