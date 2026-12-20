@@ -180,7 +180,6 @@ function createTool(state: TodoState, onUpdate: (ctx: ExtensionContext) => void)
     ) {
       if (params.operation === "read") {
         const todos = state.read();
-        onUpdate(ctx);
         return {
           content: [{ type: "text" as const, text: todos.length ? JSON.stringify(todos, null, 2) : "No todos." }],
           details: { operation: "read", todos } satisfies TodoDetails,
