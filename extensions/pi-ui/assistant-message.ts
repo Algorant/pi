@@ -32,7 +32,7 @@ import { invalidateRedrawSeam, installRedrawSeam } from "./redraw-seam";
  * - A well-formed standalone `## Decision` section (task-826) is drawn as a thin
  *   muted-ochre box once the message settles; see ./decision-box.ts. Anything
  *   that does not fit its strict form keeps the rules above.
- * - With Quiet or Calm on, a settled reply that ends in a genuine `[[TLDR]]`
+ * - With the chat's reply layer quiet, a settled reply that ends in a genuine `[[TLDR]]`
  *   paragraph outside code is folded to that TLDR first, every Decision section,
  *   and a dim hidden-line count (task-1068); Pi's global `Ctrl+O` expands it and
  *   folds it back through a guarded component hook. Anything unsafe stays whole.
@@ -394,23 +394,20 @@ function decorateSections(markdown: string, theme: Theme, availableWidth: number
   return out.join("\n");
 }
 
-/** What the Quiet/Calm fold needs to know about this session at render time. */
+/** What the reply-layer fold needs to know about this session at render time. */
 export interface AssistantFold {
-  /** Quiet or Calm is on for this session. */
+  /** This chat's reply layer is quiet (task-1074). */
   enabled: boolean;
-  /** Reply text is unfolded for this session (`Alt+O`, task-1073). */
-  expanded: boolean;
 }
 
 const REDRAW_SEAM = Symbol.for("pi-ui:assistant-redraw-seam:pi-1.10");
 const LEGACY_FOLD_SEAM = Symbol.for("pi-ui:assistant-fold-seam:pi-1.10");
 
 /**
- * Guarded redraw seam (task-1068, task-1073, task-1074). Quiet switches and
- * `Alt+O` invalidate replies directly instead of toggling Pi's global tool
- * expansion. Pi calls `AssistantMessageComponent.updateContent` from the
+ * Guarded redraw seam (task-1068, task-1073, task-1074). Layer switches
+ * invalidate replies directly instead of toggling Pi's global tool expansion. Pi calls `AssistantMessageComponent.updateContent` from the
  * constructor, so the shared seam records every live reply without touching
- * individual tool cards or Pi's `Ctrl+O`. `false` means replies stay whole.
+ * individual tool cards. `false` means replies stay whole.
  */
 export function installAssistantRedrawSeam(): boolean {
   try {
@@ -435,6 +432,40 @@ export function invalidateAssistantReplies(): boolean {
   return invalidateRedrawSeam(REDRAW_SEAM);
 }
 
+const THINKING_SEAM = Symbol.for("pi-ui:thinking-layer-seam:pi-1.10");
+
+type ThinkingSeam = { hidden: () => boolean };
+
+/**
+ * Per-chat thinking layer (task-1074). Pi decides thinking visibility from one
+ * process-wide flag that its own Ctrl+T writes to settings.json; the chat's layer
+ * replaces that flag on every redraw instead, so nothing shared is written. Pi
+ * calls `updateContent` for each construction and redraw, and the getter is
+ * swapped on `/reload` while the prototype wrapper is installed once.
+ */
+export function installThinkingLayerSeam(hidden: () => boolean): boolean {
+  try {
+    const registry = globalThis as unknown as { [key: symbol]: ThinkingSeam | undefined };
+    const existing = registry[THINKING_SEAM];
+    if (existing) {
+      existing.hidden = hidden;
+      return true;
+    }
+    const prototype = (AssistantMessageComponent as unknown as { prototype?: Record<string, unknown> }).prototype;
+    if (!prototype || typeof prototype.updateContent !== "function") return false;
+    const state: ThinkingSeam = { hidden };
+    const original = prototype.updateContent as (this: { hideThinkingBlock?: boolean }, ...args: unknown[]) => unknown;
+    prototype.updateContent = function (this: { hideThinkingBlock?: boolean }, ...args: unknown[]): unknown {
+      this.hideThinkingBlock = state.hidden();
+      return original.apply(this, args);
+    };
+    registry[THINKING_SEAM] = state;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const HIDDEN_MARK = "▸";
 
 /**
@@ -452,10 +483,10 @@ function closingTldr(lines: string[], code: boolean[]): { start: number; end: nu
 }
 
 /**
- * Quiet/Calm fold: the closing TLDR first, every Decision section next, and one
+ * Reply-layer fold: the closing TLDR first, every Decision section next, and one
  * dim `▸ N lines` marker counting the hidden non-blank lines. Returns undefined
- * whenever the reply must stay whole: streaming, no width, Quiet off, `Alt+O`
- * unfolded, no genuine closing TLDR, or a `## Decision` heading the box parser
+ * whenever the reply must stay whole: streaming, no width, the reply layer
+ * shown, no genuine closing TLDR, or a `## Decision` heading the box parser
  * cannot read safely. Display only: the stored reply is never changed.
  */
 function foldAssistantReply(
@@ -465,7 +496,7 @@ function foldAssistantReply(
   isStreaming: boolean,
   fold: AssistantFold | undefined,
 ): string | undefined {
-  if (!fold?.enabled || fold.expanded || isStreaming || availableWidth <= 0) return undefined;
+  if (!fold?.enabled || isStreaming || availableWidth <= 0) return undefined;
   const lines = markdown.split("\n");
   const scan = scanMarkdownCode(lines);
   if (scan.ambiguous) return undefined;

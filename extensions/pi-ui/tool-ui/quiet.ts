@@ -15,10 +15,10 @@ import {
 import type { ToolUiTone } from "./core/types";
 
 /**
- * Fallback quiet tool rows (Algorant's `/quiet-mode`, herdra:task-508).
+ * Fallback quiet tool rows (Algorant's quiet chat, herdra:task-508, task-1074).
  *
  * `./quiet-thread.ts` owns the current thread presentation (stacked rows, one
- * counted line per user turn for every tool, calm). This module is what draws a
+ * counted line per user turn for every tool). This module is what draws a
  * row when that patch is missing or has degraded: while the mode is on, a settled
  * row draws one physical line (`✓` success, `!` warning, `✗` failure, `●` running),
  * and consecutive successes of the five cards pi-ui owns collapse onto the first
@@ -42,8 +42,18 @@ const QUIET_TOOLS = new Set(["read", "bash", "edit", "write", "codemode"]);
 export type QuietKind = "success" | "warning" | "error" | "running" | "opaque";
 export type QuietVerdict = { kind: QuietKind; reason?: string };
 
-/** The mode's three levels: off, one line per turn, and Calm (no thread tool rows). */
-export type QuietLevel = "off" | "quiet" | "calm";
+/** The tool layer's two states: full cards, or one counted line per turn. */
+export type QuietLevel = "off" | "quiet";
+
+/**
+ * One chat's three presentation layers (task-1074); `true` means that layer is quiet.
+ * `/quiet` sets all three together; Ctrl+T, Ctrl+O and Alt+O flip one each.
+ */
+export type QuietLayers = { thinking: boolean; tools: boolean; reply: boolean };
+
+export function allLayers(quiet: boolean): QuietLayers {
+  return { thinking: quiet, tools: quiet, reply: quiet };
+}
 
 /** `true` when quiet mode may collapse and group this tool's rows. */
 export function isQuietTool(name: string): boolean {
@@ -375,8 +385,7 @@ type QuietRow = { invalidate: () => void; signature: string };
  * `toolCallId` and cleared on every session lifecycle event; no row state is kept.
  */
 export class QuietModeController {
-  private levelValue: QuietLevel = "off";
-  private on = false;
+  private layersValue: QuietLayers = allLayers(false);
   // True while the guarded thread seam owns the transcript rows: the renderer
   // wrapper then always hands out the untouched card (Ctrl+O, HTML export),
   // because it no longer decides what the thread draws.
@@ -387,21 +396,27 @@ export class QuietModeController {
   private readonly index = new QuietIndex(() => this.branch(), () => this.leafId());
   private refreshQueued = false;
 
+  /** The tool layer is quiet: tool rows fold to one line per turn. */
   enabled(): boolean {
-    return this.on;
+    return this.layersValue.tools;
   }
 
   level(): QuietLevel {
-    return this.levelValue;
+    return this.layersValue.tools ? "quiet" : "off";
   }
 
-  setLevel(level: QuietLevel): void {
-    this.levelValue = level;
-    this.on = level !== "off";
+  layers(): QuietLayers {
+    return { ...this.layersValue };
   }
 
-  setEnabled(on: boolean): void {
-    this.setLevel(on ? "quiet" : "off");
+  /** At least one layer is quiet (compact user rails, the footer's Quiet mark). */
+  anyQuiet(): boolean {
+    const l = this.layersValue;
+    return l.thinking || l.tools || l.reply;
+  }
+
+  setLayers(layers: QuietLayers): void {
+    this.layersValue = { ...layers };
   }
 
   threadOwned(): boolean {

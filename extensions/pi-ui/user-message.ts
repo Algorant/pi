@@ -1,6 +1,6 @@
 import { UserMessageComponent, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { decorateAssistantMarkdown, installAssistantRedrawSeam, invalidateAssistantReplies } from "./assistant-message";
+import { decorateAssistantMarkdown, installAssistantRedrawSeam } from "./assistant-message";
 import { invalidateRedrawSeam, installRedrawSeam } from "./redraw-seam";
 
 /**
@@ -65,25 +65,14 @@ export function invalidateUserMessages(): boolean {
   return invalidateRedrawSeam(USER_REDRAW_SEAM);
 }
 
-export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { enabled: () => boolean } } = {}): void {
+export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { anyQuiet: () => boolean; layers: () => { reply: boolean } } } = {}): void {
   // The redraw seams are process-global; probe them once per loaded extension.
   const replyRedraw = installAssistantRedrawSeam();
   installRedrawSeam(USER_REDRAW_SEAM, UserMessageComponent, "rebuild");
   let currentCtx: ExtensionContext | undefined;
-  let repliesExpanded = false;
 
   pi.on("session_start", async (_event, ctx) => {
     currentCtx = ctx;
-    repliesExpanded = false;
-  });
-
-  pi.registerShortcut("alt+o", {
-    description: "Fold or unfold Quiet reply text",
-    handler: async () => {
-      if (!replyRedraw || options.quiet?.enabled() !== true) return;
-      repliesExpanded = !repliesExpanded;
-      invalidateAssistantReplies();
-    },
   });
 
   pi.on("session_tree", async (_event, ctx) => {
@@ -99,12 +88,11 @@ export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { ena
     if (!ctx?.hasUI) return markdown;
     if (context.messageType === "assistant") {
       return decorateAssistantMarkdown(markdown, ctx.ui.theme, context.availableWidth, context.isStreaming, {
-        enabled: replyRedraw && options.quiet?.enabled() === true,
-        expanded: repliesExpanded,
+        enabled: replyRedraw && options.quiet?.layers().reply === true,
       });
     }
     if (context.messageType !== "user") return markdown;
     const displayed = markdown.replace(ATTACHED_IMAGE_PATH_RE, "[pasted image attached]");
-    return addRails(displayed, ctx.ui.theme, context.availableWidth, options.quiet?.enabled() === true);
+    return addRails(displayed, ctx.ui.theme, context.availableWidth, options.quiet?.anyQuiet() === true);
   });
 }

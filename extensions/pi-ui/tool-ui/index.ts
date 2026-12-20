@@ -14,7 +14,7 @@ export type ToolUiOptions = { quiet?: QuietModeController };
  * before Pi emits session_start. It also records each top-level call's real
  * execution window into its result details for the cards' duration label.
  *
- * With `quiet`, the pi-ui extension passes its session-only `/quiet-mode`
+ * With `quiet`, the pi-ui extension passes its per-chat quiet
  * controller: rows keep their unchanged cards while the mode is off.
  */
 export function registerToolUi(pi: ExtensionAPI, options: ToolUiOptions = {}): void {

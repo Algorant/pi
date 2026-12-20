@@ -1,13 +1,12 @@
 import { ToolExecutionComponent, type Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { themeSignature } from "./core/render-cache";
-import { formatDuration, statusIcon, toolName, truncatePlain } from "./core/text";
+import { formatDuration, statusIcon, toolName } from "./core/text";
 import { readToolTiming } from "./core/timing";
 import {
   QUIET_ENTRY_TYPE,
   classifyToolResult,
   quietRowLine,
-  quietRowTarget,
   type QuietLevel,
   type QuietVerdict,
 } from "./quiet";
@@ -30,10 +29,8 @@ import {
  * every top-level tool call is covered (built-in, pi-ui card, or foreign) and
  * `/reload` rebuilds identical lines. A turn's calls (since the last user or
  * custom message) share one counted line at their first call; failures, warnings,
- * ask_me questions and blocking results draw their own line. Calm draws no line
- * for successful or running calls at all and leaves failures and questions in the
- * thread. Ctrl+O (Pi's expanded state) always calls the untouched original, so
- * every full card is one keystroke away.
+ * ask_me questions and blocking results draw their own line. Pi's expanded state
+ * (the tool layer shown, task-1074) always calls the untouched original.
  */
 
 /** The state quiet-mode.ts hands to the seam; every value is read at render time. */
@@ -103,7 +100,7 @@ type Item = { kind: "text"; } | { kind: "user"; } | { kind: "break"; } | { kind:
  * Custom entries whose renderer draws a visible card in the transcript. Every other
  * custom entry (pi-request-metrics, nstar-note, pi-reload bookkeeping, the quiet-mode
  * state, model and profile records) renders nothing, so it must not split a turn's
- * tool calls or clear Calm's working line between model rounds.
+ * tool calls between model rounds.
  */
 const VISIBLE_CUSTOM_ENTRY_TYPES = new Set(["pi-model-cutover", "pi-reload-summary"]);
 
@@ -148,17 +145,12 @@ class ThreadIndex {
   // changes only with a new entry, which recomputes. The theme signature, not
   // the proxy's reference, detects a theme swap.
   private drawn = new Map<string, { width: number; signature: string; lines: string[] }>();
-  // The latest group only counts as the current turn when a user/custom message
-  // did not follow it; otherwise a turn with no calls yet has no live line.
-  private current: Group | undefined;
-
   constructor(private readonly presentation: ThreadPresentation) {}
 
   reset(): void {
     this.key = "";
     this.calls.clear();
     this.drawn.clear();
-    this.current = undefined;
   }
 
   /** The settled row's lines drawn earlier at this width and theme, if any. */
@@ -174,15 +166,6 @@ class ThreadIndex {
   view(id: string): Call | undefined {
     this.refresh();
     return this.calls.get(id);
-  }
-
-  /** The current turn's group: everything since the last user or custom message. */
-  lastGroup(): { group: Group; calls: Call[] } | undefined {
-    this.refresh();
-    const group = this.current;
-    if (!group) return undefined;
-    const calls = this.members(group);
-    return calls.length > 0 ? { group, calls } : undefined;
   }
 
   members(group: Group): Call[] {
@@ -207,7 +190,6 @@ class ThreadIndex {
   private compute(entries: BranchEntry[]): void {
     this.calls = new Map();
     this.drawn.clear();
-    this.current = undefined;
 
     const results = new Map<string, ResultLike>();
     for (const entry of entries) {
@@ -271,7 +253,6 @@ class ThreadIndex {
         // Assistant text does not end the turn: every call of a turn shares one line.
         if (item.kind === "break" || item.kind === "user") {
           flush();
-          this.current = undefined;
         }
         continue;
       }
@@ -299,13 +280,11 @@ class ThreadIndex {
       run.names.push(item.name);
       if (call.running) run.live = true;
     }
-    const last = flush();
-    if (last) this.current = last;
+    flush();
 
     // Visibility and the one blank line: only the first line of a turn's group
     // (or a broken-out row) is drawn, and a blank appears only where text meets
-    // the first visible tool row. Ctrl+O bypasses all of this in the patch below.
-    const calm = this.presentation.level() === "calm";
+    // the first visible tool row. Expanded cards bypass all of this in the patch below.
     let lastVisibleTool = false;
     // A user message's markdown ends with its own blank padding row, so the first
     // tool row after it needs no second blank from the thread.
@@ -330,7 +309,7 @@ class ThreadIndex {
       if (!call) continue;
       call.leadingBlank = !lastVisibleTool && !blankSupplied;
       const owner = call.group === undefined || call.group.ids[0] === call.id;
-      call.display = call.attention || (!calm && owner);
+      call.display = call.attention || owner;
       if (call.display) {
         lastVisibleTool = true;
         blankSupplied = false;
@@ -409,7 +388,7 @@ function threadLines(row: ToolRow, width: number, presentation: ThreadPresentati
     presentation.degrade("a tool row has no toolName/toolCallId");
     return undefined;
   }
-  // Ctrl+O (Pi's expanded state) always draws the untouched card.
+  // Pi's expanded state (the tool layer shown) always draws the untouched card.
   if (row.expanded === true) return undefined;
   // A tool whose own renderer deliberately draws nothing keeps drawing nothing.
   if (row.hideComponent === true) return [];
@@ -419,10 +398,7 @@ function threadLines(row: ToolRow, width: number, presentation: ThreadPresentati
   const call = index.view(id);
   if (!call) {
     // A call is constructed while its arguments stream, before Pi persists the
-    // assistant message. Calm draws no tool row in the thread at all: the live
-    // call appears in the working line above the editor, never here.
-    if (level === "calm") return [];
-    // Quiet draws one running line rather than its full card, then hands over to
+    // assistant message. Quiet draws one running line rather than its full card, then hands over to
     // the turn line as soon as the branch carries the call.
     const pending = row.result === undefined || row.isPartial === true;
     const verdict = classifyToolResult(name, row.args, row.result, pending);
@@ -496,38 +472,4 @@ export function installQuietThreadSeam(presentation: ThreadPresentation): SeamRe
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
-}
-
-/**
- * The live call list for Calm's working line above the editor:
- * `task move ✓ · manus start ● Duplicate Read rows · 14s`. Static template from
- * branch data only; the seconds come from the recorded windows, never a timer.
- */
-export function buildCalmWorkingLine(presentation: ThreadPresentation): string | undefined {
-  if (presentation.level() !== "calm") return undefined;
-  const theme = presentation.theme();
-  if (!theme) return undefined;
-  const index = new ThreadIndex(presentation);
-  const turn = index.lastGroup();
-  if (!turn) return undefined;
-  const { calls } = turn;
-  const parts: string[] = [];
-  for (const call of calls) {
-    const glyph = call.running
-      ? statusIcon(theme, "pending")
-      : call.verdict.kind === "error"
-        ? statusIcon(theme, "error")
-        : call.verdict.kind === "warning"
-          ? statusIcon(theme, "warning")
-          : statusIcon(theme, "success");
-    let part = `${toolName(theme, groupLabel(call.name))} ${glyph}`;
-    if (call.running) {
-      const target = truncatePlain(quietRowTarget(call.name, call.args).split("\n")[0] ?? "", 64).trim();
-      if (target) part += ` ${theme.fg("muted", target)}`;
-    }
-    parts.push(part);
-  }
-  const duration = formatDuration(groupSpan(calls, presentation).durationMs);
-  if (duration) parts.push(theme.fg("muted", duration));
-  return parts.join(theme.fg("dim", " · "));
 }

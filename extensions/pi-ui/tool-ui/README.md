@@ -19,7 +19,7 @@ This is the home for the OMP-inspired, not copied, Pi tool-call presentation sch
 tool-ui/
   index.ts               # register/export tool UI subsystem
   quiet.ts               # fallback quiet rows: one line, counted runs, warning/error/running rows
-  quiet-thread.ts        # the live thread patch: stacked rows, one counted line per turn, calm
+  quiet-thread.ts        # the live thread patch: stacked rows, one counted line per turn
   core/
     card.ts              # framed card component and boxed renderer helper
     render-cache.ts      # cross-frame render memoization for card components
@@ -77,15 +77,15 @@ Tool loadouts are per session. After this cutover start a fresh session; `/tree`
 
 ## Quiet rows
 
-`../quiet-mode.ts` owns the opt-in, session-only `/quiet-mode` state and command. `quiet-thread.ts` owns the
+`../quiet-mode.ts` owns the per-chat quiet layers; this section is the tool layer. `quiet-thread.ts` owns the
 thread presentation: one guarded prototype patch of Pi's own `ToolExecutionComponent.render`, which probes
 `ToolExecutionComponent.prototype.render` and `setExpanded` at load. If either seam is missing, nothing is
-patched and `quiet.ts` keeps drawing the earlier one-line rows, with one visible diagnostic and a `console.error`
-(calm degrades to quiet). Every value the patch reads — mode level, theme, session branch — is a live getter, and
+patched and `quiet.ts` keeps drawing the earlier one-line rows, with one visible diagnostic and a `console.error`.
+Every value the patch reads — mode level, theme, session branch — is a live getter, and
 a `/reload` rebinds the patch to the new extension instance rather than leaving it on the replaced context.
 
-While the mode is on, a settled row draws one physical line, and Pi's global expansion (`Ctrl+O`) always draws the
-unchanged original component, so every card is one keystroke away:
+While the tool layer is quiet, a settled row draws one physical line; with it shown (`Ctrl+O`), Pi's expanded
+state draws the unchanged original component:
 
 - **success / any tool** — one line for the whole turn: `✓ 3 tools · read · grep · ls · 18s`;
 - **warning** — `! Read · backups/big.log · 1245/5000 lines`;
@@ -100,10 +100,8 @@ recorded execution windows, read at paint time, never a timer. Only failures, wa
 results with a question envelope (`questions`, `questionId`) break out onto their own line; they end nothing, so
 the turn's other calls still share the one line. Nested codemode calls stay inside the codemode card.
 
-`calm` draws no line for successful or running calls at all; `quiet-mode.ts` puts the current calls on Pi's
-working line above the editor (`read ✓ · grep ✓ · ls ● backups · 14s`). Failures and questions still draw their
-single row in the thread. Nothing is persisted: the group is rebuilt from `ctx.sessionManager.getBranch()`, so
-`/reload` and a resume rebuild the same line.
+Nothing is persisted: the group is rebuilt from `ctx.sessionManager.getBranch()`, so `/reload` and a resume
+rebuild the same line.
 
 Rows stack: the blank line Pi's tool component pushes above every row is removed, and one blank stays only where
 text meets the first visible tool row. A user message's rails drop their two inner blank lines, and the invisible
