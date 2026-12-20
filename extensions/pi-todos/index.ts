@@ -180,6 +180,7 @@ function createTool(state: TodoState, onUpdate: (ctx: ExtensionContext) => void)
     ) {
       if (params.operation === "read") {
         const todos = state.read();
+        onUpdate(ctx);
         return {
           content: [{ type: "text" as const, text: todos.length ? JSON.stringify(todos, null, 2) : "No todos." }],
           details: { operation: "read", todos } satisfies TodoDetails,
@@ -314,7 +315,6 @@ export default function piTodos(pi: ExtensionAPI) {
     if (bound) refreshSubtasks();
   });
   pi.on("session_tree", async (_event, ctx) => reconstruct(ctx));
-  pi.on("turn_end", async (_event, ctx) => { scheduleUpdateWidget(ctx); });
   pi.on("tool_result", async (event) => {
     if (bound && changesSubtasks(event.toolName)) refreshSubtasks();
   });
