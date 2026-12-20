@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseColor, visibleWidth, type Color } from "@earendil-works/pi-tui";
 import { AssistantMessageComponent, type Theme } from "@earendil-works/pi-coding-agent";
 import { decorateDecisionBoxes, scanDecisionSections, scanMarkdownCode } from "./decision-box";
+import { invalidateRedrawSeam, installRedrawSeam } from "./redraw-seam";
 
 /**
  * Assistant-side emphasis drawing (task-750).
@@ -401,63 +402,37 @@ export interface AssistantFold {
   expanded: boolean;
 }
 
-const FOLD_HOOK = Symbol.for("pi-ui:assistant-fold-seam:pi-1.10");
-
-type FoldHookState = {
-  enabled: () => boolean;
-  /** A Quiet switch is forcing one redraw of every reply, including the switch off. */
-  transition: boolean;
-};
-
-type FoldHookRegistry = {
-  [key: symbol]: FoldHookState | undefined;
-};
-
-/** Force the next `setToolsExpanded` pass to invalidate every reply, then stop. */
-export function beginAssistantFoldTransition(): void {
-  const state = (globalThis as unknown as FoldHookRegistry)[FOLD_HOOK];
-  if (state) state.transition = true;
-}
-
-export function endAssistantFoldTransition(): void {
-  const state = (globalThis as unknown as FoldHookRegistry)[FOLD_HOOK];
-  if (state) state.transition = false;
-}
+const REDRAW_SEAM = Symbol.for("pi-ui:assistant-redraw-seam:pi-1.10");
+const LEGACY_FOLD_SEAM = Symbol.for("pi-ui:assistant-fold-seam:pi-1.10");
 
 /**
- * Guarded redraw seam (task-1068, task-1073). Pi's own `setToolsExpanded` calls
- * `setExpanded` on every chat child it treats as expandable, but
- * `AssistantMessageComponent` has none. The added method invalidates a reply
- * only during a forced pass (an `Alt+O` press or a Quiet switch), so ordinary
- * `Ctrl+O` folds tool cards only and does no assistant work. The Markdown
- * transformer reads the session's reply-fold flag at render time. The exact prototype is probed first, and an existing foreign
- * `setExpanded` is left alone. `false` means replies stay whole.
+ * Guarded redraw seam (task-1068, task-1073, task-1074). Quiet switches and
+ * `Alt+O` invalidate replies directly instead of toggling Pi's global tool
+ * expansion. Pi calls `AssistantMessageComponent.updateContent` from the
+ * constructor, so the shared seam records every live reply without touching
+ * individual tool cards or Pi's `Ctrl+O`. `false` means replies stay whole.
  */
-export function installAssistantFoldHook(enabled: () => boolean): boolean {
-  const registry = globalThis as unknown as FoldHookRegistry;
+export function installAssistantRedrawSeam(): boolean {
   try {
     const constructor = AssistantMessageComponent as unknown;
     if (typeof constructor !== "function") return false;
     const prototype = (constructor as { prototype?: Record<string, unknown> }).prototype;
-    if (!prototype || typeof prototype.invalidate !== "function") return false;
-    const installed = registry[FOLD_HOOK];
-    if (installed) {
-      installed.enabled = enabled;
-      installed.transition = false;
-      return true;
+    if (!prototype) return false;
+    // Retire the task-1068/1073 prototype method on a live /reload.
+    const registry = globalThis as unknown as { [key: symbol]: unknown };
+    if (registry[LEGACY_FOLD_SEAM] !== undefined) {
+      delete prototype.setExpanded;
+      delete registry[LEGACY_FOLD_SEAM];
     }
-    if (typeof prototype.setExpanded === "function") return false;
-    const state: FoldHookState = { enabled, transition: false };
-    prototype.setExpanded = function (this: { invalidate?: () => void }): void {
-      const current = registry[FOLD_HOOK];
-      if (!current) return;
-      if (current.transition) this.invalidate?.();
-    };
-    registry[FOLD_HOOK] = state;
-    return true;
+    return installRedrawSeam(REDRAW_SEAM, AssistantMessageComponent, "updateContent").installed;
   } catch {
     return false;
   }
+}
+
+/** Invalidate every live reply so its Markdown transformer runs again. */
+export function invalidateAssistantReplies(): boolean {
+  return invalidateRedrawSeam(REDRAW_SEAM);
 }
 
 const HIDDEN_MARK = "▸";

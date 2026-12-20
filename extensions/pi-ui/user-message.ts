@@ -1,11 +1,7 @@
-import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { UserMessageComponent, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import {
-  beginAssistantFoldTransition,
-  decorateAssistantMarkdown,
-  endAssistantFoldTransition,
-  installAssistantFoldHook,
-} from "./assistant-message";
+import { decorateAssistantMarkdown, installAssistantRedrawSeam, invalidateAssistantReplies } from "./assistant-message";
+import { invalidateRedrawSeam, installRedrawSeam } from "./redraw-seam";
 
 /**
  * Patch-free user-message treatment (decision-23).
@@ -62,9 +58,17 @@ export function addRails(markdown: string, theme: Theme, availableWidth: number,
   return compact ? `${top}\n${markdown}\n${bottom}` : `${top}\n\n${markdown}\n\n${bottom}`;
 }
 
+const USER_REDRAW_SEAM = Symbol.for("pi-ui:user-redraw-seam:pi-1.10");
+
+/** Invalidate every live user message so its rails pick up the current Quiet state. */
+export function invalidateUserMessages(): boolean {
+  return invalidateRedrawSeam(USER_REDRAW_SEAM);
+}
+
 export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { enabled: () => boolean } } = {}): void {
-  // The reply redraw seam is process-global; probe it once per loaded extension.
-  const foldHook = installAssistantFoldHook(() => options.quiet?.enabled() === true);
+  // The redraw seams are process-global; probe them once per loaded extension.
+  const replyRedraw = installAssistantRedrawSeam();
+  installRedrawSeam(USER_REDRAW_SEAM, UserMessageComponent, "rebuild");
   let currentCtx: ExtensionContext | undefined;
   let repliesExpanded = false;
 
@@ -75,16 +79,10 @@ export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { ena
 
   pi.registerShortcut("alt+o", {
     description: "Fold or unfold Quiet reply text",
-    handler: async (ctx) => {
+    handler: async () => {
+      if (!replyRedraw || options.quiet?.enabled() !== true) return;
       repliesExpanded = !repliesExpanded;
-      beginAssistantFoldTransition();
-      try {
-        const expanded = ctx.ui.getToolsExpanded();
-        ctx.ui.setToolsExpanded(!expanded);
-        ctx.ui.setToolsExpanded(expanded);
-      } finally {
-        endAssistantFoldTransition();
-      }
+      invalidateAssistantReplies();
     },
   });
 
@@ -101,7 +99,7 @@ export function registerUserMessageUi(pi: ExtensionAPI, options: { quiet?: { ena
     if (!ctx?.hasUI) return markdown;
     if (context.messageType === "assistant") {
       return decorateAssistantMarkdown(markdown, ctx.ui.theme, context.availableWidth, context.isStreaming, {
-        enabled: foldHook && options.quiet?.enabled() === true,
+        enabled: replyRedraw && options.quiet?.enabled() === true,
         expanded: repliesExpanded,
       });
     }
