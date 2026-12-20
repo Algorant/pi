@@ -75,7 +75,20 @@ type BranchMessage = {
 type ContentBlock = { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown; text?: unknown };
 
 /** One run of consecutive successful calls, in session order. */
-export type QuietGroup = { ids: string[]; names: string[]; position: number };
+export type QuietGroup = { ids: string[]; names: string[] };
+type QuietMembership = { group: QuietGroup; position: number };
+
+function sameGroup(a: QuietGroup, b: QuietGroup | undefined): boolean {
+  if (!b || a.ids.length !== b.ids.length || a.names.length !== b.names.length) return false;
+  for (let i = 0; i < a.ids.length; i++) {
+    if (a.ids[i] !== b.ids[i] || a.names[i] !== b.names[i]) return false;
+  }
+  return true;
+}
+
+function sameMembership(a: QuietMembership | undefined, b: QuietMembership | undefined): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.group === b.group && a.position === b.position);
+}
 
 function record(value: unknown): Record_ | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record_) : undefined;
@@ -274,7 +287,7 @@ export function quietGroupLine(theme: Theme, names: string[]): string {
  */
 export class QuietIndex {
   private leaf: string | undefined;
-  private readonly views = new Map<string, QuietGroup>();
+  private views = new Map<string, QuietMembership>();
 
   constructor(
     private readonly branch: () => BranchEntry[],
@@ -286,20 +299,11 @@ export class QuietIndex {
     this.views.clear();
   }
 
-  /** The run this call belongs to, or `undefined` for a solo or non-quiet row. */
-  lookup(toolCallId: string | undefined): QuietGroup | undefined {
+  /** The run and this call's position, or `undefined` for a solo or non-quiet row. */
+  lookup(toolCallId: string | undefined): QuietMembership | undefined {
     if (!toolCallId) return undefined;
     this.refresh();
     return this.views.get(toolCallId);
-  }
-
-  /** Stable fingerprint of a row's group membership, used to invalidate changed rows. */
-  signature(toolCallId: string | undefined): string {
-    if (!toolCallId) return "solo";
-    this.refresh();
-    const view = this.views.get(toolCallId);
-    if (!view) return "solo";
-    return `run|${view.position}|${view.ids.join(",")}|${view.names.join(",")}`;
   }
 
   private refresh(): void {
@@ -332,11 +336,14 @@ export class QuietIndex {
       });
     }
 
-    this.views.clear();
+    const previousViews = this.views;
+    this.views = new Map();
     let run: { ids: string[]; names: string[] } | undefined;
     const flush = () => {
       if (!run) return;
-      run.ids.forEach((id, position) => this.views.set(id, { ...run!, position }));
+      const previous = previousViews.get(run.ids[0]!)?.group;
+      const group = previous && sameGroup(run, previous) ? previous : { ids: run.ids, names: run.names };
+      run.ids.forEach((id, position) => this.views.set(id, { group, position }));
       run = undefined;
     };
 
@@ -374,7 +381,7 @@ export class QuietIndex {
 }
 
 /** What the controller needs from each rendered row: a live way to ask Pi to redraw it. */
-type QuietRow = { invalidate: () => void; signature: string };
+type QuietRow = { invalidate: () => void; membership: QuietMembership | undefined };
 
 /**
  * Quiet mode state shared by the command, the session lifecycle and the renderers.
@@ -416,7 +423,12 @@ export class QuietModeController {
   }
 
   setLayers(layers: QuietLayers): void {
+    const toolsChanged = this.layersValue.tools !== layers.tools;
     this.layersValue = { ...layers };
+    if (toolsChanged) {
+      this.index.reset();
+      for (const row of this.rows.values()) row.membership = undefined;
+    }
   }
 
   threadOwned(): boolean {
@@ -424,7 +436,16 @@ export class QuietModeController {
   }
 
   setThreadOwned(owned: boolean): void {
+    if (this.seamOwned === owned) return;
+    const wasOwned = this.seamOwned;
     this.seamOwned = owned;
+    if (wasOwned && !owned) {
+      // The backup index was intentionally idle while the thread seam owned rows.
+      // Rebuild from the live branch before the fallback rows redraw.
+      this.index.reset();
+      for (const row of this.rows.values()) row.membership = undefined;
+      this.invalidateAll();
+    }
   }
 
   /** Point the group index at the active session branch, keeping rendered rows for a redraw. */
@@ -440,8 +461,8 @@ export class QuietModeController {
     this.index.reset();
   }
 
-  lookup(toolCallId: string | undefined): QuietGroup | undefined {
-    return this.index.lookup(toolCallId);
+  lookup(toolCallId: string | undefined): QuietMembership | undefined {
+    return this.backupActive() ? this.index.lookup(toolCallId) : undefined;
   }
 
   /** Register (or refresh) one top-level row's redraw callback. */
@@ -449,7 +470,10 @@ export class QuietModeController {
     if (!toolCallId || typeof invalidate !== "function" || toolCallId.includes("/")) return;
     const row = this.rows.get(toolCallId);
     if (row) row.invalidate = invalidate;
-    else this.rows.set(toolCallId, { invalidate, signature: this.index.signature(toolCallId) });
+    else this.rows.set(toolCallId, {
+      invalidate,
+      membership: this.backupActive() ? this.index.lookup(toolCallId) : undefined,
+    });
   }
 
   /** Redraw every row after a mode toggle or a branch change. */
@@ -459,7 +483,7 @@ export class QuietModeController {
 
   /** Redraw the rows whose run membership changed, once the current frame has settled. */
   scheduleRefresh(): void {
-    if (this.refreshQueued) return;
+    if (!this.backupActive() || this.refreshQueued) return;
     this.refreshQueued = true;
     queueMicrotask(() => {
       this.refreshQueued = false;
@@ -467,11 +491,16 @@ export class QuietModeController {
     });
   }
 
+  private backupActive(): boolean {
+    return this.enabled() && !this.seamOwned;
+  }
+
   private refresh(): void {
+    if (!this.backupActive()) return;
     for (const [toolCallId, row] of this.rows) {
-      const signature = this.index.signature(toolCallId);
-      if (signature === row.signature) continue;
-      row.signature = signature;
+      const membership = this.index.lookup(toolCallId);
+      if (sameMembership(membership, row.membership)) continue;
+      row.membership = membership;
       this.fire(row);
     }
   }
@@ -533,12 +562,12 @@ class QuietSlot implements Component {
     if (this.state.quietResult === undefined) return card();
     const verdict = this.state.quietVerdict ?? { kind: "running" };
     if (verdict.kind === "success" && isQuietTool(this.name)) {
-      const group = this.mode.lookup(this.state.quietToolCallId);
-      if (group && group.ids.length > 1) {
-        if (group.position !== 0) return []; // hidden successful sibling
+      const membership = this.mode.lookup(this.state.quietToolCallId);
+      if (membership && membership.group.ids.length > 1) {
+        if (membership.position !== 0) return []; // hidden successful sibling
         const theme = this.state.quietTheme;
         if (!theme) return this.line(verdict, width);
-        return this.clip(quietGroupLine(theme, group.names), width);
+        return this.clip(quietGroupLine(theme, membership.group.names), width);
       }
     }
     return this.line(verdict, width);
