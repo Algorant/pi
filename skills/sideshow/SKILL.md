@@ -33,7 +33,35 @@ Do not use a targeted add merely to represent a new step. A concrete post id is 
 
 ## Visual-first posts
 
-Lead with the thing to judge: a matched before/after for a change, or a diagram when the relationship itself is the evidence. [Choose a primitive](#choose-a-primitive) before writing the post. Show the problem, solution and build in that order where relevant. Use plain headings with short summaries and bullets. Put the decision card after the visual evidence, not instead of it. Follow the [Studio Reports brief and examples](../studio/SKILL.md#reports) for answer-first reporting, proof, and choices-last ordering.
+Lead with the answer and its evidence. [Choose a primitive](#choose-a-primitive) before writing the post. Every change review shows Before and After evidence, even when Algorant did not explicitly ask for before/after; every review visual has four parts: problem, why it is bad with a number (count, time, size or Big-O), fix, and Before → After. Use real captures for visible changes, a styled card for findings, and a diagram only when flow itself is the evidence. A raw table or uncaptioned default flowchart is never the visual. Keep the first visual dark; if it is HTML, use `<style>` or a kit. The owner opens their own render and lists its PNG path. Name every requested deliverable, then end with one clear ask. Put the decision card after visual evidence, not instead of it. Follow the [Studio Reports brief and examples](../studio/SKILL.md#reports) for answer-first reporting, proof, and choices-last ordering.
+
+Here is a copyable HTML card for findings; replace the bracketed content and keep the four parts. Its variables let Sideshow's dark theme style the card; use real Before and After evidence. The `<style>`/kit requirement applies to HTML visuals, not PNGs or other image evidence. For more on choosing visual evidence, see global memory `reviews/visualize-properly.md` and `reviews/design-review-scope.md`.
+
+```html
+<style>
+.review-card{background:var(--color-background-secondary,#282828);color:var(--color-text-primary,#ebdbb2);border:1px solid var(--color-border-secondary,#504945);border-radius:var(--border-radius-lg,10px);padding:1rem;font:400 1rem/1.5 var(--font-sans,system-ui,sans-serif)}
+.review-card h2{font-size:1.2rem;font-weight:500;margin:0 0 .75rem}
+.review-card h3{font-size:.8rem;font-weight:500;margin:0 0 .4rem;color:var(--color-text-secondary,#a89984)}
+.review-grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
+.review-part,.review-pane{border:1px solid var(--color-border-secondary,#504945);border-radius:var(--border-radius-md,8px);padding:.75rem}
+.review-grid>.review-part:nth-of-type(3){grid-column:1/-1}
+.review-before-after{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
+@media(max-width:520px){.review-grid,.review-before-after{grid-template-columns:1fr}.review-before-after{grid-column:1}}
+</style>
+<article class="review-card">
+  <h2>[Answer: one-line result]</h2>
+  <div class="review-grid">
+    <section class="review-part"><h3>1 · Problem</h3>[What is wrong]</section>
+    <section class="review-part"><h3>2 · Why it is bad</h3>[Count, time, size or Big-O; explain its impact]</section>
+    <section class="review-part"><h3>3 · Fix</h3>[What changed or is proposed]</section>
+    <div class="review-before-after">
+      <section class="review-pane"><h3>Before</h3>[Captioned picture or evidence]</section>
+      <section class="review-pane"><h3>After</h3>[Matching captioned picture or evidence]</section>
+    </div>
+  </div>
+  <p>[One clear ask]</p>
+</article>
+```
 
 ### Primitives
 
@@ -51,7 +79,7 @@ Follow [Studio: Reports](../studio/SKILL.md#reports) for report format, includin
 - **Proof before publishing.** Inspect every image and verify each before/after pair shows the same crop of the actual change, from real data with one example carried through both. Never use captures with unrelated content, and never take a capture by opening anything over Algorant's screen. Say whether the post is ready for review or needs Algorant's decision.
 - **An explanation is the typed `explanation` surface.** A post that explains a diagnosis, incident or what happened is one `{kind:"explanation", issue, how, solution}` surface: the issue, how it happened, the solution, in that order. By default that surface is the whole post: add no evidence tables, caveat lists, file paths or extra surfaces unless Algorant asks; he asks for detail when he wants it. Each field is one short plain paragraph on a single line, at most 600 characters, and all three are required. The tool refuses a missing, blank, over-length field or any line break (including a leading or trailing one), names the field and its length, and posts nothing, so shorten and resend. It is posted as ordinary Markdown (`## Issue`, `## How it happened`, `## Solution`), so no `markdown` surface is needed. Passing validation proves only the shape: before sending, check that the issue paragraph says what is wrong, the how paragraph says how it came about, and the solution paragraph says the fix, each in its own field. This applies only to explanations: research, decision and visual posts keep the visual-first format above. To change an explanation, send a typed replacement (`sideshow_update_post`, or `sideshow_edit_surface` with a `surface` of kind `explanation`); a content-only edit is plain Markdown and bypasses the limits, so do not use it on an explanation. (Format example, not typed tool usage: [the short Hokum explanation](http://desktop.tail1cefc.ts.net:8228/p/YDkcpIFYeCs) shows the three-paragraph shape.)
 - **Prose meant for him carries no code identifiers, paths or flags.** Those belong in the detail sections, a quotation, or a `code` surface; the prose says what happens, not what is called.
-- **A flow, lifecycle or architecture is a diagram**, not a paragraph of arrows.
+- **Show flow only when flow is evidence.** When a flow, lifecycle or architecture relationship is what the reader must judge, use the fitting diagram rather than a paragraph of arrows; otherwise choose another primitive.
 - **No `#` heading inside a body.** The post title is the title; start at `##`, one concept per post.
 - **The Herdr window** is Herdra's native Sideshow mod — a floating overlay in the Herdr app that draws one session's posts as cards, not the browser page (`herdr` skill).
 - `> [!NOTE]` and `> [!WARNING]` callouts are supported by the Herdr window.
@@ -64,7 +92,7 @@ reaches Sideshow; [Studio](../studio/SKILL.md) owns how to make it.
 | What to show | Primitive and Sideshow path | Where to start |
 | --- | --- | --- |
 | A system boundary or how pieces fit | C4 or architecture → native `mermaid` | [Studio: Pele](../studio/SKILL.md#pele); [C4](https://pele.run/examples/c4) or [architecture](https://pele.run/examples/architecture) |
-| A change: what is different and what stays | Matched before/after → upload actual UI captures, then use `image`; Pele Block → `mermaid` for aligned structures | [Matched captures](../studio/SKILL.md#mockups-and-proof); [Block examples](https://pele.run/examples/block) |
+| A change review | Four-part visual: real matched captures for visible changes, a styled card for findings; choose a diagram only when flow itself is evidence | [Matched captures](../studio/SKILL.md#mockups-and-proof); [Studio: Reports](../studio/SKILL.md#reports) |
 | A branch, handoff or approval | Flowchart, sequence or state → native `mermaid`, only if the path matters | [Studio: Pele family examples](../studio/SKILL.md#family-examples) |
 | Milestones or a schedule the reader must judge | Timeline for observed milestones; Gantt for an evidenced schedule → native `mermaid` | [Timeline](https://pele.run/examples/timeline) or [Gantt](https://pele.run/examples/gantt) |
 | Measured values that change a choice | XY chart with units and scope → native `mermaid` | [XY chart examples](https://pele.run/examples/xychart) |
@@ -99,7 +127,7 @@ being asked to judge.
 | job | surface | why |
 | --- | --- | --- |
 | a decision for him | the visual evidence, then a decision card | the evidence is judged first and the card states the ask and approval scope; see **Visual-first posts** above |
-| a comparison | short `markdown` bullets or a small table with brief cells | scannable; no large tables or prose-filled cells |
+| a comparison | short `markdown` bullets or a small table with brief cells | supplemental and scannable; never a substitute for the styled four-part visual in a review |
 | a README or doc | `markdown` exactly as its audience sees it | review the reader's view, not the source |
 | command output | `terminal` | keeps ANSI where colour carries meaning |
 | research | a Pele diagram or a few plain-heading sections with one-line summaries and short bullets, sources last | visual or short answer first; evidence follows |

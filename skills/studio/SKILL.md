@@ -108,7 +108,7 @@ A mockup of something Algorant will see in Obsidian, a Pi pane or the Herdr app 
 
 ## Reports
 
-Use this look-book when writing a Sideshow report or another result that needs a person to judge it. Keep the main brief short (about 250 words is a soft limit): answer first, put one visual beside the claim it proves, leave choices until last, and put supporting detail behind links. The visual must be real evidence for the claim—matched captures for a visible change, an exact diff for edits, or a diagram only when a relationship needs explaining. Don't force a diagram where a capture, diff or short trace is the proof. Keep caveats that could change the choice in the brief.
+Use this look-book when writing a Sideshow report or another result that needs a person to judge it. Keep the main brief short (about 250 words is a soft limit): answer first, put one visual beside the claim it proves, leave choices until last, and put supporting detail behind links. Every review visual has four parts: the problem, why it is bad with a number (count, time, size or Big-O), the fix, and Before → After. Choose evidence by material: matched captures for a visible change, a styled card for findings, and a diagram only when flow itself is evidence. Keep an exact diff or short real trace beside the styled four-part visual when it proves the claim; neither replaces it. A comparison table is supplemental only. Keep caveats that could change the choice in the brief.
 
 ### Paired examples
 
@@ -227,8 +227,8 @@ header nodes solid; `%% change:` colours a before → after pair. Pele ignores a
 **Before → after.** A change. This is a pairing, not a diagram type; pick the pair by what changed:
 
 - *Something visible* (a screen, a window, a render): real captures side by side, same crop and scale, each captioned Before or After. Never redraw it as boxes.
-- *A change in structure or flow*: the same diagram type drawn twice with matching layout (same nodes and edges in the same order, so only the changed parts move), and the change colouring `%% change: id=removed id=new`. Removed parts are faded oxblood, dashed and struck through; new parts are fern and heavier; everything else is muted grey. Edge ids (`P e1@--> B`) mark changed edges; an edge touching a changed node takes its colour. Put the two renders side by side in one image: render each with the bridge (`bun ~/Projects/excalidraw/bridge/pele2excalidraw.ts before.mmd out/`), join them with `magick before.png after.png +append pair.png`, and post that as an image surface.
-- *A list of textual swaps*: a plain Markdown table with Before and After columns, not a drawing. Only when Algorant did not ask for before/after: when he asks, the report still needs a matching image pair (global AGENTS.md *"Before/after" means pictures*); the table may follow it.
+- *Flow itself is the evidence*: only then use the same diagram type twice with a matching layout (same nodes and edges in the same order, so only the changed parts move) and the change colouring `%% change: id=removed id=new`. Removed parts are faded oxblood, dashed and struck through; new parts are fern and heavier; everything else is muted grey. Edge ids (`P e1@--> B`) mark changed edges; an edge touching a changed node takes its colour. Put the two renders side by side in one image: render each with the bridge (`bun ~/Projects/excalidraw/bridge/pele2excalidraw.ts before.mmd out/`), join them with `magick before.png after.png +append pair.png`, and post that as an image surface. This is an evidence-specific choice, not the default for a change review.
+- *A list of textual swaps*: a plain Markdown table with Before and After columns, not a drawing. The table is supplemental only: a review still needs its styled four-part visual, and when Algorant asks for before/after, it also needs a matching image pair (global AGENTS.md *"Before/after" means pictures*).
 
 Example (structure or flow, from task-887): how a task moves, drawn twice.
 
