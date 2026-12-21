@@ -176,8 +176,8 @@ export function registerModelCutover(pi: ExtensionAPI, shared: Shared): {
     const state: Applying = applying = { request, ctx, fast: false };
     void (async () => {
       try {
-        const [provider, id] = request.control.model.split("/") as [string, string];
-        const target = ctx.modelRegistry.find(provider, id);
+        const slash = request.control.model.indexOf("/");
+        const target = ctx.modelRegistry.find(request.control.model.slice(0, slash), request.control.model.slice(slash + 1));
         if (!target) throw new Error(`unknown model ${request.control.model}`);
         if (!pi.getCommands().some((c) => c.name === "fast")) throw new Error("no /fast owner loaded (pi-providers)");
         const direct = request.control.authority === "direct";

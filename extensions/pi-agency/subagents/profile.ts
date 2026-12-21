@@ -30,10 +30,11 @@ export interface PiSubagentProfileDefinition {
 const PROFILE_FIELDS = new Set(["name", "description", "model", "thinking", "tools"]);
 export const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
+/** `provider/id`, split at the first slash: the id may itself be a path (`fireworks/accounts/fireworks/routers/...`) but never has an empty segment or whitespace. */
 export function validateModelIdentifier(value: string, label: string): string {
   const model = value.trim();
   const separator = model.indexOf("/");
-  if (separator <= 0 || separator === model.length - 1 || model.slice(separator + 1).includes("/")) {
+  if (separator <= 0 || /\s/.test(model) || model.slice(separator + 1).split("/").some((segment) => segment === "")) {
     throw new TypeError(`${label} must be an exact provider/model identifier`);
   }
   return model;

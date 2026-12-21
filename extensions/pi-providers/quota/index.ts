@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { BalanceInfo, MoneyLine, ProviderLimits, RateWindow, ResetCredits, UsageProvider } from "./quota-service.ts";
-import { CACHE_TTL_MS, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchRadiusLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, planInfoOf, readCachedLimits, refreshLimitsProvider, writeCachedLimits } from "./quota-service.ts";
+import { CACHE_TTL_MS, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError, fetchAnthropicLimits, fetchBasetenLimits, fetchCodexPlanLimits, fetchFireworksLimits, fetchOpenCodeGoLimits, fetchOpenRouterLimits, fetchRadiusLimits, fetchXaiLimits, filterPowerbarWindows, hasUsageCredentials, planInfoOf, readCachedLimits, refreshLimitsProvider, writeCachedLimits } from "./quota-service.ts";
 import { isCodexLoginNeeded } from "./codex-auth.ts";
 import { fetchAntigravityLimits } from "../antigravity/quota.ts";
 export { fetchAntigravityLimits };
@@ -10,7 +10,7 @@ export * from "./quota-service.ts";
 export { CodexLoginCancelledError, LIMITS_AUTH_PATH, LIMITS_LOGIN_HINT, LIMITS_LOGIN_PROVIDER, MissingCodexLoginError, hasCodexLimitsLogin, isCodexLoginCancelled, isCodexLoginNeeded, loginCodexLimits } from "./codex-auth.ts";
 
 export const PLAN_PROVIDERS = ["openai", "xai", "radius", "anthropic", "google-antigravity"] as const;
-export const API_PROVIDERS = ["opencode-go", "openrouter", "baseten"] as const;
+export const API_PROVIDERS = ["opencode-go", "openrouter", "baseten", "fireworks"] as const;
 export type LimitsProvider = (typeof PLAN_PROVIDERS)[number] | (typeof API_PROVIDERS)[number];
 export const LIMITS_PROVIDERS: readonly LimitsProvider[] = [...PLAN_PROVIDERS, ...API_PROVIDERS];
 
@@ -25,6 +25,7 @@ export const LABELS: Record<LimitsProvider, string> = {
   "opencode-go": "OpenCode Go",
   openrouter: "OpenRouter",
   baseten: "Baseten",
+  fireworks: "Fireworks",
 };
 
 
@@ -71,6 +72,7 @@ export function buildFetchers(ctx: ExtensionCommandContext): Partial<Record<Limi
     "opencode-go": (signal) => fetchOpenCodeGoLimits(ctx, signal),
     openrouter: (signal) => fetchOpenRouterLimits(ctx, signal),
     baseten: (signal) => fetchBasetenLimits(ctx, signal),
+    fireworks: (signal) => fetchFireworksLimits(ctx, signal),
   };
 }
 

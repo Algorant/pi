@@ -8,6 +8,7 @@ import { isOpenAICodexFastTarget } from "../pi-providers/openai/model.ts";
 import { currentWindowUsage, readCachedLimits } from "../pi-providers/quota/quota-service.ts";
 import { THINKING_LEVELS, validateModelIdentifier } from "./subagents/profile.ts";
 import { activeQuotaOverride, holdActive, localAgencySettings, localSettingsPath, quotaHolds, quotaOverrides, temporaryAgencySettings, MODEL_SET_ROLES, type ModelSetRole, type ModelSetSelection } from "./local-settings.ts";
+import { aliasedModelCompany, resolveModelAlias } from "../pi-providers/model-alias.ts";
 
 /**
  * The single source of default models (task-404). `agent/model-roles.json` holds
@@ -226,8 +227,8 @@ export type ResolvedRoleEntry = { entry: RoleEntry; catalog: CatalogModel; skipp
  * low reading, no current window) is unknown and the entry proceeds with that
  * notice. No fetch here.
  */
-const SET_QUOTA_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai", "xai", "radius", "opencode-go"]);
-const SET_QUOTA_LIMITS: Readonly<Record<string, number>> = Object.freeze({ "5h": 0.9, Day: 0.9, Week: 0.9, Month: 0.9 });
+const SET_QUOTA_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai", "xai", "radius", "opencode-go", "fireworks"]);
+const SET_QUOTA_LIMITS: Readonly<Record<string, number>> = Object.freeze({ "5h": 0.9, Day: 0.9, Week: 0.9, Month: 0.9, Rolling: 0.9 });
 const SET_QUOTA_RECENT_MS = 30 * 60_000;
 
 /** A limit as its percentage, exact for values the fixed 90% never needs (an override may be 0.5%). */
@@ -333,6 +334,8 @@ const MAJOR_COMPANIES: ReadonlySet<string> = new Set(["anthropic", "openai", "xa
 
 /** The company behind a `provider/id` model. Throws when it is not explicitly mapped. */
 export function modelCompany(model: string, where: string): string {
+  const aliasCompany = aliasedModelCompany(model);
+  if (aliasCompany) return aliasCompany;
   const separator = model.indexOf("/");
   const provider = model.slice(0, separator);
   if (AGGREGATOR_PROVIDERS.has(provider)) {
@@ -407,7 +410,8 @@ function ordinaryQuota(entry: RoleEntry, registry: RoleRegistry, path: string): 
  * the role's level.
  */
 export function resolveExplicitModel(role: RoleName | "review", model: string, thinking: ThinkingLevel | undefined, registry: RoleRegistry, path = modelRolesPath()): { model: string; thinking: ThinkingLevel; quota?: string; quotaCheckedAt?: number } {
-  const exact = validateModelIdentifier(model, "model");
+  const requested = validateModelIdentifier(model, "model");
+  const exact = resolveModelAlias(registry, requested, "Explicit model selection");
   const routed = aggregatorMajorCompany(exact);
   if (routed) throw new Error(`Model ${exact} routes ${routed.company} through ${routed.provider}; Anthropic, OpenAI and xAI models go direct, so it cannot be selected.`);
   const level = thinking ?? roleDefaultThinking(role, path);

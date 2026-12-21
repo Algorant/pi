@@ -4,10 +4,11 @@ import { basename } from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
 import { QUIET_STATE_EVENT, type QuietState } from "./quiet-mode";
+import { footerModelName } from "../pi-providers/model-alias.ts";
 import {
 	currentWindowUsage, fetchAnthropicLimits, fetchCodexPlanLimits, fetchXaiLimits, fetchRadiusLimits, fetchAntigravityLimits, filterPowerbarWindows, getUsageFailureDeadline, LimitsRefreshBlockedError, LimitsRefreshCachedError, LimitsRefreshContentionError,
 	getUsageProvider, isCodexLoginNeeded, planInfoOf, LIMITS_LOGIN_HINT, mapAnthropicUsage, prioritizeWindowsForModel, resetClaudeCodeVersionForTests, resolveClaudeCodeVersion,
-	readCachedLimits, refreshLimitsProvider, writeCachedLimits, LimitsRefreshLockError, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, unusedFiveHourWindow, windowResetText,
+	readCachedLimits, refreshLimitsProvider, writeCachedLimits, fetchFireworksLimits, LimitsRefreshLockError, isTruthyEnvFlag, CACHE_TTL_MS, POWERBAR_METER_WIDTH, unusedFiveHourWindow, windowResetText,
 	type LimitState, type ProviderLimits, type RateWindow, type UsageProvider,
 } from "../pi-providers/quota/index.ts";
 
@@ -19,6 +20,7 @@ const PLAN_FETCHERS: Record<UsageProvider, (ctx: ExtensionContext, signal?: Abor
 	xai: (ctx, signal) => fetchXaiLimits(ctx, signal),
 	radius: (ctx, signal) => fetchRadiusLimits(ctx, signal),
 	"google-antigravity": (_ctx, signal) => fetchAntigravityLimits(signal),
+	fireworks: (ctx, signal) => fetchFireworksLimits(ctx, signal),
 };
 
 type UsageTotals = { input: number; output: number; cost: number };
@@ -203,7 +205,8 @@ function buildLine(
 	const rightGutter = Math.min(3, width - 1);
 	const model = ctx.model;
 	const modelId = model?.id ?? "no-model";
-	const modelName = model && model.provider !== "anthropic" && model.provider !== "openai" ? `${model.provider}/${modelId}` : modelId;
+	const alias = footerModelName(ctx.modelRegistry, model ? { provider: model.provider, id: model.id } : undefined);
+	const modelName = alias ?? (model && model.provider !== "anthropic" && model.provider !== "openai" ? `${model.provider}/${modelId}` : modelId);
 	const thinking = model?.reasoning ? ` · ${pi.getThinkingLevel()}` : "";
 	const fastIndicator = fast.enabled && fast.eligible ? " ⚡️" : "";
 
