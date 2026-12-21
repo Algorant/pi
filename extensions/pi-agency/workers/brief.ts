@@ -67,6 +67,7 @@ function formatActiveProjectRules(rules: readonly WorkerProjectRule[]): string {
 
 const MECHANICS = [
   "Work only in this checkout and commit; the owner merges and cleans up, so do not merge, push, delete branches or remove the checkout.",
+  "Use relative agent/ paths for tracked Pi files, tandem_read (not the tandem CLI) for Tandem records; installed packages (agent/npm/node_modules, agent/git) are untracked and not in this checkout: use code_search/fetch_content, or worker_ask.",
   "If this needs a plan first, worker_report status=plan and wait for approval (worker_feedback approve:true) before editing.",
 ];
 

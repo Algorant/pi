@@ -56,6 +56,12 @@ export function workerBashNamesTarget(command: string, target: string): boolean 
   return forms.some((form) => new RegExp(`${escapeRegExp(form)}${boundary}`).test(command));
 }
 
+/** Wording only: the guard still blocks every path and command that names the target checkout. */
+const CHECKOUT_GUIDANCE =
+  "Use your own Worker checkout with relative paths: tracked files of the shared Pi home are under agent/ here (agent/AGENTS.md, agent/extensions/...); " +
+  "read Tandem records with tandem_read, not a tandem command or file path into the target; installed packages (agent/npm/node_modules, agent/git) are untracked, " +
+  "so they are not in your checkout: use code_search or fetch_content for package source, or worker_ask your owner.";
+
 function validTargetPath(value: string | undefined): value is string {
   return typeof value === "string" && isAbsolute(value) && resolve(value) === value;
 }
@@ -159,11 +165,11 @@ export function registerWorkerContext(pi: ExtensionAPI, dependencies: ContextDep
     if (sharedCheckout) return; // Explicit worktree:false: the captured source is the shared checkout.
     if (event.toolName === "bash" && typeof (event.input as { command?: unknown }).command === "string" &&
         workerBashNamesTarget((event.input as { command: string }).command, targetCheckoutPath)) {
-      return { block: true, terminate: false, reason: `Blocked because this command names the orchestrator target checkout ${targetCheckoutPath}. Use your own Worker checkout with relative paths.` };
+      return { block: true, terminate: false, reason: `Blocked because this command names the orchestrator target checkout ${targetCheckoutPath}. ${CHECKOUT_GUIDANCE}` };
     }
     const path = (event.input as { path?: unknown }).path;
     if (typeof path === "string" && workerPathIsInTarget(path, ctx.cwd, targetCheckoutPath)) {
-      return { block: true, terminate: false, reason: `Blocked because this path resolves inside the orchestrator target checkout ${targetCheckoutPath}. Use your own Worker checkout with relative paths.` };
+      return { block: true, terminate: false, reason: `Blocked because this path resolves inside the orchestrator target checkout ${targetCheckoutPath}. ${CHECKOUT_GUIDANCE}` };
     }
   });
 
