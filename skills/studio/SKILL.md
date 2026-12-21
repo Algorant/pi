@@ -31,7 +31,7 @@ Refresh that install with `bun update` in the same directory.
 | A diagram in Pi chat | Pi's built-in Mermaid renderer ([Mermaid in Pi chat](#mermaid-in-pi-chat)) | Unicode diagram in the transcript when supported and narrow enough; otherwise source |
 | A diagram in a Sideshow post | [Sideshow: choose a primitive](../sideshow/SKILL.md#choose-a-primitive), then `kind:"mermaid"` | Sideshow renders it hand-drawn (Pele layout, Excalidraw drawing); do not render or upload files yourself |
 | A document someone reads end to end: a report, spec, research write-up or handout, especially one with math, tables or diagrams | [Words](#words) | a self-contained Verdigris HTML page, or a terminal view |
-| A short report for Sideshow review | [Reports](#reports) | Answer first, one decisive visual, choices last; link supporting detail |
+| A short report for Sideshow review | [Reports](#reports) | Answer first, evidence beside the claim, choices last; link supporting detail |
 | A drawing Algorant opens and edits by hand: a sketch, a whiteboard, a layout he will move around | [Excalidraw](#excalidraw) | an `.excalidraw.md` drawing in his vault |
 | A video, animation, motion graphic, teaser, title card or poster | [fframes](#fframes) | a rendered video (draft first) |
 
@@ -108,7 +108,7 @@ A mockup of something Algorant will see in Obsidian, a Pi pane or the Herdr app 
 
 ## Reports
 
-Use this look-book when writing a Sideshow report or another result that needs a person to judge it. Keep the main brief short (about 250 words is a soft limit): answer first, put one visual beside the claim it proves, leave choices until last, and put supporting detail behind links. Every review visual has four parts: the problem, why it is bad with a number (count, time, size or Big-O), the fix, and Before → After. Choose evidence by material: matched captures for a visible change, a styled card for findings, and a diagram only when flow itself is evidence. Keep an exact diff or short real trace beside the styled four-part visual when it proves the claim; neither replaces it. A comparison table is supplemental only. Keep caveats that could change the choice in the brief.
+Use this look-book when writing a Sideshow report or another result that needs a person to judge it. Keep the main brief short: answer first, put the evidence beside the claim it proves, leave choices until last, and put supporting detail behind links. The evidence must be real for the claim—matched captures for a visible change, an exact diff for edits, or a diagram only when a relationship needs explaining. Don't force a diagram where a capture, diff or short trace is the proof. Keep caveats that could change the choice in the brief.
 
 ### Paired examples
 
@@ -227,8 +227,8 @@ header nodes solid; `%% change:` colours a before → after pair. Pele ignores a
 **Before → after.** A change. This is a pairing, not a diagram type; pick the pair by what changed:
 
 - *Something visible* (a screen, a window, a render): real captures side by side, same crop and scale, each captioned Before or After. Never redraw it as boxes.
-- *Flow itself is the evidence*: only then use the same diagram type twice with a matching layout (same nodes and edges in the same order, so only the changed parts move) and the change colouring `%% change: id=removed id=new`. Removed parts are faded oxblood, dashed and struck through; new parts are fern and heavier; everything else is muted grey. Edge ids (`P e1@--> B`) mark changed edges; an edge touching a changed node takes its colour. Put the two renders side by side in one image: render each with the bridge (`bun ~/Projects/excalidraw/bridge/pele2excalidraw.ts before.mmd out/`), join them with `magick before.png after.png +append pair.png`, and post that as an image surface. This is an evidence-specific choice, not the default for a change review.
-- *A list of textual swaps*: a plain Markdown table with Before and After columns, not a drawing. The table is supplemental only: a review still needs its styled four-part visual, and when Algorant asks for before/after, it also needs a matching image pair (global AGENTS.md *"Before/after" means pictures*).
+- *A change in structure or flow*: the same diagram type twice with a matching layout (same nodes and edges in the same order, so only the changed parts move) and the change colouring `%% change: id=removed id=new`. Removed parts are faded oxblood, dashed and struck through; new parts are fern and heavier; everything else is muted grey. Edge ids (`P e1@--> B`) mark changed edges; an edge touching a changed node takes its colour. Put the two renders side by side in one image: render each with the bridge (`bun ~/Projects/excalidraw/bridge/pele2excalidraw.ts before.mmd out/`), join them with `magick before.png after.png +append pair.png`, and post that as an image surface.
+- *A list of textual swaps*: a plain Markdown table with Before and After columns, not a drawing.
 
 Example (structure or flow, from task-887): how a task moves, drawn twice.
 

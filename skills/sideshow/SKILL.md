@@ -33,35 +33,7 @@ Do not use a targeted add merely to represent a new step. A concrete post id is 
 
 ## Visual-first posts
 
-Lead with the answer and its evidence. [Choose a primitive](#choose-a-primitive) before writing the post. Every change review shows Before and After evidence, even when Algorant did not explicitly ask for before/after; every review visual has four parts: problem, why it is bad with a number (count, time, size or Big-O), fix, and Before → After. Use real captures for visible changes, a styled card for findings, and a diagram only when flow itself is the evidence. A raw table or uncaptioned default flowchart is never the visual. Keep the first visual dark; if it is HTML, use `<style>` or a kit. The owner opens their own render and lists its PNG path. Name every requested deliverable, then end with one clear ask. Put the decision card after visual evidence, not instead of it. Follow the [Studio Reports brief and examples](../studio/SKILL.md#reports) for answer-first reporting, proof, and choices-last ordering.
-
-Here is a copyable HTML card for findings; replace the bracketed content and keep the four parts. Its variables let Sideshow's dark theme style the card; use real Before and After evidence. The `<style>`/kit requirement applies to HTML visuals, not PNGs or other image evidence. For more on choosing visual evidence, see global memory `reviews/visualize-properly.md` and `reviews/design-review-scope.md`.
-
-```html
-<style>
-.review-card{background:var(--color-background-secondary,#282828);color:var(--color-text-primary,#ebdbb2);border:1px solid var(--color-border-secondary,#504945);border-radius:var(--border-radius-lg,10px);padding:1rem;font:400 1rem/1.5 var(--font-sans,system-ui,sans-serif)}
-.review-card h2{font-size:1.2rem;font-weight:500;margin:0 0 .75rem}
-.review-card h3{font-size:.8rem;font-weight:500;margin:0 0 .4rem;color:var(--color-text-secondary,#a89984)}
-.review-grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
-.review-part,.review-pane{border:1px solid var(--color-border-secondary,#504945);border-radius:var(--border-radius-md,8px);padding:.75rem}
-.review-grid>.review-part:nth-of-type(3){grid-column:1/-1}
-.review-before-after{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
-@media(max-width:520px){.review-grid,.review-before-after{grid-template-columns:1fr}.review-before-after{grid-column:1}}
-</style>
-<article class="review-card">
-  <h2>[Answer: one-line result]</h2>
-  <div class="review-grid">
-    <section class="review-part"><h3>1 · Problem</h3>[What is wrong]</section>
-    <section class="review-part"><h3>2 · Why it is bad</h3>[Count, time, size or Big-O; explain its impact]</section>
-    <section class="review-part"><h3>3 · Fix</h3>[What changed or is proposed]</section>
-    <div class="review-before-after">
-      <section class="review-pane"><h3>Before</h3>[Captioned picture or evidence]</section>
-      <section class="review-pane"><h3>After</h3>[Matching captioned picture or evidence]</section>
-    </div>
-  </div>
-  <p>[One clear ask]</p>
-</article>
-```
+Lead with the answer and its evidence. [Choose a primitive](#choose-a-primitive) before writing the post, and show whatever lets Algorant judge: real captures for a visible change, a diagram when the relationship itself is the evidence. Put the decision card after the evidence, not instead of it. Follow the [Studio Reports brief and examples](../studio/SKILL.md#reports) for answer-first reporting, proof, and choices-last ordering.
 
 ### Primitives
 
@@ -92,7 +64,7 @@ reaches Sideshow; [Studio](../studio/SKILL.md) owns how to make it.
 | What to show | Primitive and Sideshow path | Where to start |
 | --- | --- | --- |
 | A system boundary or how pieces fit | C4 or architecture → native `mermaid` | [Studio: Pele](../studio/SKILL.md#pele); [C4](https://pele.run/examples/c4) or [architecture](https://pele.run/examples/architecture) |
-| A change review | Four-part visual: real matched captures for visible changes, a styled card for findings; choose a diagram only when flow itself is evidence | [Matched captures](../studio/SKILL.md#mockups-and-proof); [Studio: Reports](../studio/SKILL.md#reports) |
+| A change: what is different and what stays | Matched before/after → upload actual UI captures, then use `image`; Pele Block → `mermaid` for aligned structures | [Matched captures](../studio/SKILL.md#mockups-and-proof); [Block examples](https://pele.run/examples/block) |
 | A branch, handoff or approval | Flowchart, sequence or state → native `mermaid`, only if the path matters | [Studio: Pele family examples](../studio/SKILL.md#family-examples) |
 | Milestones or a schedule the reader must judge | Timeline for observed milestones; Gantt for an evidenced schedule → native `mermaid` | [Timeline](https://pele.run/examples/timeline) or [Gantt](https://pele.run/examples/gantt) |
 | Measured values that change a choice | XY chart with units and scope → native `mermaid` | [XY chart examples](https://pele.run/examples/xychart) |
@@ -127,7 +99,7 @@ being asked to judge.
 | job | surface | why |
 | --- | --- | --- |
 | a decision for him | the visual evidence, then a decision card | the evidence is judged first and the card states the ask and approval scope; see **Visual-first posts** above |
-| a comparison | short `markdown` bullets or a small table with brief cells | supplemental and scannable; never a substitute for the styled four-part visual in a review |
+| a comparison | short `markdown` bullets or a small table with brief cells | scannable; no large tables or prose-filled cells |
 | a README or doc | `markdown` exactly as its audience sees it | review the reader's view, not the source |
 | command output | `terminal` | keeps ANSI where colour carries meaning |
 | research | a Pele diagram or a few plain-heading sections with one-line summaries and short bullets, sources last | visual or short answer first; evidence follows |
