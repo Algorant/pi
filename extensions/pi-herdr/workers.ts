@@ -864,7 +864,8 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     if (["discarding", "discarded"].includes(previous.state)) throw new Error(`${isManusRecord(previous) ? "Manus" : "Worker"} ${params.agent} is ${previous.state}; recovery made no changes.`);
     if (isManusRecord(previous)) await proveOrphanedManus(previous, owner, ctx.cwd, manus!);
     else {
-      await validateCapturedCheckout(previous.integration.source, previous.integration.repoKey, "Worker source");
+      // Registration, disk and branch all gone: nothing to validate; adopt owner data only so discard can record it already absent.
+      if (await nativeCheckoutPresent(previous.integration.target.checkoutPath, previous.integration.source, true)) await validateCapturedCheckout(previous.integration.source, previous.integration.repoKey, "Worker source");
       await validateCapturedCheckout(previous.integration.target, previous.integration.repoKey, "Captured Worker target");
       if (previous.taskId) {
         const task = await tandemShow(previous.taskId, previous.integration.target.checkoutPath);
