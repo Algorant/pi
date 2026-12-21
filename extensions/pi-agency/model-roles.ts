@@ -455,9 +455,9 @@ export function resolveBenchmarkWorkerModel(model: string, registry: RoleRegistr
   return { model: selected, thinking: "high", fast, providerExemption: "approved-benchmark-provider-exception", providerExemptionModel: selected, quota: checked.quota, quotaCheckedAt: Date.now() };
 }
 
-/** The selected fleet review rows that may share the caller's company: openai/gpt-6-luna in set `openai`, anthropic/claude-sonnet-5-5 in set `claude`. */
+/** The selected fleet review rows that may share the caller's company: openai/gpt-6-luna in set `openai`, anthropic/claude-sonnet-5-6 in set `claude`. */
 function isSameCompanyReviewException(set: string, model: string): boolean {
-  return (set === "openai" && model === "openai/gpt-6-luna") || (set === "claude" && model === "anthropic/claude-sonnet-5-5");
+  return (set === "openai" && model === "openai/gpt-6-luna") || (set === "claude" && model === "anthropic/claude-sonnet-5-6");
 }
 
 /**
@@ -466,7 +466,7 @@ function isSameCompanyReviewException(set: string, model: string): boolean {
  * openai review set and the Sonnet entry of a selected claude review set are the sole
  * same-company exceptions. Throws when review
  * is disabled, paused, or no eligible entry is available.
- * When selected, the claude review set selects direct anthropic/claude-sonnet-5-5 High for every
+ * When selected, the claude review set selects direct anthropic/claude-sonnet-5-6 High for every
  * caller, Anthropic included, and the openai review set selects direct openai/gpt-6-luna High,
  * including for OpenAI callers.
  * Validate the complete map before selecting the configured review row.
