@@ -192,12 +192,44 @@ export async function approvedHookTypes(checkoutPath: string, types: string[], s
   return new Set(selected.map((hook) => hook.type));
 }
 
-export async function removeNativeWorkerCheckout(project: { cwd: string }, branch: string, checkIn: CheckIn, discard = false): Promise<string> {
+/** `discard` force-deletes the branch with its checkout; `finish` removes only the checkout and leaves the branch to
+ * `deleteIntegratedWorkerBranch`; `cleanup` (a failed start's unmerged checkout) lets Worktrunk decide. */
+export async function removeNativeWorkerCheckout(project: { cwd: string }, branch: string, checkIn: CheckIn, mode: "cleanup" | "finish" | "discard"): Promise<string> {
   return withCheckIn(checkIn, `Worktrunk removal of ${branch}`, () => command("wt", [
     "-C", project.cwd, "remove", branch,
-    ...(discard ? ["--force-delete"] : []),
+    ...(mode === "discard" ? ["--force-delete"] : mode === "finish" ? ["--no-delete-branch"] : []),
     "--foreground", "--format", "json",
   ], undefined, 0));
+}
+
+/** Tip of local branch `branch`, or undefined when it does not exist. */
+export async function nativeBranchTip(repoCwd: string, branch: string): Promise<string | undefined> {
+  try { return (await command("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], repoCwd)).trim(); }
+  catch { return undefined; }
+}
+
+/**
+ * Deletes a finished Worker branch once the target branch provably holds its work, whatever the target is (Worktrunk
+ * only deletes a branch merged into the default branch). Contained means the source tip is an ancestor of the target
+ * tip, or merging it into the target adds nothing (`git merge-tree` result tree equals the target tree: a squash merge
+ * or an equivalent rebase). The deletion is compare-and-delete on the receipt's source tip, so a later commit or a moved
+ * branch refuses; nothing is force-deleted and nothing is merged. Returns a one-line observation.
+ */
+export async function deleteIntegratedWorkerBranch(repoCwd: string, branch: string, targetBranch: string, sourceTip: string): Promise<string> {
+  const tip = await nativeBranchTip(repoCwd, branch);
+  if (!tip) return `Worker branch ${branch} no longer exists.`;
+  if (tip !== sourceTip) throw new Error(`Worker branch ${branch} is at ${tip}, not the receipt's integrated source ${sourceTip}; it is retained, not deleted. Review its later commits and integrate or discard them.`);
+  const targetTip = await nativeBranchTip(repoCwd, targetBranch);
+  if (!targetTip) throw new Error(`Target branch ${targetBranch} no longer exists, so containment of ${branch} cannot be proven; ${branch} is retained.`);
+  let contained = await command("git", ["merge-base", "--is-ancestor", sourceTip, targetTip], repoCwd).then(() => true, () => false);
+  if (!contained) {
+    const merged = await command("git", ["merge-tree", "--write-tree", "--no-messages", targetTip, sourceTip], repoCwd).then((out) => out.split("\n")[0].trim(), () => undefined);
+    const targetTree = (await command("git", ["rev-parse", `${targetTip}^{tree}`], repoCwd)).trim();
+    contained = merged === targetTree;
+  }
+  if (!contained) throw new Error(`Worker branch ${branch} (${sourceTip}) is not contained in ${targetBranch} (${targetTip}): merging it would still change the target. It is retained, not deleted.`);
+  await command("git", ["update-ref", "-d", `refs/heads/${branch}`, sourceTip], repoCwd);
+  return `Deleted Worker branch ${branch} (${sourceTip}): its work is contained in ${targetBranch} (${targetTip}).`;
 }
 
 /** Git's own linked-worktree registry: the checkout registered for `branch`, if any. */
@@ -311,7 +343,7 @@ export async function integrateSource(params: {
   });
 }
 
-export function validateNativeRemovalResult(output: string, integration: { source: { checkoutPath: string; branch: string } }): string {
+export function validateNativeRemovalResult(output: string, integration: { source: { checkoutPath: string; branch: string } }, expectedBranchOutcome: "deleted" | "not_attempted"): string {
   let parsed: any;
   try { parsed = JSON.parse(output); } catch (error) {
     throw new Error(`Worktrunk removal returned invalid JSON for ${integration.source.branch}: ${diagnosticText(error)}`);
@@ -327,8 +359,8 @@ export function validateNativeRemovalResult(output: string, integration: { sourc
   if (removed.path !== integration.source.checkoutPath) {
     throw new Error(`Worktrunk removal reported checkout ${removed.path}, not captured Worker checkout ${integration.source.checkoutPath}; no other checkout was accepted.`);
   }
-  if (removed.branch_outcome !== "deleted") {
-    throw new Error(`Worktrunk removed checkout ${integration.source.checkoutPath} but reported branch outcome ${removed.branch_outcome ?? "missing"}, not deleted; the discard receipt remains incomplete.`);
+  if (removed.branch_outcome !== expectedBranchOutcome) {
+    throw new Error(`Worktrunk removed checkout ${integration.source.checkoutPath} but reported branch outcome ${removed.branch_outcome ?? "missing"}, not ${expectedBranchOutcome}; the removal receipt remains incomplete.`);
   }
   return output.trim().slice(0, 4_000);
 }

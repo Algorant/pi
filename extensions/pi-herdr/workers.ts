@@ -23,8 +23,8 @@ import {
 import {
   DiscardParameters, FeedbackParameters, MAX_PROMPT_LENGTH, PauseParameters, REJECTED_REPORT_SUFFIX,
   WorkerAnswerParameters, WorkerAskParameters, WorkerReportParameters,
-  approvedHookTypes, captureWorkerAssignment, checkInNotifier, checkoutBranch, checkoutRepoKey, command, diagnosticText, formatWorkerDiff, integrateSource, IntegrationError, workerDiff,
-  latestTodoList, nativeCheckoutPresent, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch,
+  approvedHookTypes, captureWorkerAssignment, deleteIntegratedWorkerBranch, checkInNotifier, checkoutBranch, checkoutRepoKey, command, diagnosticText, formatWorkerDiff, integrateSource, IntegrationError, workerDiff,
+  latestTodoList, nativeBranchTip, nativeCheckoutPresent, nativeHead, nativeProjectIdentity, nativeWorktreeForBranch,
   providerErrorDiagnostic, rejectedReportDiagnostic, removeNativeWorkerCheckout, requireActiveTask, requireCleanCheckout, sourceAlreadyIntegrated, tandemCounts, tandemShow,
   taskPlanRequired, validateCapturedCheckout, validateNativeRemovalResult, validateSharedCheckout, type SharedCheckoutState, validateWorkerDispatch,
   withCheckIn, benchmarkWorkerModelArgument, type WorkerReportInput,
@@ -997,7 +997,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
       if (checkoutPath && worktree) {
         try {
           await approvedHookTypes(checkoutPath, ["pre-remove", "post-remove"]);
-          await removeNativeWorkerCheckout({ cwd: project.repoRoot }, branch, checkInNotifier(ctx));
+          await removeNativeWorkerCheckout({ cwd: project.repoRoot }, branch, checkInNotifier(ctx), "cleanup");
           if (written) await rm(hcRecordPath(deliveryId), { force: true });
         } catch (cleanup) {
           throw new Error(`${diagnosticText(error)} Automatic cleanup of the new checkout failed; preserve ${identity} and dispose it through Worktrunk. ${diagnosticText(cleanup)}${note}`);
@@ -1330,18 +1330,21 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
         await write({ ...outcome!, removalResult: "worktree:false: shared checkout and branch retained; no removal", removalCompletedAt: Date.now(), finishDiagnostic: undefined });
         return;
       }
-      if (!await nativeCheckoutPresent(target, integration.source, false)) {
-        // Observed gone from Git and disk: a removal this finish stamped first is recorded as observed complete; otherwise it is recorded as already absent, never as a removal it did.
+      const checkoutPresent = await nativeCheckoutPresent(target, integration.source, false);
+      if (!checkoutPresent && !await nativeBranchTip(target, integration.source.branch)) {
+        // Checkout and branch both observed gone: a removal this finish stamped first is recorded as observed complete; otherwise it is recorded as already absent, never as a removal it did.
         if (outcome!.removalRequestedAt === undefined) {
           await write({ ...outcome!, removalResult: FINISH_CHECKOUT_ALREADY_ABSENT, removalCompletedAt: Date.now(), finishDiagnostic: undefined });
           return;
         }
-        await write({ ...outcome!, removalResult: "Requested Worktrunk removal observed complete: the captured checkout is no longer registered with Git or present on disk.", removalCompletedAt: Date.now(), finishDiagnostic: undefined });
+        await write({ ...outcome!, removalResult: "Requested Worktrunk removal observed complete: the captured checkout is no longer registered with Git or present on disk, and its branch no longer exists.", removalCompletedAt: Date.now(), finishDiagnostic: undefined });
         return;
       }
       await write({ ...outcome!, removalRequestedAt: outcome!.removalRequestedAt ?? Date.now() });
-      const removal = validateNativeRemovalResult(await removeNativeWorkerCheckout({ cwd: target }, integration.source.branch, checkInNotifier(ctx)), integration);
-      await write({ ...outcome!, removalResult: removal || undefined, removalCompletedAt: Date.now(), finishDiagnostic: undefined });
+      // The checkout goes first, without its branch; the branch is then deleted only on proof that the target holds its work.
+      const removal = checkoutPresent ? validateNativeRemovalResult(await removeNativeWorkerCheckout({ cwd: target }, integration.source.branch, checkInNotifier(ctx), "finish"), integration, "not_attempted") : "";
+      const branch = await deleteIntegratedWorkerBranch(target, integration.source.branch, integration.target.branch, outcome!.sourceTip!);
+      await write({ ...outcome!, removalResult: [removal, branch].filter(Boolean).join("\n").slice(0, 4_000), removalCompletedAt: Date.now(), finishDiagnostic: undefined });
     });
     const route = `${integration.source.branch} → ${integration.target.branch}`;
     const summary = manus
@@ -1435,7 +1438,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
           const mappedPath = await nativeWorktreeForBranch(cwd, integration.source.branch);
           if (mappedPath !== integration.source.checkoutPath) throw new Error(`Captured branch ${integration.source.branch} now maps to ${mappedPath ?? "no registered checkout"}, not ${integration.source.checkoutPath}; no removal was attempted.`);
           await save({ discardRemovalRequestedAt: record.discardRemovalRequestedAt ?? Date.now() });
-          const removal = validateNativeRemovalResult(await removeNativeWorkerCheckout({ cwd }, integration.source.branch, checkInNotifier(ctx), true), integration);
+          const removal = validateNativeRemovalResult(await removeNativeWorkerCheckout({ cwd }, integration.source.branch, checkInNotifier(ctx), "discard"), integration, "deleted");
           await save({ discardRemovalResult: removal || undefined, discardRemovalCompletedAt: Date.now() });
         }
       }
