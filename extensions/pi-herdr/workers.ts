@@ -610,9 +610,14 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
     },
   });
 
+  /** Already handed back: nothing to fix or resubmit, so it never carries the rejected-report resubmit suffix. */
+  class HandedBackError extends Error {
+    constructor() { super("This invocation already handed back its outcome, so nothing further was recorded. Stop and wait for the owner; do not resubmit."); }
+  }
+
   async function runForSubmission(): Promise<WorkerRun> {
     const current = currentRun();
-    if (await readHcWorkerHandoff(current.invocationId)) throw new Error("This invocation already handed back its outcome. Stop and wait for the owner.");
+    if (await readHcWorkerHandoff(current.invocationId)) throw new HandedBackError();
     await validateCapturedCheckout(current.record.integration.source, current.record.integration.repoKey, "Worker source");
     return current;
   }
@@ -664,6 +669,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
           report = { ...report, checks: { head, ...checks } };
         }
       } catch (error) {
+        if (error instanceof HandedBackError) throw error;
         throw new Error(`${diagnosticText(error)}${REJECTED_REPORT_SUFFIX}`);
       }
       if (!await publish(current, ctx, { report })) throw new Error(`Invocation ${current.invocationId} already handed back its outcome; this report was NOT recorded. Stop and wait for the owner.`);

@@ -95,6 +95,9 @@ async function remoteDrop(env: Envelope, allowTerminalResolution = false): Promi
     }
     return landed;
   } catch (error) {
+    const failure = error instanceof Error ? error.message : String(error);
+    // The peer resolves the terminal before it enqueues anything, so its hc not-found is a definite refusal.
+    if (/hc get: no terminal "/.test(failure)) throw new DropOutcomeError("not-enqueued", `on ${env.to.machine}: the terminal is closed or does not exist; the message was not queued (${failure})`);
     throw new DropOutcomeError("unknown", `on ${env.to.machine}: remote drop outcome unknown after invocation: ${error instanceof Error ? error.message : error}`);
   }
 }
