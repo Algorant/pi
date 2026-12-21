@@ -1,6 +1,6 @@
 ---
 name: audit
-description: "Review a project's code for problems and improvement opportunities using the checks below; a full audit runs all checks. Use when asked to audit, review for cleanup, or find implicit state machines. Read-only; report findings, don't change code."
+description: "Review a project's code for problems and improvement opportunities using the checks below; a full audit runs all checks. Use when asked to audit, review for cleanup, find implicit state machines, or run the weekly review. Read-only; report findings, don't change code."
 ---
 
 # audit
@@ -24,6 +24,13 @@ Each finding:
 
 Deliver one Sideshow post or a short Markdown report, with one section per check, including "nothing found". For a Sideshow report, follow [Studio: Reports](../studio/SKILL.md#reports) for answer-first ordering and evidence.
 Fixes become Tandem tasks only when Algorant asks for them (see `../tandem/SKILL.md`).
+
+## Weekly review
+
+When Algorant asks for a weekly review, run it instead of the code checks, by hand only: no schedule, timer or extension.
+Scope: the last seven days (one UTC cutoff) across all machines' sessions, failed tool calls, Tandem boards and git history.
+Output: one Sideshow post with a coverage table, findings merged by theme with three plain choices each, and last week's fixes marked better, same or unknown.
+Procedure and report shape: `weekly.md` beside this file. Read-only; never edit during a review.
 
 ## Checks
 
