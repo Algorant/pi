@@ -3,6 +3,7 @@ import { assertRootTaskId, runTaskMove, type TaskMoveInput } from "../pi-agency/
 import { readFile, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { Type } from "typebox";
+import { dropToolSummary } from "../lib/tool-summary.ts";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { createWorkerToolRenderer } from "../pi-ui/tool-ui/custom-tools/workers.ts";
 import { NSTAR_WORKER } from "../pi-agency/nstar-note.ts";
@@ -1452,6 +1453,7 @@ export function registerHcWorkers(pi: ExtensionAPI): { startWorker: StartWorker 
   /** Each result names its Worker by its whois label (from the Worker's record) for the card. */
   const labelled = (tool: any) => ({
     ...tool,
+    prepareArguments: dropToolSummary,
     async execute(id: string, params: any, signal: AbortSignal | undefined, update: unknown, ctx: ExtensionContext) {
       if (!workerMode && typeof params?.agent === "string") {
         const record = await currentRecord(params.agent, await coreId());

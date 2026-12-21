@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { getKeybindings } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CONTEXT_PREFIX_EVENT, type ContextPrefix } from "../lib/context-prefix.ts";
+import { dropToolSummary } from "../lib/tool-summary.ts";
 import { hcEndpoint, hcFind } from "../pi-herdr/core.ts";
 import { peerName, terminalWho } from "../../scripts/whois.ts";
 import { headlineOf, inboxKey, openMessages, type Envelope } from "./inbox/envelope.ts";
@@ -241,6 +242,7 @@ export function registerNstar(pi: ExtensionAPI): void {
     name: "notes", label: "Northstar Notes", exposure: "codemode", executionMode: "sequential",
     description: "Read or update the one bound job's northstar note. A Task is never written: its title and scope frame the note, and the job's captures and notes live in this Pi session. Task-free jobs use ignored project-local .pi/notes/<work-label>.md. Native Workers/manus bind automatically. Herdra/Ceph bind explicitly with taskId OR label+brief; omit binding fields to keep the current job, or unbind:true to stop capture. With no job bound, a read returns a status (no error) and writes are refused. Optional next/append (and goal/limits, Task-free only) are agent bookkeeping, never authority or approvals. You cannot edit the approvals/input or hand-off blocks. Archived Tasks are read-only. Returns up to 50000 characters.",
     promptSnippet: "Read/update the current job's northstar; explicitly bind a Task or Task-free label+brief when needed.",
+    prepareArguments: dropToolSummary,
     parameters: Type.Object({
       taskId: Type.Optional(Type.String({ pattern: "^task-[0-9]+(?:-[0-9]+)?$" })), label: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })), brief: Type.Optional(Type.String({ minLength: 1, maxLength: 16000 })), unbind: Type.Optional(Type.Boolean()),
       goal: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })), limits: Type.Optional(Type.String({ minLength: 1, maxLength: 2000 })), next: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })), append: Type.Optional(Type.String({ minLength: 1, maxLength: 16000 })),

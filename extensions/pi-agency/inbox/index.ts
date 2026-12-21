@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { basename, join } from "node:path";
+import { dropToolSummary } from "../../lib/tool-summary.ts";
 import { createAgentSendRenderer, renderAgentMessage } from "../../pi-ui/tool-ui/custom-tools/agent-inbox";
 import { NSTAR_INBOX } from "../nstar-note.ts";
 import { inboxGate } from "./gate.ts";
@@ -396,6 +397,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
     label: "Agent Send",
     description: "Queue a durable labelled message to another Pi. The recipient is terminal: an HC terminal id/name, or machine/terminal for another machine in hc machine ls, resolved at send time by its own core. Use hc ls for HC discovery; do not reuse a saved Herdra terminal id after relaunch. Delivery uses Pi's conversation API, never its composer; queued messages survive reload. A recipient that is working holds a request or result until that turn ends, then starts the next turn with it; only a blocked message or a reply (reply_to) is steered into the running turn. interrupt: true stops the recipient's current turn first, then queues this message for its next turn. Line 1 of body is the answer: one headline line of at most 160 characters, details below; a longer first line is split at its last word boundary within 160, and the rest becomes the first body line before any existing details (nothing is dropped). Optional task is <board>:<task-N>; state is working, delivered, blocked, done or pending, and only the agent bound to that task (a Worker or manus with its task label, or a Ceph working it directly) may send it: task-free senders and owners delegating the task omit state (task, kind and body still route). blocked requires a non-empty first-line note naming the action and who owes it. pending: paused on an outside event, not late; it returns to working with the next working report or his reply; its first line is \"<what it waits for> · <who owes it>\" (\"you\" or \"Algorant\" when he owes it). Kinds: request, result, blocked. A reply_to message id closes that request; so does a dispatch naming it (from:) or a manual close. The result says what the recipient is doing now. Results, questions and blockers go up one level: a manus to its starter, a Ceph to Herdra (local terminal herdra, or its supplied machine-qualified route), which relays choices Algorant must make. History: ~/.pi/agent/scripts/inbox (open, recent, thread, close, reopen).",
     promptSnippet: "Message another Pi by native HC terminal/name using its durable inbox.",
+    prepareArguments: dropToolSummary,
     parameters: {
       type: "object",
       additionalProperties: false,

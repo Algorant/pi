@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { Type } from "typebox";
+import { dropToolSummary } from "../lib/tool-summary.ts";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { createDispatchRenderer, type DispatchTool } from "../pi-ui/tool-ui/custom-tools/dispatch.ts";
 import { closeMessage, ID_PATTERN, isOpen, localMachine, messages, readEvents } from "../pi-agency/inbox/envelope.ts";
@@ -491,6 +492,6 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
   pi.on("session_start", async () => {
     // Only owner Pis dispatch: never a Worker invocation or a read-only profile child.
     if (pi.getFlag(WORKER_CONTEXT_FLAG) === true || hcProfileRequested()) return;
-    for (const tool of tools) pi.registerTool({ ...tool, ...cards.get(tool.name)! } as any);
+    for (const tool of tools) pi.registerTool({ ...tool, prepareArguments: dropToolSummary, ...cards.get(tool.name)! } as any);
   });
 }

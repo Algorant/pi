@@ -2,6 +2,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { dropToolSummary } from "../lib/tool-summary.ts";
 import { createTaskMoveRenderer } from "../pi-ui/tool-ui/custom-tools/task-move.ts";
 
 const execFile = promisify(execFileCallback);
@@ -135,6 +136,7 @@ export function registerTaskMove(pi: ExtensionAPI): void {
       feedback: Type.Optional(Type.String({ minLength: 1 })),
       reason: Type.Optional(Type.String({ minLength: 1 })),
     }, { additionalProperties: false }),
+    prepareArguments: dropToolSummary,
     ...createTaskMoveRenderer(),
     async execute(_id, params: TaskMoveInput, signal) {
       const result = await runTaskMove(params, HERDRA_TASKS, signal);

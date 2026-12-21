@@ -1,6 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
+import { dropToolSummary } from "../lib/tool-summary.ts";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createHcScriptifyRenderer } from "../pi-ui/tool-ui/custom-tools/hc-scriptify.ts";
 import { hcProfileRequested } from "../pi-agency/subagents/profile.ts";
@@ -67,6 +68,7 @@ export function registerScriptify(pi: ExtensionAPI): void {
       reason: Type.String({ minLength: 1, description: "Established user-run boundary for this handoff." }),
       label: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "2-5 plain words naming the job for Algorant, stored as its native hc label. Default: the reason's first line." })),
     }, { additionalProperties: false }),
+    prepareArguments: dropToolSummary,
     ...createHcScriptifyRenderer(),
     async execute(_id, args, signal, _update, ctx) {
       if (hcProfileRequested()) throw new Error("Read-only helpers must ask their owner for a Scriptify handoff. Nothing was started.");

@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { dropToolSummary } from "../../lib/tool-summary.ts";
 import { createObsidianClient } from "../../lib/obsidian-cli.ts";
 import { loadMemoryConfig } from "../../pi-memory/settings";
 import { runCurate } from "./curate.ts";
@@ -45,6 +46,7 @@ export function registerXBookmarks(pi: ExtensionAPI): void {
 				),
 			),
 		}, { additionalProperties: false }),
+		prepareArguments: dropToolSummary,
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const action = params.action ?? "sync";
 			const client = createObsidianClient({ exec: (command, args, options) => pi.exec(command, args, options), vault: loadMemoryConfig(ctx.cwd).vault });

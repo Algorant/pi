@@ -9,6 +9,7 @@ import {
 import { StringEnum } from "@earendil-works/pi-ai";
 import { type Static, type TObject, Type } from "typebox";
 import { execFile } from "node:child_process";
+import { dropToolSummary } from "../lib/tool-summary.ts";
 import { accessSync, constants, statSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -895,6 +896,7 @@ export default function piTandem(pi: ExtensionAPI) {
 			promptSnippet: guidance.snippet,
 			promptGuidelines: guidance.guidelines,
 			parameters,
+			prepareArguments: dropToolSummary,
 			async execute(_id, raw, signal, onUpdate, ctx) {
 				const p = withoutNulls(raw);
 				let args: string[];
