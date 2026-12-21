@@ -2,7 +2,7 @@
 
 Agents, helpers and Workers: the inbox contracts, northstar notes, Worker records and brief, and model policy. Dependencies: tandem, worktrunk.
 
-[pi-herdr](../pi-herdr/README.md) owns every native HC registration (inbox, read-only helper profiles, Workers, manus, idle compaction) and reuses the modules here. `pi-agency`'s own entry (`index.ts`) registers northstar (`notes`, `history`, `nstar` hooks), the orchestrator model policy and explicit-model flag, delegation routing, the no-sleep conduct rule, `task_move` and the private failed-tool-call record. The skill `agent/skills/agency/SKILL.md` is the authoritative workflow (mode choice, readiness gates, Reviewer bounds); this README is a maintainer map of implementation facts, not an operational checklist.
+[pi-herdr](../pi-herdr/README.md) owns every native HC registration (inbox, read-only helper profiles, Workers, manus, idle compaction) and reuses the modules here. `pi-agency`'s own entry (`index.ts`) registers northstar (`notes`, `nstar` hooks), the orchestrator model policy and explicit-model flag, delegation routing, the no-sleep conduct rule, `task_move` and the private failed-tool-call record. The skill `agent/skills/agency/SKILL.md` is the authoritative workflow (mode choice, readiness gates, Reviewer bounds); this README is a maintainer map of implementation facts, not an operational checklist.
 
 - `subagents/profile.ts` loads the bundled `agents/*.md` helper profiles (`scout`, `researcher`, `reviewer`) that `pi --agency-profile <name>` applies through pi-herdr.
 - `workers/` holds the native Worker brief, managed context, report schema and control records, and the shared Task/Worktrunk/Git authority that pi-herdr's Worker tools use. Workers are the only delegated mode that may mutate project files; they write no Tandem. Their owner keeps every Tandem transition (tandem CLI) plus integration, acceptance and cleanup authority.
@@ -38,8 +38,6 @@ Idle compaction lives in `pi-herdr/compaction.ts` and reuses the inbox gate (`in
 Archived Tasks are read-only everywhere and retired from active context: once Tandem reports one in Logs, the compaction snapshot and near-compaction reminder stop mentioning it, while an explicit `notes` read still returns its note. A failed Tandem lookup is never treated as archival. Nothing guesses the next job; a native Worker/manus binding cannot be overridden; no shadow note is created.
 
 nstar is the only post-compaction injector. On `session_compact` (manual, automatic, idle or remote) it records ONE injection for the new window, keyed by the branch's latest compaction entry (`event.compactionEntry` is the session's first, so it is not used): the job's block tagged with its location (`task-N (<checkout>)` or note path) plus this terminal's open inbox requests and blockers read from the inbox log. The block is omitted when the job is already archived or its lookup fails. At each `context` the block counts only while its job is still the bound one and Tandem does not report it archived; otherwise (rebound, unbound, archived, or a snapshot saved before the job tag existed) it is replaced by the live open inbox items, which always survive. A lookup failure keeps the snapshot. The non-persistent `context` hook prepends it (and publishes it as a context prefix for remote replay). One best-effort reminder per context window starts at 55%, before idle compaction at 60%, asks for the next step and starts no turn.
-
-`history` (`nstar-history.ts`) is the sole bounded read-only known-phrase recovery path: at most five user-role excerpts of 1200 characters each, newest session first, from files of at most 32 MiB. Each excerpt names its host (the store's host folder, or this machine), project (the session's cwd folder), session start time and file; files over 32 MiB in the searched roots are not searched and are counted in one warning line (`skipped` in the result details). Local roots come from `~/scripts/agent-sync roots` (the one list shared with the push; a missing script or no root fails the call); only an explicitly requested other-machine conversation reads the homelab-server synced store. It creates no cache or database and never rewrites history. Both tools use pi-ui compact/expanded/error cards.
 
 ## Worker context
 
@@ -101,7 +99,7 @@ pi-agency does not measure usage; these places do:
 | Omarchy's per-agent usage | `/usr/bin/omarchy-agent-usage-*` (Omarchy-owned) | Each prints one agent's usage record as JSON for Omarchy's panel; not ours to change |
 | Cost/tokens of this conversation | Pi's footer ↑in ↓out $cost | Pi totals each response's reported usage |
 | Request sizes and timing | `/request-metrics` (`pi-providers/request-metrics.ts`) | `pi-request-metrics` session entries (payload and image bytes, latency); the command only shows or hides them |
-| Every past conversation | `~/scripts/agent-sync push` (algOS) copies each machine's Pi sessions to `homelab-server:/srv/data/BIGNAS/agentic/sessions/<host>/`; `agent-sync status` lists last sync | Append-only copy run by the weekly `agent-sync.timer` (push by hand only to catch up); `history` searches it for user messages only |
+| Every past conversation | `~/scripts/agent-sync push` (algOS) copies each machine's Pi sessions to `homelab-server:/srv/data/BIGNAS/agentic/sessions/<host>/`; `agent-sync status` lists last sync | Append-only copy run by the weekly `agent-sync.timer` (push by hand only to catch up) |
 | One-off usage audit | No kept tool; method in `plan/recurring-pi-system-audit-draft.md` | Run by hand when asked |
 
 ## Tandem board sync and merge safety
@@ -114,7 +112,7 @@ Tandem syncs its board through the `tandem` branch itself; source Git operations
 |---|---|
 | `index.ts` | pi-agency's own registrations |
 | `inbox/` | `index.ts` receiver/watcher and `agent_send`; `envelope.ts` envelope + `splitHeadline`; `send.ts` `sendAgentMessage`/`resolveRecipient`; `queue.ts` claim/consume; `gate.ts` compaction hold; `answer-request.ts` keyed answer reservations and drops (`inbox request`); `retention.ts` manual archive, archive-aware lookup and folder sweep |
-| `nstar.ts`, `nstar-note.ts`, `nstar-history.ts` | Northstar binding/injection, note block, `history` |
+| `nstar.ts`, `nstar-note.ts` | Northstar binding/injection, note block |
 | `model-roles.ts`, `model-roles-session.ts`, `local-settings.ts` | Roles/sets loader and quota checks; main-session role hook; machine-local settings readers |
 | `launch-model.ts`, `herdra-role.ts`, `provider-rate-limit.ts` | Per-launch override and explicit-pair flag; `herdra-cutover role` client; 429 recovery |
 | `delegation.ts`, `conduct.ts` | Routing-ladder prompt section and drift reminder; the no-sleep rule |

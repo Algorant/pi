@@ -1,5 +1,4 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerNstarHistory } from "./nstar-history.ts";
 import { registerNstar } from "./nstar.ts";
 import { registerOrchestratorModel } from "./model-roles-session.ts";
 import { registerExplicitModelFlag } from "./launch-model.ts";
@@ -16,7 +15,6 @@ import { registerToolFailures } from "./tool-failures.ts";
 export default function piAgency(pi: ExtensionAPI): void {
   registerExplicitModelFlag(pi);
   registerNstar(pi);
-  registerNstarHistory(pi);
   registerOrchestratorModel(pi);
   registerDelegation(pi);
   registerNoSleep(pi);

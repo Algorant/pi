@@ -222,7 +222,7 @@ const buildNote = async (pi: ExtensionAPI, ctx: ExtensionCommandContext, own: Id
     "",
     "## Where this came from",
     `- Recorded by ${own.label} (hc name \`${own.name || "none"}\`, terminal ${own.terminal}) at ${when.stamp}.`,
-    `- Previous session: \`${from.file}\`${from.id ? ` (session id ${from.id})` : ""}. It stays on disk; recall it with the \`history\` tool by a literal phrase.`,
+    `- Previous session: \`${from.file}\`${from.id ? ` (session id ${from.id})` : ""}. It stays on disk and can be read directly.`,
     `- This note was also sent verbatim as the first user message of the session that replaced it, so no extra read is needed to start work.`,
     `- Model carried across the swap: ${captured.model || "none reported"} · thinking ${captured.thinking || "unknown"}.`,
     "",
