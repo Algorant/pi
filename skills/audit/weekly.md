@@ -1,6 +1,6 @@
 # Weekly review
 
-Manual, read-only, one pass over the last seven days across three lenses. Follow `SKILL.md`: read the project instructions, triage with its labels, report findings, change nothing. Don't edit this file, the skill or any record during a review; the run itself is the only output.
+Manual, read-only, one pass over the last seven days across three lenses. Follow `SKILL.md`: read the project instructions, triage with its labels, report findings, change nothing. Don't edit this file, the skill or any record during a review; the run itself is the only output (the history line in step 5 comes after).
 
 ## 1. Fix the window and open last week
 
@@ -21,11 +21,11 @@ Read selected conversations closely rather than every transcript; cheap read-onl
 
 ## 3. The three lenses
 
-**Choices to rules.** What Algorant decided or corrected in words. Read his written replies, not just button presses (a "keep planning" reply carries its reason). Look for corrections repeated across asks, approvals whose limits or end time didn't survive a handoff, and a click recorded as a pick. Ask: is each already a rule or skill line, or only living in someone's memory?
+Each lens has its own guide with sources, method, real examples, what past runs found, and what to do and avoid. Read the guide for every lens you run:
 
-**Repeated patches and architecture.** Where the same boundary was fixed more than once. Compare git history and closed tasks: the same file, parser or contract touched repeatedly, a rule change that had to land in two places, a symptom closed twice. Count independent episodes, not retries; a quoted failure in a transcript is not a fresh call.
-
-**Failed tool calls.** Join the failed-call log to the conversations by tool-call id. A refusal is often a working guard; check how the next call changed. Separately look for successful calls that did harm, for example a script that reported success after an inner failure, or a help request that wrote a real note.
+- [Choices to rules](weekly-choices.md): what Algorant decided or corrected in words, and whether it is already a rule.
+- [Repeated patches](weekly-patches.md): the same boundary fixed more than once.
+- [Failed tool calls](weekly-failed-calls.md): every failed call, read in its conversation.
 
 Before it becomes a finding, test each lead against a counterexample, the responsible source lines and the release in use, and check Tandem for an existing task, hold or decline. An open task is linked, not duplicated; closed work is not revived.
 
@@ -43,4 +43,4 @@ End with one question naming the findings to act on. If nothing qualifies, say s
 
 ## 5. Afterwards
 
-Nothing is filed until Algorant picks. A picked finding becomes a Tandem task only then (see `../tandem/SKILL.md`). Record the check for next week inside the post, not as a second list.
+Nothing is filed until Algorant picks. A picked finding becomes a Tandem task only then (see `../tandem/SKILL.md`). Record the check for next week inside the post, not as a second list. After Algorant triages, update each lens guide: add the good and bad examples he vetted, any checklist change he approved, and a dated line under "What we found historically" (what it found and what he chose). These are the only edits a run makes to the guides, and they happen after the report. A rule for all agents goes to AGENTS.md as its own task, not into a guide.
