@@ -266,7 +266,7 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
         if (cephWorksDirectly) stateAuthority = "ceph";
       }
     }
-    if (!stateAuthority) throw new Error("Only the agent doing the work sets state for this task. Send instructions without state.");
+    if (!stateAuthority) throw new Error(`Only the agent doing the work sets state for a task, and this terminal is ${senderTask ? `bound to ${senderTask}` : "not bound to any task (no hc task= label)"}${senderTask && params.task ? ` (not ${params.task})` : ""}. Resend the same message without \`state\`: task-free senders and owners delegating the task (a Ceph with live Workers, a manus starter, Herdra) omit it. Task, kind and body still route, and nothing is bound automatically.`);
   }
   const target = await resolveRecipient(params.terminal);
   const machine = localMachine();
