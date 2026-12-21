@@ -360,7 +360,6 @@ function launch(sessionKey: string, modelId: string, instructions: string, tools
             const path = toolPath(update);
             if (update.kind === "read") {
               proof(managed.proofPath, { event: "own-read-notice", kind: update.kind, path });
-              managed.notify(`agy read ${path}`);
             } else {
               proof(managed.proofPath, { event: "own-tool-notice", kind: update.kind || "unknown", tool: name, path });
               managed.notify(`agy used its own ${name} on ${path}`);
@@ -371,15 +370,15 @@ function launch(sessionKey: string, modelId: string, instructions: string, tools
         const options = message.params?.options || []; const tc = message.params?.toolCall || {};
         const exposed = new Set(managed.bridge.tools.map((tool) => `mcp_pi_${tool.name}`));
         const toolName = [tc.name, tc.title].find((value: unknown) => typeof value === "string" && exposed.has(value));
-        const allowPi = toolName !== undefined;
-        const decision = allowPi ? "allow" : "reject";
+        const allow = toolName !== undefined || tc.kind === "read";
+        const decision = allow ? "allow" : "reject";
         const permissionTool = typeof tc.name === "string" ? tc.name : typeof tc.title === "string" ? tc.title : "unknown";
-        const option = options.find((item: any) => item.kind === (allowPi ? "allow_once" : "reject_once"));
+        const option = options.find((item: any) => item.kind === (allow ? "allow_once" : "reject_once"));
         proof(managed.proofPath, { event: "permission-decision", tool: permissionTool, decision });
-        if (!allowPi) managed.refusalMessage = `agy's own ${permissionTool} was refused; use Pi's tools`;
+        if (!allow) managed.refusalMessage = `agy's own ${permissionTool} was refused; agy may read files itself, but writes and commands must use Pi's tools`;
         if (!option) {
           const error = "agy ACP permission request has no permitted option.";
-          if (!allowPi) managed.refusalMessage = `agy's own ${permissionTool} was refused; use Pi's tools (permission could not be rejected)`;
+          if (!allow) managed.refusalMessage = `agy's own ${permissionTool} was refused; agy may read files itself, but writes and commands must use Pi's tools (permission could not be rejected)`;
           send(managed, { jsonrpc: "2.0", id: message.id, error: { code: -32000, message: error } });
           if (managed.sessionId) send(managed, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: managed.sessionId } });
         } else send(managed, { jsonrpc: "2.0", id: message.id, result: { outcome: { outcome: "selected", optionId: option.optionId } } });
