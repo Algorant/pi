@@ -10,7 +10,7 @@ import { hcAddress, terminalWho } from "../../../scripts/whois.ts";
 import { writeAtomic } from "../state.ts";
 import { listHcWorkerRecordsForTask } from "../workers/hc-record.ts";
 
-export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"]; task?: string; state?: Envelope["state"] };
+export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"]; task?: string; state?: Envelope["state"]; check_at?: string };
 type VerifiedState = { task: string; authority: "bound" };
 
 export class DropOutcomeError extends Error {
@@ -210,6 +210,33 @@ export function deliveryHint(status: TargetStatus, interruptOutcome?: InterruptO
   }
 }
 
+/** Why `check_at` is refused, or undefined. A bare date means 9 am that day in this sender's local time; a time needs its offset. */
+function checkAtError(value: string): string | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-](\d{2}):(\d{2})))?$/.exec(value);
+  const shape = `check_at "${value}" must be a real date, YYYY-MM-DD, or an ISO 8601 time with an offset (2027-01-05T15:00+01:00).`;
+  if (!match) return shape;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  const hour = Number(match[4] ?? 0), minute = Number(match[5] ?? 0), second = Number(match[6] ?? 0);
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  const validDate = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  const offsetHour = Number(match[8] ?? 0), offsetMinute = Number(match[9] ?? 0);
+  if (!validDate || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) return shape;
+  let due: number;
+  if (match[4] === undefined) {
+    const local = new Date(0);
+    local.setHours(9, 0, 0, 0);
+    local.setFullYear(year, month - 1, day);
+    due = local.getTime();
+  } else {
+    due = Date.parse(value);
+    if (!Number.isFinite(due)) return shape;
+  }
+  if (due <= Date.now()) return `check_at "${value}" is not in the future (a bare date means 9 am local that day); give a later date or time.`;
+  return undefined;
+}
+
 /** The single durable send path, shared by agent_send and other extension callers. */
 export async function sendAgentMessage(context: ExtensionContext, params: SendParams, verifiedState?: VerifiedState): Promise<{ env: Envelope; file: string; interruptOutcome?: InterruptOutcome; rebound?: string }> {
   if (!params.terminal) throw new Error("agent_send requires terminal: an HC terminal id/name or machine/terminal.");
@@ -219,6 +246,11 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     const first = params.body.split(/\r?\n/, 1)[0] ?? "";
     const cut = first.lastIndexOf(" · ");
     if (cut < 0 || !first.slice(0, cut).trim() || !first.slice(cut + 3).trim()) throw new Error('state pending requires a first-line note "<what it waits for> · <who owes it>".');
+  }
+  if (params.check_at !== undefined) {
+    if (params.state !== "pending") throw new Error("check_at is accepted only with state pending.");
+    const refusal = checkAtError(params.check_at);
+    if (refusal) throw new Error(refusal);
   }
   if (params.state === "blocked" && !params.body.split(/\r?\n/, 1)[0]?.trim()) throw new Error("state blocked requires a non-empty first-line note naming the action and who owes it.");
   if (!process.env.HC_TERMINAL_ID) throw new Error("agent_send requires a Pi running in an HC terminal (HC_TERMINAL_ID is unset).");
@@ -284,6 +316,7 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     ...(params.interrupt ? { interrupt: true } : {}),
     ...((task ?? params.task) ? { task: task ?? params.task } : {}),
     ...(params.state ? { state: params.state, stateVerified: true, stateAuthority: stateAuthority! } : {}),
+    ...(params.check_at !== undefined ? { checkAt: params.check_at } : {}),
   };
   let interruptOutcome: InterruptOutcome | undefined;
   let rebound: string | undefined;

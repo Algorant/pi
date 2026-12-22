@@ -53,6 +53,8 @@ export type Envelope = {
   stateVerified?: boolean;
   /** Authority used to verify the sender's task-state update. */
   stateAuthority?: "bound" | "ceph";
+  /** With state pending only: when to check the wait again, exactly as the sender gave it (`YYYY-MM-DD`, 9 am sender-local, or an ISO 8601 time with an offset). */
+  checkAt?: string;
   /** Herdra's own window answer relay: written only by `inbox result --herdra-window-answer`. */
   herdraWindowAnswer?: true;
   /** Algorant's explicit hold or resume, recorded (never sent) only by `inbox hold-reserved` on Herdra's own terminal. */

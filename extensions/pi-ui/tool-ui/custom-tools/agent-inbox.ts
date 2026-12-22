@@ -6,10 +6,10 @@ import { durationLabel, fieldLine, joinTitleParts, section, statusIcon, toolName
 import type { BoxedToolRendererState, BoxedToolRenderInput, ToolRenderContext, ToolUiBoxModel, ToolUiTone } from "../core/types";
 import { peerName, type Peer as Address } from "../../../../scripts/whois.ts";
 
-type AgentSendArgs = { terminal?: unknown; kind?: unknown; body?: unknown; reply_to?: unknown; interrupt?: unknown; task?: unknown; state?: unknown };
+type AgentSendArgs = { terminal?: unknown; kind?: unknown; body?: unknown; reply_to?: unknown; interrupt?: unknown; task?: unknown; state?: unknown; check_at?: unknown };
 type Peer = Address & { context?: unknown };
 /** The inbox envelope (pi-agency/inbox/envelope.ts); older delivered messages carry only kind and from. */
-type EnvelopeLike = { id?: unknown; reply_to?: unknown; kind?: unknown; interrupt?: unknown; task?: unknown; state?: unknown; from?: Peer; to?: Peer };
+type EnvelopeLike = { id?: unknown; reply_to?: unknown; kind?: unknown; interrupt?: unknown; task?: unknown; state?: unknown; checkAt?: unknown; from?: Peer; to?: Peer };
 /** The recipient's hc status when the message was queued (pi-agency/inbox/send.ts targetStatus). */
 type TargetLike = { state?: unknown; kind?: unknown; msg?: unknown };
 type AgentSendDetails = { envelope?: EnvelopeLike; file?: unknown; target?: TargetLike };
@@ -28,6 +28,11 @@ function idText(env: EnvelopeLike | undefined): string {
   if (!id) return "";
   const reply = text(env?.reply_to);
   return reply ? `${id} ↩ ${reply}` : id;
+}
+
+/** `pending · check 2027-01-05`: the state with its check date, or nothing without a state. */
+function stateText(state: unknown, checkAt: unknown): string {
+  return [text(state), text(checkAt) && `check ${text(checkAt)}`].filter(Boolean).join(" · ");
 }
 
 /** One line for collapsed mode; the full box otherwise. Both card kinds share this. */
@@ -59,12 +64,12 @@ function kindText(kind: string, theme: Theme): string {
  * followed by one space. It is ochre when the message needs Algorant (blocked, or a request to
  * Herdra, which is how agents ask for his choice), fern otherwise.
  */
-function messageLine(needsAlgorant: boolean, kind: string, arrow: string, peer: string, body: string, theme: Theme, status?: string, context?: unknown, ids?: string, interrupt?: boolean, task?: unknown, state?: unknown): string {
+function messageLine(needsAlgorant: boolean, kind: string, arrow: string, peer: string, body: string, theme: Theme, status?: string, context?: unknown, ids?: string, interrupt?: boolean, task?: unknown, state?: unknown, checkAt?: unknown): string {
   const glyph = theme.fg(needsAlgorant ? "warning" : "accent", "\uf003");
   const percent = typeof context === "number" ? theme.fg("muted", ` · ${context}%`) : "";
   const idPart = ids ? theme.fg("dim", ` · ${ids}`) : "";
   const flag = interrupt ? theme.fg("warning", " · interrupt") : "";
-  const taskState = task || state ? theme.fg("accent", ` · [${[text(task), text(state)].filter(Boolean).join(" · ")}]`) : "";
+  const taskState = task || state || checkAt ? theme.fg("accent", ` · [${[text(task), stateText(state, checkAt)].filter(Boolean).join(" · ")}]`) : "";
   return ` ${glyph} ${kindText(kind, theme)}${flag}${theme.fg("muted", ` ${arrow} `)}${theme.fg("text", peer)}${percent}${idPart}${status ? theme.fg("muted", ` · ${status}`) : ""}${taskState}${gist(body, theme)}`;
 }
 
@@ -93,9 +98,9 @@ export function createAgentSendRenderer() {
   type Context = ToolRenderContext<AgentSendState, AgentSendArgs>;
   const slot = (role: "call" | "result", context: Context) =>
     context.lastComponent instanceof AgentSendSlot && context.lastComponent.role === role ? context.lastComponent : new AgentSendSlot(role, context.state);
-  function line(args: AgentSendArgs, theme: Theme, peer: string, status?: string, context?: unknown, ids?: string, interrupt?: boolean, task?: unknown, state?: unknown): string {
+  function line(args: AgentSendArgs, theme: Theme, peer: string, status?: string, context?: unknown, ids?: string, interrupt?: boolean, task?: unknown, state?: unknown, checkAt?: unknown): string {
     const kind = text(args.kind) || "message";
-    return messageLine(needsAlgorant(kind, peer), kind, "→", peer, text(args.body), theme, status, context, ids, interrupt, task, state);
+    return messageLine(needsAlgorant(kind, peer), kind, "→", peer, text(args.body), theme, status, context, ids, interrupt, task, state, checkAt);
   }
   return {
     renderShell: "self" as const,
@@ -103,7 +108,7 @@ export function createAgentSendRenderer() {
       boxed.renderCall(args, theme, context as any);
       if (context.state.result === undefined) {
         context.state.compact = !context.expanded;
-        context.state.line = line(args, theme, text(args.terminal) || "?", context.executionStarted ? "sending" : "queued", undefined, undefined, args.interrupt === true, args.task, args.state);
+        context.state.line = line(args, theme, text(args.terminal) || "?", context.executionStarted ? "sending" : "queued", undefined, undefined, args.interrupt === true, args.task, args.state, args.check_at);
       }
       return slot("call", context);
     },
@@ -113,7 +118,7 @@ export function createAgentSendRenderer() {
       context.state.compact = !options.expanded && !failed && !options.isPartial;
       const env = asRecord(result.details).envelope as EnvelopeLike | undefined;
       const peer = env?.to ? peerName(env.to, env.from?.machine) : text(context.args.terminal) || "?";
-      context.state.line = line(context.args, theme, peer, failed ? undefined : targetText(asRecord(result.details).target as TargetLike | undefined), env?.from?.context, idText(env), env?.interrupt === true, env?.task ?? context.args.task, env?.state ?? context.args.state);
+      context.state.line = line(context.args, theme, peer, failed ? undefined : targetText(asRecord(result.details).target as TargetLike | undefined), env?.from?.context, idText(env), env?.interrupt === true, env?.task ?? context.args.task, env?.state ?? context.args.state, env?.checkAt ?? context.args.check_at);
       return slot("result", context);
     },
   };
@@ -138,6 +143,7 @@ function buildAgentSendBox(
       target ? fieldLine(theme, "recipient", target.replace(/^recipient /, ""), details.target?.state === "blocked" || details.target?.state === "gone" ? "warning" : "muted") : undefined,
       text(details.envelope?.task ?? args.task) ? fieldLine(theme, "task", text(details.envelope?.task ?? args.task), "accent") : undefined,
       text(details.envelope?.state ?? args.state) ? fieldLine(theme, "state", text(details.envelope?.state ?? args.state), details.envelope?.state === "blocked" || args.state === "blocked" ? "warning" : "muted") : undefined,
+      text(details.envelope?.checkAt ?? args.check_at) ? fieldLine(theme, "check at", text(details.envelope?.checkAt ?? args.check_at), "accent") : undefined,
     ]));
   }
   return {
@@ -162,12 +168,12 @@ export function renderAgentMessage(message: { content: unknown; details?: unknow
   const content = typeof message.content === "string" ? message.content : "";
   const body = content.replace(/^\[Agent message[^\n]*\]\n?/, "");
   if (!options.expanded) {
-    return new LineComponent(messageLine(needsAlgorant(kind, text(details.to?.label)), kind, "←", sender, body, theme, undefined, from.context, idText(details), details.interrupt === true, details.task, details.state));
+    return new LineComponent(messageLine(needsAlgorant(kind, text(details.to?.label)), kind, "←", sender, body, theme, undefined, from.context, idText(details), details.interrupt === true, details.task, details.state, details.checkAt));
   }
   const tone: ToolUiTone = kind === "blocked" ? "warning" : "neutral";
   return new ToolBoxComponent({
     title: `${statusIcon(theme, tone)} ${toolName(theme, "Agent Message")}`,
-    status: joinTitleParts([kind, details.state ? `state ${text(details.state)}` : undefined, details.task ? `task ${text(details.task)}` : undefined, details.interrupt === true ? "interrupt" : undefined, idText(details) || undefined, `from ${sender}`, text(from.terminal) ? peerAddress(from) : undefined, typeof from.context === "number" ? `context ${from.context}%` : undefined]),
+    status: joinTitleParts([kind, details.state ? `state ${text(details.state)}` : undefined, details.checkAt ? `check ${text(details.checkAt)}` : undefined, details.task ? `task ${text(details.task)}` : undefined, details.interrupt === true ? "interrupt" : undefined, idText(details) || undefined, `from ${sender}`, text(from.terminal) ? peerAddress(from) : undefined, typeof from.context === "number" ? `context ${from.context}%` : undefined]),
     tone,
     sections: [{ lines: body.split("\n"), wrap: true }],
   }, theme);
