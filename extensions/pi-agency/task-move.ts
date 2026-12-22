@@ -1,4 +1,6 @@
 import { execFile as execFileCallback } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -6,7 +8,7 @@ import { dropToolSummary } from "../lib/tool-summary.ts";
 import { createTaskMoveRenderer } from "../pi-ui/tool-ui/custom-tools/task-move.ts";
 
 const execFile = promisify(execFileCallback);
-export const HERDRA_TASKS = "/home/algorant/Projects/herdra/bin/herdra";
+export const HERDRA_TASKS = join(homedir(), "Projects/herdra/bin/herdra");
 
 const taskIdPattern = "^task-[0-9]+$";
 const assigneePattern = "^pi:[a-z0-9]+(?:-[a-z0-9]+)*$";
