@@ -14,7 +14,6 @@ import {
 	postUrl,
 	redact,
 	requestJson,
-	sessionUrl,
 	truncateText,
 } from "./http";
 import {
@@ -393,8 +392,7 @@ export function registerReadTools(pi: ExtensionAPI, state: SideshowState): void 
 			rememberSession(state, sessionId);
 			const surfaces = asArray(post.surfaces);
 			const images = imagesOf(surfaces);
-			const url = sessionUrl(sessionId);
-			const artifactUrl = postUrl(postId);
+			const link = postUrl(postId);
 			const base = {
 				id: postId,
 				sessionId,
@@ -408,7 +406,7 @@ export function registerReadTools(pi: ExtensionAPI, state: SideshowState): void 
 			if (params.compact) {
 				return textResult(
 					formatCompactPost(base, surfaces, images),
-					{ ...base, compact: true, postId, url: url ?? null, sessionUrl: url ?? null, postUrl: artifactUrl ?? null, baseUrl: baseUrl() },
+					{ ...base, compact: true, postId, postUrl: link ?? null, baseUrl: baseUrl() },
 					base,
 				);
 			}
@@ -420,7 +418,7 @@ export function registerReadTools(pi: ExtensionAPI, state: SideshowState): void 
 			};
 			return textResult(
 				jsonText({ ...post, postComments: comments }),
-				{ ...post, post, postId, sessionId, comments, images, compact: false, url: url ?? null, sessionUrl: url ?? null, postUrl: artifactUrl ?? null, baseUrl: baseUrl() },
+				{ ...post, post, postId, sessionId, comments, images, compact: false, postUrl: link ?? null, baseUrl: baseUrl() },
 				structured,
 			);
 		},

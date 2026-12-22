@@ -307,12 +307,7 @@ export async function assetAvailable(assetId: string, signal?: AbortSignal): Pro
 	return response.ok;
 }
 
-export function sessionUrl(sessionId: string): string | undefined {
-	const origin = publicBaseUrl();
-	return origin ? `${origin}/session/${encodeURIComponent(sessionId)}` : undefined;
-}
-
-/** Direct single-artifact page; keep using the session workspace for the default handoff. */
+/** The post's own page: the link handed over. */
 export function postUrl(postId: string): string | undefined {
 	const origin = publicBaseUrl();
 	return origin ? `${origin}/p/${encodeURIComponent(postId)}` : undefined;

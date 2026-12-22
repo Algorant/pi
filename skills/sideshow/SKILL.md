@@ -5,7 +5,7 @@ description: Use sideshow's native pi tools to publish visual work, revise artif
 
 # Sideshow
 
-**Before making any Sideshow post, read [Studio: Reports](../studio/SKILL.md#reports).**
+**Before making any Sideshow post, read [Studio: Reports](../studio/SKILL.md#reports).** Algorant reads the post in the Herdra window: `~/Projects/herdra/docs/window-guide.md`.
 
 Sideshow is a visual workspace for showing work and receiving browser feedback. Use it as a two-way loop: publish a useful visual artifact, let the user inspect and comment, then revise the artifact or publish the next meaningful step. Use native `sideshow_*` tools. This skill is the normal, self-contained operating contract.
 
@@ -33,27 +33,23 @@ Do not use a targeted add merely to represent a new step. A concrete post id is 
 
 ## Visual-first posts
 
-Lead with the answer and its evidence. [Choose a primitive](#choose-a-primitive) before writing the post, and show whatever lets Algorant judge: real captures for a visible change, a diagram when the relationship itself is the evidence. Put the decision card after the evidence, not instead of it. Follow the [Studio Reports brief and examples](../studio/SKILL.md#reports) for answer-first reporting, proof, and choices-last ordering.
+[Choose a primitive](#choose-a-primitive) before writing the post, and put the decision card after the evidence, not instead of it. [Studio: Reports](../studio/SKILL.md#reports) owns the order and the proof.
 
 ### Primitives
 
 - Diagram: Use the family that shows the question, not a flowchart by default. For a usage store, a C4 view can show which totals stay separate; a sequence can show who approves the live switch.
-- Before/after mockup: Show the same surface, crop and scale; label the original and proposed change. Example: the current usage plan’s dense table beside the shorter mockup in the same Herdra window.
+- Before/after mockup: Label the original and proposed change. Example: the current usage plan’s dense table beside the shorter mockup in the same Herdra window.
 - Plain heading and one-line summary: Name the subject, then explain it in one short sentence. Example: “Problem” followed by “Usage counts are spread across machines.”
 - Bullet list: Put one short fact, action or reason in each bullet. Example: “Lead with desktop model and token usage.”
 - Do/don’t pair: Pair an instruction with the mistake it prevents. Example: “Do show model and token usage in the popup. Don’t put sync warnings in the popup; keep them in the logs.”
 - Decision card: State the ask, approval scope, choices and recommendation; let the post show the evidence. Example: “Approve the usage-store build plan?” does not approve the later bar switch.
 
-Follow [Studio: Reports](../studio/SKILL.md#reports) for report format, including the post Do/Don’t guidance and paired examples. Keep operational warnings at the sync stage and in logs; show results on user-facing displays.
-
 ### Other post rules
 
-- **Proof before publishing.** Inspect every image and verify each before/after pair shows the same crop of the actual change, from real data with one example carried through both. Never use captures with unrelated content, and never take a capture by opening anything over Algorant's screen. Say whether the post is ready for review or needs Algorant's decision.
-- **An explanation is the typed `explanation` surface.** A post that explains a diagnosis, incident or what happened is one `{kind:"explanation", issue, how, solution}` surface: the issue, how it happened, the solution, in that order. By default that surface is the whole post: add no evidence tables, caveat lists, file paths or extra surfaces unless Algorant asks; he asks for detail when he wants it. Each field is one short plain paragraph on a single line, at most 600 characters, and all three are required. The tool refuses a missing, blank, over-length field or any line break (including a leading or trailing one), names the field and its length, and posts nothing, so shorten and resend. It is posted as ordinary Markdown (`## Issue`, `## How it happened`, `## Solution`), so no `markdown` surface is needed. Passing validation proves only the shape: before sending, check that the issue paragraph says what is wrong, the how paragraph says how it came about, and the solution paragraph says the fix, each in its own field. This applies only to explanations: research, decision and visual posts keep the visual-first format above. To change an explanation, send a typed replacement (`sideshow_update_post`, or `sideshow_edit_surface` with a `surface` of kind `explanation`); a content-only edit is plain Markdown and bypasses the limits, so do not use it on an explanation. (Format example, not typed tool usage: [the short Hokum explanation](http://desktop.tail1cefc.ts.net:8228/p/YDkcpIFYeCs) shows the three-paragraph shape.)
+- **Proof before publishing.** Carry one real example through both halves of a before/after, and never take a capture by opening anything over Algorant's screen. Say whether the post is ready for review or needs Algorant's decision.
+- **An explanation is the typed `explanation` surface.** A post that explains a diagnosis, incident or what happened is one `{kind:"explanation", issue, how, solution}` surface: the issue, how it happened, the solution, in that order. By default that surface is the whole post: add no evidence tables, caveat lists, file paths or extra surfaces unless Algorant asks; he asks for detail when he wants it. For a planning, design or Decide review of such a post, the task's Herdra Review card says `No visual:` and why. Each field is one short plain paragraph on a single line, at most 600 characters, and all three are required. The tool refuses a missing, blank, over-length field or any line break (including a leading or trailing one), names the field and its length, and posts nothing, so shorten and resend. It is posted as ordinary Markdown (`## Issue`, `## How it happened`, `## Solution`), so no `markdown` surface is needed. Passing validation proves only the shape: before sending, check that the issue paragraph says what is wrong, the how paragraph says how it came about, and the solution paragraph says the fix, each in its own field. This applies only to explanations: research, decision and visual posts keep the visual-first format above. To change an explanation, send a typed replacement (`sideshow_update_post`, or `sideshow_edit_surface` with a `surface` of kind `explanation`); a content-only edit is plain Markdown and bypasses the limits, so do not use it on an explanation. (Format example, not typed tool usage: [the short Hokum explanation](http://desktop.tail1cefc.ts.net:8228/p/YDkcpIFYeCs) shows the three-paragraph shape.)
 - **Prose meant for him carries no code identifiers, paths or flags.** Those belong in the detail sections, a quotation, or a `code` surface; the prose says what happens, not what is called.
 - **Show flow only when flow is evidence.** When a flow, lifecycle or architecture relationship is what the reader must judge, use the fitting diagram rather than a paragraph of arrows; otherwise choose another primitive.
-- **No `#` heading inside a body.** The post title is the title; start at `##`, one concept per post.
-- **The Herdr window** is Herdra's native Sideshow mod — a floating overlay in the Herdr app that draws one session's posts as cards, not the browser page (`herdr` skill).
 - `> [!NOTE]` and `> [!WARNING]` callouts are supported by the Herdr window.
 
 ## Choose a primitive
@@ -81,16 +77,15 @@ Before drawing, read [Studio: Reports](../studio/SKILL.md#reports) for the brief
 For a Pele diagram, get syntax from the [official examples](https://pele.run/examples)
 or the [local showcase](../../../plan/pele-showcase/README.md). Use that syntax
 with the real content, not stock example data. Send the Mermaid source to
-Sideshow; it makes the image and keeps the editable source next to it. Inspect
-the picture using Studio's proof rules; a local Pele render can be checked in
-scratch, but is not the upload. For recorded execution steps use `trace`, not
-a Pele milestone chart. The Sideshow session Timeline is separate from both.
+Sideshow; it posts the picture, not the source. A local Pele render can be
+checked in scratch, but is not the upload. For recorded execution steps use
+`trace`, not a Pele milestone chart. The Sideshow session Timeline is separate from both.
 
 For a finished file, use an existing link Algorant can open, or upload the
 original as a file under [Assets, auth, and Timeline](#assets-auth-and-timeline)
 if it meets the asset cap. Do not link a machine-local file path or create new
 exposure to make a link. Name the vault and note for an editable drawing so
-its original can be opened in Obsidian. Before delivery, check the picture,
+its original can be opened in Obsidian. Before delivery,
 confirm the link opens or the vault note exists, and state what Algorant is
 being asked to judge.
 
@@ -109,26 +104,22 @@ One session per topic (see above). [Studio](../studio/SKILL.md) owns colours, fo
 
 ## Authored surfaces
 
-A post has one or more of these ten surface kinds. Each field belongs to specific kinds; sending a field to another kind is rejected (for example, `mermaid` accepts only its source, not `title`; surface `title` exists only on `terminal`, `code`, and `trace`):
+A post has one or more of these ten surface kinds. Each field belongs to specific kinds; sending a field to another kind is rejected (for example, `mermaid` accepts its source and an optional `caption`, not `title`; surface `title` exists only on `terminal`, `code`, and `trace`):
 
-- `html`: a rich body fragment for a UI sketch or interactive visual. It is not a document: omit `<!doctype>`, `<html>`, `<head>`, and `<body>`. `<style>` and `<script>` are allowed; scripts are confined to the sandbox iframe and cannot access the host page. Keep content in normal document flow; the card column is approximately 720–800px wide and height follows content. Never use `position: fixed`, and avoid absolute overlays in fixed-height boxes. To overlap content, use grid stacking (`display: grid` with children on `grid-area: 1 / 1`); the `slides` kit uses this pattern.
+- `html`: a rich body fragment for a UI sketch or interactive visual. It is not a document: omit `<!doctype>`, `<html>`, `<head>`, and `<body>`. `<style>` and `<script>` are allowed; scripts are confined to the sandbox iframe and cannot access the host page. It needs a heading; posting refuses one without. Avoid absolute overlays in fixed-height boxes. To overlap content, use grid stacking (`display: grid` with children on `grid-area: 1 / 1`); the `slides` kit uses this pattern.
 - `markdown`: prose, headings, lists, tables, links, and fenced code. Raw HTML in markdown is escaped; use `html` for live markup. Uploaded images can be embedded as `![caption](/a/<id>)`.
-- `mermaid`: Mermaid source for the diagram or chart selected in [Choose a primitive](#choose-a-primitive). Write `kind:"mermaid"`; the tool renders it in the one house style for every Sideshow diagram, hand-drawn: Pele lays it out and Excalidraw draws it (Excalifont, Verdigris, rough strokes; chart series keep distinct colours), then posts it as an image surface only, on publish, update, add and edit alike; the Mermaid source is not shown in the post (Algorant does not need it). Do not render or upload it yourself and do not hard-code colors. A render failure fails the call and names the diagram; fix the source and retry (nothing was posted). Keep labels short and choose direction and grouping for the question. Optionally give nodes role colours with one Mermaid comment, `%% roles: A=aqua T=ochre W=fern` (aqua patina fern teal ochre copper oxblood; ids are the Mermaid ids); nodes default to patina, notes to ochre. To change a rendered diagram, edit its surface or replace it with `sideshow_update_post`.
+- `mermaid`: Mermaid source for the diagram or chart selected in [Choose a primitive](#choose-a-primitive). Write `kind:"mermaid"`, with an optional `caption` as the picture's name; the tool renders it in the one house style for every Sideshow diagram, hand-drawn: Pele lays it out and Excalidraw draws it (Excalifont, Verdigris, rough strokes; chart series keep distinct colours), then posts it as an image surface only, on publish, update, add and edit alike; the Mermaid source is not shown in the post (Algorant does not need it). Do not render or upload it yourself and do not hard-code colors. A render failure fails the call and names the diagram; fix the source and retry (nothing was posted). Keep labels short and choose direction and grouping for the question. Optionally give nodes role colours with one Mermaid comment, `%% roles: A=aqua T=ochre W=fern` (aqua patina fern teal ochre copper oxblood; ids are the Mermaid ids); nodes default to patina, notes to ochre. To change a rendered diagram, edit its surface or replace it with `sideshow_update_post`.
 - `diff`: a unified `patch` is preferred because it is compact; use `files` with filename/before/after only when no patch exists. Choose `layout` `unified` or `split`.
 - `terminal`: raw command output in `text`, optionally with `cols` and `title`; ANSI SGR color/bold/italic/underline is supported, but cursor-addressing TUIs are not resolved.
-- `image`: an uploaded asset reference by `assetId`, with optional `alt` and `caption`.
+- `image`: an uploaded asset reference by `assetId`, with a `caption` (the picture's name; posting refuses one without) and optional `alt`.
 - `json`: any JSON-serializable value in `data` (including `null`).
 - `code`: source in `code`, optionally `language`, `title`, and one-based `lineStart`.
 - `explanation`: `issue`, `how` and `solution`, all required (see **Other post rules**). The tool validates it, then posts it as one Markdown surface; it accepts no other field and takes the place of a `markdown` surface for explanations.
 - `trace`: ordered `steps` (`label`, optional `kind`, `detail`, ISO `ts`) rendered as a timeline, or an uploaded trace `assetId`; optional `title`. Use it for a run history such as a Worker's steps.
 
-Pick the form by the material, not by habit: a Markdown table for a rule, cases or a reconciliation; matched captures for a visible change; a diff for edits; `mermaid` for a diagram or chart whose family matches the material; Markdown and `mermaid` both have useful native Sideshow-widget presentations. Reserve `html` for genuinely interactive or visual mockups that benefit from browser rendering; the widget shows only a short preview and opens it in the browser.
-
-For the authoring path and Verdigris style, follow the Studio section linked from [Choose a primitive](#choose-a-primitive).
-
 HTML is sandboxed presentation. Allowed external resources are limited to `cdnjs.cloudflare.com`, `esm.sh`, `cdn.jsdelivr.net`, `unpkg.com`, `fonts.googleapis.com`, and `fonts.gstatic.com`; images may also use any HTTPS URL, `data:` URI, or uploaded `/a/<id>` asset. Use semantic HTML and accessible labels. The injected `sendPrompt(text)` posts a surface message to the post thread for the user to relay deliberately; it does not enter the feedback loop or impersonate the user. `openLink(url)` asks for confirmation before opening an external link, and ordinary links are routed through it. Theme every color with the core variables `--color-background-primary|secondary|tertiary` (and semantic `-info|-danger|-success|-warning`), `--color-text-primary|secondary|tertiary` (and semantic variants), and `--color-border-tertiary|secondary|primary` (and semantic variants). Use `--font-sans|serif|mono` and `--border-radius-md|lg|xl`; never hard-code colors, so dark mode remains legible.
 
-Every html surface also gets a built-in kit: bare `button`, `input`, `select`, and `textarea` are pre-styled (don't restyle them); SVG classes `t`/`ts`/`th` (text: body, small muted, heading), `box` (neutral rounded rect), `arr` (connector), `leader` (dashed guide), `node` (clickable shape), and color ramps `c-blue`, `c-teal`, `c-amber`, `c-coral`, `c-green`, `c-red`, `c-gray` (fill+stroke on shapes or a `<g>`, readable text in both themes); and an injected `<marker id="arrow">` for `marker-end="url(#arrow)"`. For diagrams use `<svg width="100%" viewBox="0 0 680 H">` with those classes. Tabler icons are available via `https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3/dist/tabler-icons.min.css` (`<i class="ti ti-check"></i>`). Style: flat (no gradients, shadows, or decorative effects), sentence case, no emoji, font weights 400 and 500 only, one concept per post (a decision's alternatives together are one concept).
+Every html surface also gets a built-in kit: bare `button`, `input`, `select`, and `textarea` are pre-styled (don't restyle them); SVG classes `box` (neutral rounded rect), `arr` (connector), `leader` (dashed guide), `node` (clickable shape), and color ramps `c-blue`, `c-teal`, `c-amber`, `c-coral`, `c-green`, `c-red`, `c-gray` (fill+stroke on shapes or a `<g>`, readable text in both themes); and an injected `<marker id="arrow">` for `marker-end="url(#arrow)"`. Tabler icons are available via `https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3/dist/tabler-icons.min.css` (`<i class="ti ti-check"></i>`). Style: flat (no gradients, shadows, or decorative effects), sentence case, no emoji, font weights 400 and 500 only, one concept per post (a decision's alternatives together are one concept).
 
 The `html` surface's optional `kits` names supported bundles. Use `issues` for issue/PR/CI trees or status boards and `slides` for a `.deck` of `.slide` elements with navigation. Use only known kits; list them with `GET /api/kits` (or `sideshow kits`).
 
@@ -137,21 +128,14 @@ The `html` surface's optional `kits` names supported bundles. Use `issues` for i
 - New artifact or meaningful exploration: `sideshow_publish_post` with `title` and non-empty `surfaces`. The first call may set `sessionTitle`; use `session` to select a known session, or `newSession=true` to create a boundary. Do not combine `session` and `newSession`.
 - Whole-card correction/refinement, including removing or reordering surfaces: `sideshow_update_post` with the post id and title and/or the complete ordered `surfaces` (use `sideshow_get_post` first for the current list).
 - One-surface correction/refinement: `sideshow_add_surface` or `sideshow_edit_surface`. Targets are stable surface ids or non-negative zero-based indexes. Use `sideshow_get_post` first if ids, ordering, or content are uncertain.
-- After publishing or revising, give the returned session workspace URL `/session/:sessionId` as the default user-facing handoff: it opens the full workspace with the session's posts, Stream/Timeline controls, and sidebar. When the post is something Algorant must look at or decide on (a review, a final look, a Needs-you item), hand the direct post URL `/p/<id>` instead; use the documented `/p/:postId` route. Also use the direct post URL when Algorant explicitly asks to share or isolate a single artifact. The configured origin is prepended by the tool. Unless Algorant is confirmed to be working locally, derive the serving machine's name with `tailscale status --json` → `Self.DNSName`, replace only the hostname in the handoff URL (session or direct post), and make one bounded HTTP request to that exact MagicDNS URL (e.g. `curl --noproxy '*' --max-time 3 --fail --silent --show-error --output /dev/null --write-out '%{http_code}' '<handoff-url>'`). Supply both localhost and MagicDNS handoff URLs only if localhost publication succeeded and the remote URL responds successfully; otherwise supply the reachable URL and report the remote status/error or missing DNS name explicitly, without presenting an unreachable URL as usable. Do not claim remote reachability from the local probe or DNS resolution alone. For a configured explicit remote origin, never auto-start it or substitute a machine-local MagicDNS host for that remote service.
+- After publishing or revising, hand over the direct post URL `/p/<id>`, not the session. For a local origin the tool's links already carry this machine's MagicDNS name, or say the link is unavailable. Before handing the link over, make one bounded HTTP request to that exact URL (e.g. `curl --noproxy '*' --max-time 3 --fail --silent --show-error --output /dev/null --write-out '%{http_code}' '<post-url>'`); if it fails, report the status or error and never present it as usable.
 - To export a complete post as portable Markdown, fetch `GET /api/posts/:id/markdown` with the post id. This remains documented rather than exposed as another tool because export is a simple read-only HTTP subresource and the extension's tool surface stays focused on post authoring, revision, recovery, and feedback.
 
 ## Verification budget
 
-A successful Sideshow authoring tool result is sufficient to establish an ordinary publish or revision at its configured origin; the bounded MagicDNS HTTP check above is still required before claiming remote reachability. Return only verified reachable handoff URLs (the session workspace or direct post URL) and let the user inspect the artifact. Do not open Obscura, take screenshots, call `sideshow_get_post`, inspect the session page in a browser, drain feedback, or check network/console output merely to prove that Sideshow accepted the content.
+A successful authoring tool result establishes publication at the configured origin; do not read the post back or browse to it just to prove that. The bounded MagicDNS check above is still required before claiming remote reachability. Opening the pictures before a Review is a separate step and always applies: save an image or mermaid picture's posted asset with `sideshow_asset` and open it with `read`; open an html surface on the post's `/p/<id>` page in the browser (`browsing` skill).
 
-Use browser verification only when the user explicitly requests it or when a concrete risk makes it necessary, such as interactive JavaScript, a reported rendering defect, uncertain external asset loading, or a release-critical visual gate. State the risk being checked first, then use the smallest targeted check:
-
-1. Open the direct URL for the one surface at risk rather than the session page. The session page embeds surfaces in iframes, and a blank iframe in a browser harness is not evidence that the surface failed.
-2. Take at most one screenshot for that surface. Add console or network inspection only when the risk specifically involves script execution or resource loading.
-3. Stop when that question is answered. Do not inspect every surface, theme, viewport, or post unless the request requires that scope.
-4. If a defect is found, revise only the affected surface and perform one focused recheck of that defect.
-
-For static HTML mockups, prefer normal-flow layouts that fit the documented card width. Reason from the authored markup first; do not turn routine publication into an exploratory browser-testing loop.
+For anything else, use the browser only when the user asks or a concrete risk needs it, such as interactive JavaScript, a reported rendering defect or uncertain external asset loading. Open the direct URL, not the session page: that page embeds surfaces in iframes, and a blank iframe in a browser harness is not evidence that the surface failed.
 
 ## Recovery and feedback
 

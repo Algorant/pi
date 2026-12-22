@@ -88,14 +88,12 @@ than pasting raw hex.
   values shown as real. Copy and calls to action that are not in the source
   are Algorant's to give.
 - **Look before showing.** View the rendered PNG or an extracted frame yourself with the `read` tool before reporting it, and fix crowding, overlaps, crossed arrows and low contrast (small muted text on dark is the least readable) before Algorant sees it.
-- Taste, brand and visible results are Algorant's call (global AGENTS.md,
-  *Only Algorant decides*): deliver visible work for his look.
 
 ### Media fidelity
 
 Highest quality wins (Algorant: "highest quality wins always unless some other important mitigating factor involved").
 
-- **Stills** (screenshots, README, site and gallery images): ship the original lossless file, byte for byte. Set the display size in markup (`width="…"`); never make derived thumbnails or re-encode to JPEG or lossy WebP.
+- **Stills** (screenshots, README, site and gallery images): ship the original lossless file, untouched except for a crop to its subject. Set the display size in markup (`width="…"`); never make derived thumbnails or re-encode to JPEG or lossy WebP.
 - **Video and animation:** keep source resolution and frame rate and encode for quality, not to a size (H.264 CRF 18 or lower, as in Verdigris's showcase-clips recipe). Where only an image format plays inline (a looping README demo), use lossless animated WebP at native size.
 - **Caps come last.** Check a host or tool cap (GitHub 10 MB per video attachment, Sideshow 5 MiB per asset) only after the best version exists. If a cap forces a smaller copy, keep the master, label the copy a preview wherever it appears, and never ship the preview as the deliverable.
 - **Mitigating factors are concrete:** a hard host cap, a source that is itself lossy, privacy redaction, or Algorant's explicit choice. A smaller repo or page weight is not one.
@@ -134,9 +132,9 @@ Use this look-book when writing a Sideshow report or another result that needs a
 
 All four guidance pairs and their source notes: [research source trail](http://desktop.tail1cefc.ts.net:8228/p/3SAyNYT5Uyo).
 
-For a Sideshow post, start with its one-line answer and the visual evidence that proves it; use short plain headings and bullets, then alternatives/decision and linked details. Do not use large tables or prose-heavy cells, phrase headers such as “What you get”, bold questions instead of headings, or process narration, hashes and paths as the lead. Say what approval covers and what returns for review. Show proposals as proposals, never as live results; keep missing/offline/stale markers off results displays. Browser feedback stays scoped to its post thread; it does not replace Herdra Review.
+In a Sideshow post, use short plain headings and bullets. Do not use large tables or prose-heavy cells, phrase headers such as “What you get”, bold questions instead of headings, or process narration, hashes and paths as the lead. Say what approval covers and what returns for review. Show proposals as proposals, never as live results; keep missing/offline/stale markers off results displays. Browser feedback stays scoped to its post thread; it does not replace Herdra Review.
 
-Sideshow authors: follow this section before publishing; see [Sideshow’s visual-first post rules](../sideshow/SKILL.md#visual-first-posts) and [primitive map](../sideshow/SKILL.md#choose-a-primitive) for the post shape and evidence type.
+Algorant reads Sideshow posts in the Herdra window: `~/Projects/herdra/docs/window-guide.md`. Post shape and evidence type: [Sideshow primitive map](../sideshow/SKILL.md#choose-a-primitive).
 
 ## Mermaid in Pi chat
 
@@ -218,7 +216,7 @@ block-beta
   %% roles: h1=aqua s1=aqua s2=aqua s3=aqua h2=patina b1=patina b2=patina b3=patina h3=ochre p1=ochre p2=ochre p3=ochre
 ```
 
-The bridge also draws `kanban` (columns tinted by `%% roles: done=fern …`),
+The bridge (the hand-drawn Sideshow renderer, `~/Projects/excalidraw/bridge`) also draws `kanban` (columns tinted by `%% roles: done=fern …`),
 `sankey-beta` (where a total flows and splits), `mindmap` and `journey`.
 `%% roles: id=colour` (aqua, patina, fern, teal, ochre, copper, oxblood) tints
 nodes, clusters and quadrants in the hand-drawn render; `%% heads: id …` makes
@@ -226,8 +224,8 @@ header nodes solid; `%% change:` colours a before → after pair. Pele ignores a
 
 **Before → after.** A change. This is a pairing, not a diagram type; pick the pair by what changed:
 
-- *Something visible* (a screen, a window, a render): real captures side by side, same crop and scale, each captioned Before or After. Never redraw it as boxes.
-- *A change in structure or flow*: the same diagram type twice with a matching layout (same nodes and edges in the same order, so only the changed parts move) and the change colouring `%% change: id=removed id=new`. Removed parts are faded oxblood, dashed and struck through; new parts are fern and heavier; everything else is muted grey. Edge ids (`P e1@--> B`) mark changed edges; an edge touching a changed node takes its colour. Put the two renders side by side in one image: render each with the bridge (`bun ~/Projects/excalidraw/bridge/pele2excalidraw.ts before.mmd out/`), join them with `magick before.png after.png +append pair.png`, and post that as an image surface.
+- *Something visible* (a screen, a window, a render): real captures captioned Before and After. Never redraw it as boxes.
+- *A change in structure or flow*: the same diagram type twice with a matching layout (same nodes and edges in the same order, so only the changed parts move) and the change colouring `%% change: id=removed id=new`. Removed parts are faded oxblood, dashed and struck through; new parts are fern and heavier; everything else is muted grey. Edge ids (`P e1@--> B`) mark changed edges; an edge touching a changed node takes its colour. Post them as two `mermaid` surfaces captioned Before and After.
 - *A list of textual swaps*: a plain Markdown table with Before and After columns, not a drawing.
 
 Example (structure or flow, from task-887): how a task moves, drawn twice.
@@ -258,7 +256,7 @@ flowchart TD
   %% change: C=new K=new e1=new e2=new e3=new
 ```
 
-Reads well because the two layouts match box for box, so the eye goes straight to the struck-out owner steps on the left and the green agent steps on the right.
+Reads well because the two layouts match box for box, so the eye goes straight to the struck-out owner steps in Before and the green agent steps in After.
 
 Example (textual swaps):
 

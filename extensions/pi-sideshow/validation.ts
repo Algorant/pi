@@ -37,7 +37,7 @@ type ListInput = { all?: boolean; session?: string };
 const ALLOWED_SURFACE_FIELDS: Record<SurfacePayload["kind"], ReadonlySet<string>> = {
 	html: new Set(["kind", "html", "kits"]),
 	markdown: new Set(["kind", "markdown"]),
-	mermaid: new Set(["kind", "mermaid"]),
+	mermaid: new Set(["kind", "mermaid", "caption"]),
 	diff: new Set(["kind", "patch", "files", "layout"]),
 	terminal: new Set(["kind", "text", "cols", "title"]),
 	image: new Set(["kind", "assetId", "alt", "caption"]),
@@ -57,6 +57,21 @@ function requireString(surface: SurfacePayload, key: keyof SurfacePayload, path:
 	if (nonEmpty && !value.trim()) throw new Error(`${path}.${String(key)} must not be empty for surface kind "${surface.kind}".`);
 }
 
+/**
+ * The window names a picture by an html surface's heading and by an image surface's caption; refuse one
+ * that has no name. Other kinds, mermaid included, are never refused.
+ */
+export function requirePictureName(surface: SurfacePayload, path: string): void {
+	if (surface.kind === "html") {
+		const headings = (surface.html ?? "").matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi);
+		const named = [...headings].some(([, , inner]) => inner.replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]+>|&nbsp;/gi, " ").trim());
+		if (!named) throw new Error(`Nothing sent: ${path} (html) has no heading with text, so the picture has no name. Add one, e.g. <h2>What it shows</h2>.`);
+	}
+	if (surface.kind === "image" && !(typeof surface.caption === "string" && surface.caption.trim())) {
+		throw new Error(`Nothing sent: ${path} (image) has no caption, so the picture has no name. Add caption: "What it shows", also to an older image you resend.`);
+	}
+}
+
 export function validateSurfacePayload(surface: SurfacePayload, path = "surface"): void {
 	const allowed = ALLOWED_SURFACE_FIELDS[surface.kind];
 	if (!allowed) throw new Error(`${path}.kind is not a supported Sideshow surface kind.`);
@@ -73,6 +88,7 @@ export function validateSurfacePayload(surface: SurfacePayload, path = "surface"
 			break;
 		case "mermaid":
 			requireString(surface, "mermaid", path, true);
+			if (surface.caption !== undefined) requireString(surface, "caption", path);
 			break;
 		case "diff":
 			if (!(typeof surface.patch === "string" && surface.patch.trim()) && !(Array.isArray(surface.files) && surface.files.length)) {
@@ -110,6 +126,7 @@ export function validateSurfacePayload(surface: SurfacePayload, path = "surface"
 			});
 			break;
 	}
+	requirePictureName(surface, path);
 }
 
 export function validateSurfacesPayload(surfaces: SurfacePayload[], path = "surfaces"): void {

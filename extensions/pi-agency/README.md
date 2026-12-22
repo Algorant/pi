@@ -2,7 +2,7 @@
 
 Agents, helpers and Workers: the inbox contracts, northstar notes, Worker records and brief, and model policy. Dependencies: tandem, worktrunk.
 
-[pi-herdr](../pi-herdr/README.md) owns every native HC registration (inbox, read-only helper profiles, Workers, manus, idle compaction) and reuses the modules here. `pi-agency`'s own entry (`index.ts`) registers northstar (`notes`, `nstar` hooks), the orchestrator model policy and explicit-model flag, delegation routing, the no-sleep conduct rule, `task_move` and the private failed-tool-call record. The skill `agent/skills/agency/SKILL.md` is the authoritative workflow (mode choice, readiness gates, Reviewer bounds); this README is a maintainer map of implementation facts, not an operational checklist.
+[pi-herdr](../pi-herdr/README.md) owns every native HC registration (inbox, read-only helper profiles, Workers, manus, idle compaction) and reuses the modules here. `pi-agency`'s own entry (`index.ts`) registers northstar (`notes`, `nstar` hooks), the orchestrator model policy and explicit-model flag, delegation routing, the standing `<herdra_window>` prompt section, the no-sleep conduct rule, `task_move` and the private failed-tool-call record. The skill `agent/skills/agency/SKILL.md` is the authoritative workflow (mode choice, readiness gates, Reviewer bounds); this README is a maintainer map of implementation facts, not an operational checklist.
 
 - `subagents/profile.ts` loads the bundled `agents/*.md` helper profiles (`scout`, `researcher`, `reviewer`) that `pi --agency-profile <name>` applies through pi-herdr.
 - `workers/` holds the native Worker brief, managed context, report schema and control records, and the shared Task/Worktrunk/Git authority that pi-herdr's Worker tools use. Workers are the only delegated mode that may mutate project files; they write no Tandem. Their owner keeps every Tandem transition (tandem CLI) plus integration, acceptance and cleanup authority.
@@ -116,6 +116,7 @@ Tandem syncs its board through the `tandem` branch itself; source Git operations
 | `model-roles.ts`, `model-roles-session.ts`, `local-settings.ts` | Roles/sets loader and quota checks; main-session role hook; machine-local settings readers |
 | `launch-model.ts`, `herdra-role.ts`, `provider-rate-limit.ts` | Per-launch override and explicit-pair flag; `herdra-cutover role` client; 429 recovery |
 | `delegation.ts`, `conduct.ts` | Routing-ladder prompt section and drift reminder; the no-sleep rule |
+| `window-guide.ts` | The `<herdra_window>` text, its prompt section and the start-message pointer |
 | `task-move.ts`, `agent-moments.ts` | `task_move` tool; typed agent-moment event consumed by pi-tandem |
 | `subagents/profile.ts`, `agents/*.md` | Helper profile loader and bundled profiles |
 | `workers/` | `hc-record.ts` control/invocation/outcome records; `brief.ts`, `contract.ts`, `report-guidance.ts` brief and report form; `handoff-record.ts` stored handoff/checks; `context.ts` managed context; `task-completion.ts` linked-Task move; `shared.ts` Task/Worktrunk/Git authority and `integrateSource` |

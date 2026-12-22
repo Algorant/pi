@@ -6,7 +6,7 @@ import type { SurfacePayload } from "./validation";
 
 const RENDER_TIMEOUT_MS = 60_000;
 
-export type RenderedMermaid = { label: string; source: string; alt: string; png: Uint8Array };
+export type RenderedMermaid = { label: string; source: string; alt: string; caption?: string; png: Uint8Array };
 export type MermaidUpload = (png: Uint8Array, filename: string) => Promise<string>;
 
 export function hasMermaid(surfaces: SurfacePayload[]): boolean {
@@ -63,13 +63,13 @@ export async function renderMermaidSurfaces(surfaces: SurfacePayload[], path: st
 		if (surface.kind !== "mermaid") continue;
 		const source = surface.mermaid ?? "";
 		const label = `${path}[${index}]`;
-		rendered.set(index, { label, source, alt: `Mermaid diagram: ${firstLine(source)}`, png: await renderOne(source, label, signal) });
+		rendered.set(index, { label, source, alt: `Mermaid diagram: ${firstLine(source)}`, caption: surface.caption, png: await renderOne(source, label, signal) });
 	}
 	return rendered;
 }
 
 export function imageSurface(item: RenderedMermaid, assetId: string): SurfacePayload {
-	return { kind: "image", assetId, alt: item.alt };
+	return { kind: "image", assetId, alt: item.alt, ...(item.caption !== undefined && { caption: item.caption }) };
 }
 
 /** Replace each rendered mermaid surface with its uploaded image; the source is not posted. */

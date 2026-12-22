@@ -1,5 +1,6 @@
 import type { WorkerAssignment, WorkerTaskDefinition } from "./handoff-record.ts";
 import { workerReportGuidance } from "./report-guidance.ts";
+import { WINDOW_GUIDE_POINTER } from "../window-guide.ts";
 
 export const WORKER_ASSIGNMENT_CONTEXT_LIMIT = 12_000;
 
@@ -69,6 +70,7 @@ const MECHANICS = [
   "Work only in this checkout and commit; the owner merges and cleans up, so do not merge, push, delete branches or remove the checkout.",
   "Use relative agent/ paths for tracked Pi files, tandem_read (not the tandem CLI) for Tandem records; installed packages (agent/npm/node_modules, agent/git) are untracked and not in this checkout: use code_search/fetch_content, or worker_ask.",
   "If this needs a plan first, worker_report status=plan and wait for approval (worker_feedback approve:true) before editing.",
+  WINDOW_GUIDE_POINTER,
 ];
 
 export function taskFreeBrief(label: string, brief: string, rules: readonly WorkerProjectRule[]): string {

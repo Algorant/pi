@@ -6,6 +6,7 @@ import { registerDelegation } from "./delegation.ts";
 import registerNoSleep from "./conduct.ts";
 import { registerTaskMove } from "./task-move.ts";
 import { registerToolFailures } from "./tool-failures.ts";
+import { registerWindowGuide } from "./window-guide.ts";
 
 /**
  * pi-agency's own registrations: shared model and usage policy. Native HC
@@ -17,6 +18,7 @@ export default function piAgency(pi: ExtensionAPI): void {
   registerNstar(pi);
   registerOrchestratorModel(pi);
   registerDelegation(pi);
+  registerWindowGuide(pi);
   registerNoSleep(pi);
   registerTaskMove(pi);
   registerToolFailures(pi);

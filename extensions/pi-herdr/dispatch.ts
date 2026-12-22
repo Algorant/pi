@@ -16,6 +16,7 @@ import { newId } from "../pi-agency/state.ts";
 import { assertRootTaskId } from "../pi-agency/task-move.ts";
 import { nstarNote } from "../pi-agency/nstar-note.ts";
 import { requireContract } from "../pi-agency/workers/contract.ts";
+import { WINDOW_GUIDE_POINTER } from "../pi-agency/window-guide.ts";
 import { KIND_KEY, LABEL_KEY, labelFrom, nameFor, terminalWho } from "../../scripts/whois.ts";
 import { CHILD_EXIT, coreId as appCoreId, hcJson, hcMachines, KICKOFF_FLAG } from "./core.ts";
 import { appCommand, localAppHost, resolveAppSpace, type AppHost } from "./app-host.ts";
@@ -214,7 +215,7 @@ async function launchHelper(kind: "scout" | "researcher" | "reviewer", label: st
   let started: any;
   try {
     started = await launchRaw(["--bg", "--rm", "--no-notify", "--json", "--name", name, "--cwd", ctx.cwd, "--label", `${LABEL_KEY}=${label}`, "--label", `${KIND_KEY}=${kind}`,
-      "--", CHILD_EXIT, "pi", `--${KICKOFF_FLAG}`, ...ownerExtensionArgs(), ...explicitLaunchArgs(resolved.selection), "--agency-profile", kind, "--", task.trim()], name);
+      "--", CHILD_EXIT, "pi", `--${KICKOFF_FLAG}`, ...ownerExtensionArgs(), ...explicitLaunchArgs(resolved.selection), "--agency-profile", kind, "--", `${task.trim()}\n\n${WINDOW_GUIDE_POINTER}`], name);
   } catch (error) {
     throw new Error(`${diagnosticText(error)}${helperSwitch ? `${helperSwitch} That cutover stays applied.` : ""}`);
   }
@@ -338,6 +339,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
       params.direction?.trim() ? `Direction from your starter: ${params.direction.trim()}` : undefined,
       worktree ? `Your checkout is ${cwd} on branch ${branch}; work only there and commit. ${self.label} merges it; do not merge, remove it or delete its branch.` : `You work in the shared project checkout ${cwd}; do not merge, remove it or delete its branch.`,
       ...rules(self.route, name, label, host),
+      WINDOW_GUIDE_POINTER,
     ].filter((entry) => entry !== undefined).join("\n");
     const labels = { "herdr.space": spaceId, ...(task ? { task: `${project}:${task.id}` } : {}), starter: self.route, needsAlgorant: String(needsAlgorant), [LABEL_KEY]: label, [KIND_KEY]: "manus" };
     const failedAfter = worktree ? ` Checkout ${cwd} (branch ${branch}) is preserved; no automatic removal.` : "";
@@ -436,6 +438,7 @@ export function registerDispatch(pi: ExtensionAPI, startWorker: StartWorker): vo
       ...(task ? [`Your first Task is ${task.id}: ${task.title}. Read it with \`tandem show ${task.id}\` (board in ${folder}); its stages are the work to start.`] : []),
       `You are the Ceph of ${name} ("${label}"): hc name ${name}, in the main tab of its app space, cwd ${folder}.`,
       `Your return route is ${self.route}: report back when ready with agent_send terminal=${self.route} kind=result, body "[${name}] <outcome>" (line 1 at most 160 characters).`,
+      WINDOW_GUIDE_POINTER,
     ].join("\n");
     let started: any;
     try {

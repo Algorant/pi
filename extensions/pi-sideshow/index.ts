@@ -13,7 +13,6 @@ import {
 	requestJson,
 	ensureSideshowAvailable,
 	postUrl,
-	sessionUrl,
 	probeServer,
 	truncateText,
 } from "./http";
@@ -36,6 +35,7 @@ import {
 	type WaitForFeedbackInput,
 } from "./schema";
 import {
+	requirePictureName,
 	validateAddSurfaceInput,
 	validateEditSurfaceInput,
 	validateListInput,
@@ -72,8 +72,8 @@ function jsonText(value: unknown): string {
 }
 
 const LINK_UNAVAILABLE = "Link: unavailable — cannot read this machine's tailnet name from tailscale status --json; set SIDESHOW_URL to a URL Algorant can open.";
-function linkText(url: string | undefined): string {
-	return url ?? LINK_UNAVAILABLE;
+function linkLine(url: string | undefined): string {
+	return url ? `Link: ${url}` : LINK_UNAVAILABLE;
 }
 
 function textResult(text: string, details: Record<string, unknown> = {}): TextResult {
@@ -119,20 +119,7 @@ function formatPostLine(surface: Record<string, unknown>, sessionId?: string): s
 	const resolvedSessionId = sessionId ?? stringValue(surface.sessionId);
 	const session = resolvedSessionId ? ` [${resolvedSessionId}]` : "";
 	const created = stringValue(surface.createdAt) ? ` ${surface.createdAt}` : "";
-	// Default handoff is the session workspace; the direct post page stays a
-	// recovery detail and is not what the agent repeats to the user.
-	const url = resolvedSessionId ? ` ${linkText(sessionUrl(resolvedSessionId))}` : "";
-	return `${id}${session} ${title} v${version}${created}${url}`;
-}
-
-function revisionHandoff(postId: string, sessionId: string | undefined): { suffix: string; sessionUrl?: string; postUrl?: string } {
-	const postLink = postUrl(postId);
-	const sessionLink = sessionId ? sessionUrl(sessionId) : undefined;
-	return {
-		suffix: sessionLink ? ` Session workspace: ${sessionLink}` : postLink ? ` Post artifact: ${postLink}` : ` ${LINK_UNAVAILABLE}`,
-		sessionUrl: sessionLink,
-		postUrl: postLink,
-	};
+	return `${id}${session} ${title} v${version}${created} ${linkLine(postUrl(id))}`;
 }
 
 const MERMAID_NOTE = (count: number) => `\nRendered ${count} mermaid surface(s) hand-drawn (Pele layout, Excalidraw drawing): each is posted as an image surface only; the Mermaid source is not shown.`;
@@ -181,9 +168,17 @@ function pngUploader(state: SideshowState, session: string | undefined, signal?:
 	return async (png: Uint8Array, filename: string) => (await uploadBytes(state, { bytes: png, filename, contentType: "image/png", kind: "image", session }, signal)).assetId;
 }
 
-async function readPostRef(postId: string, signal?: AbortSignal): Promise<{ sessionId: string; surfaceIds: string[] }> {
+async function readPostRef(postId: string, signal?: AbortSignal): Promise<{ sessionId: string; surfaces: Array<Record<string, unknown>> }> {
 	const post = asRecord(await requestJson(`/api/posts/${encodeURIComponent(postId)}`, {}, signal));
-	return { sessionId: requireString(post, "sessionId", "session id"), surfaceIds: asArray(post.surfaces).map((s) => stringValue(s.id) ?? "") };
+	return { sessionId: requireString(post, "sessionId", "session id"), surfaces: asArray(post.surfaces) };
+}
+
+/** A content-only edit replaces an html surface's body, so it must keep a heading. The target resolves as the server does: id first, then numeric index. */
+async function requireNamedContent(postId: string, target: string, content: string, signal?: AbortSignal): Promise<void> {
+	const { surfaces } = await readPostRef(postId, signal);
+	const byId = surfaces.findIndex((surface) => surface.id === target);
+	const current = surfaces[byId >= 0 ? byId : Number(target)];
+	if (current?.kind === "html") requirePictureName({ kind: "html", html: content }, "content");
 }
 
 /**
@@ -267,8 +262,8 @@ function registerTools(pi: ExtensionAPI, state: SideshowState): void {
 			}
 			const sessionId = requireString(post, "sessionId", "session id");
 			rememberSession(state, sessionId);
-			const handoff = revisionHandoff(params.postId, sessionId);
-			return textResult(`Added a surface to Sideshow post ${params.postId}.${handoff.suffix}${note}${feedbackSummary(post.userFeedback)}`, { ...post, post, postId: params.postId, sessionId, sessionUrl: handoff.sessionUrl ?? null, postUrl: handoff.postUrl ?? null, baseUrl: baseUrl() });
+			const link = postUrl(params.postId);
+			return textResult(`Added a surface to Sideshow post ${params.postId}.\n${linkLine(link)}${note}${feedbackSummary(post.userFeedback)}`, { ...post, post, postId: params.postId, sessionId, postUrl: link ?? null, baseUrl: baseUrl() });
 		},
 	});
 
@@ -286,6 +281,7 @@ function registerTools(pi: ExtensionAPI, state: SideshowState): void {
 			validateEditSurfaceInput(params);
 			const replacement = params.surface ? lowerExplanation(params.surface) : undefined;
 			if (replacement) await requireKnownAssets([replacement as unknown as Record<string, unknown>], `editing surface ${String(params.target)} of post ${params.postId}`, signal);
+			if (params.content !== undefined) await requireNamedContent(params.postId, String(params.target), params.content, signal);
 			let post: Record<string, unknown>;
 			let note = "";
 			const editPath = `/api/posts/${encodeURIComponent(params.postId)}/surfaces/${encodeURIComponent(String(params.target))}`;
@@ -306,8 +302,8 @@ function registerTools(pi: ExtensionAPI, state: SideshowState): void {
 			}
 			const sessionId = requireString(post, "sessionId", "session id");
 			rememberSession(state, sessionId);
-			const handoff = revisionHandoff(params.postId, sessionId);
-			return textResult(`Edited surface ${String(params.target)} in Sideshow post ${params.postId}.${handoff.suffix}${note}${feedbackSummary(post.userFeedback)}`, { ...post, post, postId: params.postId, sessionId, sessionUrl: handoff.sessionUrl ?? null, postUrl: handoff.postUrl ?? null, baseUrl: baseUrl() });
+			const link = postUrl(params.postId);
+			return textResult(`Edited surface ${String(params.target)} in Sideshow post ${params.postId}.\n${linkLine(link)}${note}${feedbackSummary(post.userFeedback)}`, { ...post, post, postId: params.postId, sessionId, postUrl: link ?? null, baseUrl: baseUrl() });
 		},
 	});
 
@@ -341,12 +337,11 @@ function registerTools(pi: ExtensionAPI, state: SideshowState): void {
 			const postId = requireString(surface, "id", "post id");
 			const sessionId = requireString(surface, "sessionId", "session id");
 			rememberSession(state, sessionId);
-			const url = sessionUrl(sessionId);
-			const postLink = postUrl(postId);
+			const link = postUrl(postId);
 			const title = stringValue(surface.title) || params.title;
 			return textResult(
-				`Published Sideshow post "${title}"\n${url ? `Link: ${url}` : LINK_UNAVAILABLE}\npostId: ${postId}\nsessionId: ${sessionId}\npost-artifact (explicit single-artifact share): ${linkText(postLink)}${note}${feedbackSummary(surface.userFeedback)}`,
-				{ ...surface, post: surface, postId, sessionId, url: url ?? null, sessionUrl: url ?? null, postUrl: postLink ?? null, baseUrl: baseUrl() },
+				`Published Sideshow post "${title}"\n${linkLine(link)}\npostId: ${postId}\nsessionId: ${sessionId}${note}${feedbackSummary(surface.userFeedback)}`,
+				{ ...surface, post: surface, postId, sessionId, postUrl: link ?? null, baseUrl: baseUrl() },
 			);
 		},
 	});
@@ -374,13 +369,12 @@ function registerTools(pi: ExtensionAPI, state: SideshowState): void {
 			const postId = requireString(surface, "id", "post id");
 			const sessionId = requireString(surface, "sessionId", "session id");
 			rememberSession(state, sessionId);
-			const url = sessionUrl(sessionId);
-			const postLink = postUrl(postId);
+			const link = postUrl(postId);
 			const title = stringValue(surface.title) || params.title || postId;
 			const version = surface.version === undefined ? "?" : String(surface.version);
 			return textResult(
-				`Updated Sideshow post "${title}" to version ${version}\n${url ? `Link: ${url}` : LINK_UNAVAILABLE}\npostId: ${postId}\nsessionId: ${sessionId}\npost-artifact (explicit single-artifact share): ${linkText(postLink)}${note}${feedbackSummary(surface.userFeedback)}`,
-				{ ...surface, post: surface, postId, sessionId, url: url ?? null, sessionUrl: url ?? null, postUrl: postLink ?? null, baseUrl: baseUrl() },
+				`Updated Sideshow post "${title}" to version ${version}\n${linkLine(link)}\npostId: ${postId}\nsessionId: ${sessionId}${note}${feedbackSummary(surface.userFeedback)}`,
+				{ ...surface, post: surface, postId, sessionId, postUrl: link ?? null, baseUrl: baseUrl() },
 			);
 		},
 	});
