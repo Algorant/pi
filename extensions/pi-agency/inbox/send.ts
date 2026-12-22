@@ -9,6 +9,7 @@ import { hcFind, hcJson, hcMachine, hcMachines, hcText, piBackground } from "../
 import { hcAddress, terminalWho } from "../../../scripts/whois.ts";
 import { writeAtomic } from "../state.ts";
 import { listHcWorkerRecordsForTask } from "../workers/hc-record.ts";
+import { armWake } from "./wake.ts";
 
 export type SendParams = { terminal: string; kind: Envelope["kind"]; body: string; reply_to?: string; interrupt?: boolean; control?: Envelope["control"]; task?: string; state?: Envelope["state"]; check_at?: string };
 type VerifiedState = { task: string; authority: "bound" };
@@ -379,5 +380,6 @@ export async function sendAgentMessage(context: ExtensionContext, params: SendPa
     }
     throw new Error(`Message ${env.id} was not enqueued for terminal ${target}: ${reason}`);
   }
+  armWake(env, "sender");
   return { env, file, ...(interruptOutcome ? { interruptOutcome } : {}), ...(rebound ? { rebound } : {}) };
 }

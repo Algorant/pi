@@ -164,6 +164,13 @@ scratch_open
 "$@"
 status=$?
 trap '' HUP TERM
+if [ "${1-}" = pi ] && [ "$status" -ne 0 ] && [ "$status" -ne 130 ] \
+  && [ -z "$how" ] && [ -n "${HC_TERMINAL_ID-}" ] && [ -n "${HOME-}" ] \
+  && [ -x "$HOME/Projects/herdra/bin/herdra" ]; then
+  if ! timeout --kill-after=2s 10s "$HOME/Projects/herdra/bin/herdra" wake crash "$HC_TERMINAL_ID" "$status"; then
+    printf 'child-exit: Herdra crash wake failed for terminal %s (exit %s)\n' "$HC_TERMINAL_ID" "$status" >&2
+  fi
+fi
 scratch_close
 notify "exit ${status}${how}"
 exit "$status"

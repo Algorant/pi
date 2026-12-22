@@ -12,6 +12,7 @@ import { hcMachines, type HcMachine } from "../../pi-herdr/core.ts";
 import { hcAddress, peerName, peerText } from "../../../scripts/whois.ts";
 import { threadOf } from "./retention.ts";
 import { claimInboxBatch, removeInboxClaim, returnInboxClaims, type InboxClaim, type QueueCandidate } from "./queue.ts";
+import { armWake, registerWakeHook } from "./wake.ts";
 
 /**
  * Agent inbox: one folder per native HC terminal, created by the first message queued for it. Senders drop a small JSON file via
@@ -91,6 +92,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
   }
 
   pi.registerMessageRenderer(MESSAGE_TYPE, (message, options, theme) => renderAgentMessage(message as any, options, theme));
+  registerWakeHook(pi);
 
   async function deliverPending(): Promise<void> {
     // Held during any compaction (see gate.ts); files stay until the release rescan.
@@ -151,6 +153,7 @@ export default function piAgentInbox(pi: ExtensionAPI, transform?: InboxTransfor
       for (const item of items) {
         try { recordDelivery(item.env, session); }
         catch (error) { reportUnknown(item, "delivery journal append", error); continue; }
+        armWake(item.env, "receiver");
         try { removeInboxClaim(item); }
         catch (error) { reportUnknown(item, "claim cleanup after journal append", error); }
       }
