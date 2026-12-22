@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { hcJson } from "../pi-herdr/core.ts";
 import { OPENAI_FAST_SET_EVENT, OPENAI_FAST_STATE_EVENT, type OpenAIFastState } from "../pi-providers/openai/events.ts";
 import { KIND_KEY, terminalWho } from "../../scripts/whois.ts";
-import { holdActive, LocalAgencySettingsError, localAgencySettings, quotaHolds, type QuotaHolds } from "./local-settings.ts";
+import { automaticMoveException, holdActive, LocalAgencySettingsError, localAgencySettings, quotaHolds, type QuotaHolds } from "./local-settings.ts";
 import { ModelSetUnavailableError, committedCellModels, resolveRoleEntry, type ResolvedRoleEntry } from "./model-roles.ts";
 import { matchingHerdraRule, resolveRoleForSwitch, switchRole, withSwitchThinking, type RoleResolution, type RoleSwitch } from "./herdra-role.ts";
 import { workerContextRequested } from "./workers/context.ts";
@@ -107,7 +107,8 @@ type Identity = { role: Role; managed: boolean; exempt?: boolean; delegator?: De
 async function identity(): Promise<Identity> {
   if (!process.env.HC_TERMINAL_ID) return { role: "orchestrator", managed: false };
   const terminal = await hcJson(["get", process.env.HC_TERMINAL_ID]);
-  if (terminal.name === "herdra") return { role: "herdra", managed: false, exempt: true };
+  // No set is passed: Herdra's answer does not depend on one, and no settings file is read here.
+  if (terminal.name === "herdra") return { role: "herdra", managed: false, exempt: automaticMoveException("herdra") === "exempt" };
   const kind = terminal.labels?.[KIND_KEY] ?? terminalWho(terminal).kind;
   const starter = typeof terminal.labels?.starter === "string" ? terminal.labels.starter : undefined;
   if (kind === "manus") return { role: "manus", managed: true, delegator: { kind: "manus", starter } };

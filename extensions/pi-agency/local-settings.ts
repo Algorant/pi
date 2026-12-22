@@ -20,6 +20,16 @@ export type ModelSetRole = (typeof MODEL_SET_ROLES)[number];
 export type ModelSetSelection = Readonly<Record<ModelSetRole, string>>;
 export type LocalAgencySettings = { machine?: string; modelProviders?: readonly string[]; modelSets?: ModelSetSelection };
 
+/**
+ * The exceptions to automatic model moves: Herdra's brain is exempt, and any other role on set
+ * `openai` is locked to OpenAI. The session and recovery gates decide from this, and Herdra's
+ * display (`herdra models`) reads it too, so it stays pure and free of Pi imports.
+ */
+export function automaticMoveException(role: ModelSetRole, set?: string): "exempt" | "locked" | undefined {
+  if (role === "herdra") return "exempt";
+  return set === "openai" ? "locked" : undefined;
+}
+
 /** A malformed `"pi-agency"` section; `modelSets` says whether it opts into named sets. */
 export class LocalAgencySettingsError extends Error {
   constructor(message: string, readonly modelSets: boolean) {

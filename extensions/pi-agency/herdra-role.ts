@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { readCachedLimits } from "../pi-providers/quota/quota-service.ts";
-import { cutoverRules, holdActive, localAgencySettings, quotaHolds, type CutoverRule, type ModelSetRole } from "./local-settings.ts";
+import { automaticMoveException, cutoverRules, holdActive, localAgencySettings, quotaHolds, type CutoverRule, type ModelSetRole } from "./local-settings.ts";
 import { ModelSetUnavailableError, eligibleReviewSetNames, eligibleSetNames, type RoleRegistry } from "./model-roles.ts";
 import { THINKING_LEVELS } from "./subagents/profile.ts";
 
@@ -137,7 +137,8 @@ export async function resolveRoleForSwitch<T extends { set?: string }>(role: Mod
   }
   if (!blocked && !options.blockedProvider) return { value: initial! };
   const settings = localAgencySettings().modelSets;
-  if (settings?.[role] === "openai") {
+  // Role herdra never gets here: its session is unmanaged and no launch resolves it.
+  if (automaticMoveException(role, settings?.[role]) === "locked") {
     const cause = blocked ? "the selected OpenAI model is quota-blocked" : `provider ${options.blockedProvider} rate-limited`;
     return { refusal: `Automatic recovery for ${role} is locked to OpenAI and ${cause}; no provider or set switch was attempted.` };
   }
