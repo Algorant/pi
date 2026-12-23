@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resizeImage } from "@earendil-works/pi-coding-agent";
 import { hcProfileRequested } from "../pi-agency/subagents/profile.ts";
 import { workerContextRequested } from "../pi-agency/workers/context.ts";
@@ -7,6 +7,7 @@ import { IMAGE_PROJECTION_EVENT, projectPayloadImages } from "../lib/image-paylo
 type ImageBlock = { type: "image"; data: string; mimeType: string; [key: string]: unknown };
 type TextBlock = { type: "text"; text: string };
 type Limits = { edge: number; imageBytes: number; totalBytes: number };
+type Budget = { limits: Limits; admittedBytes: number; admitted: Map<string, number> };
 const THUMBNAILS: Limits = { edge: 1024, imageBytes: 300 * 1024, totalBytes: 1024 * 1024 };
 // Task-scoped children may inspect originals, but never have an unlimited image history.
 const ANALYSIS: Limits = { edge: 4096, imageBytes: 4.5 * 1024 * 1024, totalBytes: 12 * 1024 * 1024 };
@@ -31,29 +32,41 @@ async function boundedImage(image: ImageBlock, limits: Limits): Promise<ImageBlo
   }
 }
 
-async function boundedBlocks(blocks: any[], limits: Limits): Promise<any[]> {
-  let bytes = 0;
+function admit(budget: Budget, image: ImageBlock): ImageBlock | TextBlock {
+  if (budget.admittedBytes + image.data.length > budget.limits.totalBytes) {
+    return omitted("this run's image budget is full");
+  }
+  budget.admittedBytes += image.data.length;
+  budget.admitted.set(image.data, (budget.admitted.get(image.data) ?? 0) + 1);
+  return image;
+}
+
+async function boundedBlocks(blocks: any[], budget: Budget): Promise<any[]> {
   const result = [];
   for (const block of blocks) {
     if (!isImage(block)) { result.push(block); continue; }
-    const next = await boundedImage(block, limits);
-    if (isImage(next) && bytes + next.data.length > limits.totalBytes) {
-      result.push(omitted("current aggregate image byte budget exceeded"));
-    } else {
-      result.push(next);
-      if (isImage(next)) bytes += next.data.length;
-    }
+    const next = await boundedImage(block, budget.limits);
+    result.push(isImage(next) ? admit(budget, next) : next);
   }
   return result;
 }
 
 // Structured tool output reaches codemode separately from content (notably native read).
 // Preserve its other data while replacing any actual image objects, including MCP nesting.
-async function boundedStructured(value: any, limits: Limits): Promise<any> {
-  if (isImage(value)) return boundedImage(value, limits);
-  if (Array.isArray(value)) return Promise.all(value.map((item) => boundedStructured(item, limits)));
+async function boundedStructured(value: any, budget: Budget): Promise<any> {
+  if (isImage(value)) {
+    const next = await boundedImage(value, budget.limits);
+    return isImage(next) ? admit(budget, next) : next;
+  }
+  if (Array.isArray(value)) {
+    const result = [];
+    for (const item of value) result.push(await boundedStructured(item, budget));
+    return result;
+  }
   if (value && typeof value === "object") {
-    return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await boundedStructured(item, limits)])));
+    const result: Record<string, any> = {};
+    for (const [key, item] of Object.entries(value)) result[key] = await boundedStructured(item, budget);
+    return result;
   }
   return value;
 }
@@ -62,8 +75,30 @@ export function registerImagePolicy(pi: ExtensionAPI): void {
   let activeRun = false;
   let priorImages = new Set<string>();
   let admitted = new Map<string, number>();
+  let admittedBytes = 0;
   const limits = (): Limits => workerContextRequested() || hcProfileRequested() ? ANALYSIS : THUMBNAILS;
-  const reset = () => { activeRun = false; priorImages.clear(); admitted.clear(); };
+  const reset = () => { activeRun = false; priorImages.clear(); admitted.clear(); admittedBytes = 0; };
+  const imageEntries = (branch: any[]): { key: string; images: ImageBlock[] }[] => branch.flatMap((entry: any) => {
+    if (entry.type === "message" && Array.isArray(entry.message.content)) {
+      const images = entry.message.content.filter(isImage);
+      if (images.length) return [{ key: messageKey(entry.message), images }];
+    }
+    if (entry.type === "custom_message" && Array.isArray(entry.content)) {
+      const images = entry.content.filter(isImage);
+      if (images.length) return [{ key: messageKey({ role: "custom", timestamp: Date.parse(entry.timestamp), customType: entry.customType }), images }];
+    }
+    return [];
+  });
+  const beginRun = (ctx: ExtensionContext) => {
+    if (activeRun) return; // queued inputs/steers and native retries remain in this run
+    const branch = imageEntries(ctx.sessionManager.getBranch());
+    priorImages = new Set(branch.map((entry) => entry.key));
+    admitted = new Map();
+    admittedBytes = 0;
+    // At run start every branch image is prior-run; after a mid-run reload they are omitted once as completed-run images.
+    // Native before_agent_start precedes persistence of the new user/custom message.
+    activeRun = true;
+  };
   pi.on("session_start", (_event, ctx) => {
     reset();
     pi.events.emit(IMAGE_PROJECTION_EVENT, { sessionId: ctx.sessionManager.getSessionId(),
@@ -73,32 +108,28 @@ export function registerImagePolicy(pi: ExtensionAPI): void {
   pi.on("session_shutdown", reset);
   pi.on("agent_settled", reset);
   pi.on("before_agent_start", (_event, ctx) => {
-    if (activeRun) return; // queued inputs/steers and native retries remain in this run
-    priorImages = new Set(ctx.sessionManager.getBranch().flatMap((entry: any) => {
-      if (entry.type === "message" && Array.isArray(entry.message.content) && entry.message.content.some(isImage)) {
-        return [messageKey(entry.message)];
-      }
-      if (entry.type === "custom_message" && Array.isArray(entry.content) && entry.content.some(isImage)) {
-        return [messageKey({ role: "custom", timestamp: Date.parse(entry.timestamp), customType: entry.customType })];
-      }
-      return [];
-    }));
-    // Native before_agent_start precedes persistence of the new user/custom message.
-    activeRun = true;
+    beginRun(ctx);
   });
   pi.on("input", async (event, ctx) => {
     if (!event.images?.length) return { action: "continue" };
-    const blocks = await boundedBlocks(event.images, limits());
+    beginRun(ctx);
+    const budget: Budget = { limits: limits(), admittedBytes, admitted };
+    const blocks = await boundedBlocks(event.images, budget);
+    admittedBytes = budget.admittedBytes;
     return {
       action: "transform", text: [event.text, ...blocks.filter((block) => block.type === "text").map((block) => block.text)].join("\n"),
       images: blocks.filter(isImage),
     };
   });
   pi.on("tool_result", async (event, ctx) => {
-    const policy = limits();
+    beginRun(ctx);
+    const budget: Budget = { limits: limits(), admittedBytes, admitted };
+    const content = await boundedBlocks(event.content, budget);
+    const structuredContent = event.structuredContent !== undefined ? await boundedStructured(event.structuredContent, budget) : undefined;
+    admittedBytes = budget.admittedBytes;
     return {
-      content: await boundedBlocks(event.content, policy),
-      ...(event.structuredContent !== undefined ? { structuredContent: await boundedStructured(event.structuredContent, policy) } : {}),
+      content,
+      ...(structuredContent !== undefined ? { structuredContent } : {}),
     };
   });
   pi.on("context", async (event, ctx) => {
@@ -106,25 +137,12 @@ export function registerImagePolicy(pi: ExtensionAPI): void {
       const messages = event.messages.map((message: any) => ({ ...message,
         ...(Array.isArray(message.content) ? { content: [...message.content] } : {}),
       }));
-      const policy = limits();
-      let bytes = 0;
-      // Prioritize the newest current-run images. Explicit markers explain every omission.
-      for (let m = messages.length - 1; m >= 0; m--) {
-        const message = messages[m];
+      // Once an image has been sent it stays as sent; only completed-run images become omissions.
+      for (const message of messages) {
         if (!Array.isArray(message.content)) continue;
-        for (let b = message.content.length - 1; b >= 0; b--) {
-          const block = message.content[b];
-          if (!isImage(block)) continue;
-          if (!activeRun || priorImages.has(messageKey(message))) {
-            message.content[b] = omitted("image belongs to a completed run");
-            continue;
-          }
-          const next = await boundedImage(block, policy);
-          if (isImage(next) && bytes + next.data.length > policy.totalBytes) {
-            message.content[b] = omitted("current request aggregate image byte budget exceeded");
-          } else {
-            message.content[b] = next;
-            if (isImage(next)) bytes += next.data.length;
+        if (!activeRun || priorImages.has(messageKey(message))) {
+          for (let b = 0; b < message.content.length; b++) {
+            if (isImage(message.content[b])) message.content[b] = omitted("image belongs to a completed run");
           }
         }
       }
