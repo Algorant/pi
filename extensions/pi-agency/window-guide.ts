@@ -13,6 +13,7 @@ export const WINDOW_GUIDE = `IMPORTANT: Algorant reviews your work in the Herdra
   3. Pick each form by what it shows: real capture, chart, diagram, full grid. Few words.
 - Examples by kind of report, page frame, capture command: studio skill, Reports.
 - 900 px wide, 560 or taller, dark, text 15 px or larger. Name each in 2 to 5 words (html <h2>, image caption).
+- Card: Look and Action headlines are statements without a question mark; Approve, Planning and Decide ask one question. Buttons: Looks right, close it (closes), Approve, Approve the plan, Send answer (open question), Send finding (finding), Done. Put \`Open question.\` or \`Finding.\` on its own line to select the last two forms.
 - Open every picture at full size before you send.
 Full guide: ~/Projects/herdra/docs/window-guide.md`;
 
