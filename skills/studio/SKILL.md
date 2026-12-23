@@ -77,11 +77,9 @@ than pasting raw hex.
 
 ### Taste rules
 
-- **Smallest thing that works.** Use the smallest suitable diagram; about 12
-  nodes at most, otherwise split it. In video, several short scenes beat one
-  long one.
-- **Short labels.** One idea per node in a few words; detail goes in the
-  reply or the text around it, not the picture.
+- **Detail in the picture, few words around it.** Show every item, value and
+  difference he asked about. A diagram past about 12 nodes splits into two.
+- **Short labels.** One idea per node, in a few words.
 - **Colour shows role.** Give the same kind of thing the same colour, and use
   only a few roles per piece.
 - **Real content.** Label illustrative data as illustrative; never invent
@@ -106,31 +104,35 @@ A mockup of something Algorant will see in Obsidian, a Pi pane or the Herdr app 
 
 ## Reports
 
-Use this look-book when writing a Sideshow report or another result that needs a person to judge it. Keep the main brief short: answer first, put the evidence beside the claim it proves, leave choices until last, and put supporting detail behind links. The evidence must be real for the claim—matched captures for a visible change, an exact diff for edits, or a diagram only when a relationship needs explaining. Don't force a diagram where a capture, diff or short trace is the proof. Keep caveats that could change the choice in the brief.
+Use this look-book when writing a Sideshow report or another result that needs a person to judge it. Keep the words short and the pictures full: answer first, evidence beside the claim it proves, choices last. The evidence must be real for the claim—matched captures for a visible change, an exact diff for edits, or a diagram only when a relationship needs explaining. Don't force a diagram where a capture, diff or short trace is the proof. Keep caveats that could change the choice in the brief.
 
-### Paired examples
+### Examples by kind of report
+
+Pick the row by what he asked for, then at least two different forms from it. They are starting points: his subject decides, not the example. The ratings redo is the level he asked for.
+
+| Kind | Forms that worked | See |
+| --- | --- | --- |
+| Compare two sets | every item in a grid · bars for the ones that differ · counts before and after | [Ratings](/p/QHzJGaZ_urE) |
+| Propose a system | drawn diagram · the result as he would see it · one worked example · what wins when both change | [BookOrbit](/p/itXhSctBEjg) |
+| What broke | gaps on a time axis · the path with the break marked · problems by where they sit | [Health data](/p/mdxXjWvLoMI) |
+| Options to pick from | the same real screen once per option · a scored grid | [Tagging](/p/eQ_ls6yfTJw) |
+| Plan or inventory | the full list with its structure · measured tiles over a table of what handles each | [Devices](/p/0-c64wFsdVI), [Cleanup](/p/ukJhwYqyKgA) |
+| Built result | real captures, same crop · a legend of what each state means | [Status tones](/p/MOW45d8pZyA) |
+
+### Make a picture
+
+1. Copy [`report/page.css`](report/page.css): the frame, Verdigris colours and text sizes.
+2. Write one html file per picture from the real data. A script beats typing when there are many items.
+3. `~/.pi/agent/skills/studio/report/shot page.html picture.png` draws it 900 px wide at 2×, as tall as it needs.
+4. Open the PNG, fix what is cut or crowded, then upload it as an `image` surface with a caption.
+
+Flows and architecture stay `mermaid`; screens stay real captures.
+
+### Report text, good and bad
 
 #### Short report
 - **YES:** [Readable reports: lead with the decision](http://desktop.tail1cefc.ts.net:8228/p/zZ8Q9EOYPLY) opens with the recommendation, places evidence beside it, and puts alternatives last; supporting notes are linked.
 - **NO:** [herdra-web, first draft (version 1)](http://desktop.tail1cefc.ts.net:8228/p/T5CMEqbEtNQ) is the earlier version retained in post history: an extended scope explanation, several mockups and long detail precede its decision. Compare version 1, not the current revision.
-
-#### Evidence in reading order
-- **YES:** Start with the behavior that needs judgment; put its one-line claim beside the exact diff, capture or test that proves it; link supporting hunks in that same order. [Research source trail](http://desktop.tail1cefc.ts.net:8228/p/3SAyNYT5Uyo)
-- **NO:** Repository order, or proof gathered in a separate appendix. [Plannotator: Guided Review](https://plannotator.ai/code-review#guided-review)
-
-#### Unambiguous feedback
-- **YES:** Quote the exact sentence, or name the post, section or visible label and the requested change. On a revision, say what changed and show that spot again. [Lavish issue #499](https://github.com/kunchenguid/lavish-axi/issues/499)
-- **NO:** Ask for thoughts, or leave someone to reconstruct which version “move that” referred to. [Lavish issue #499](https://github.com/kunchenguid/lavish-axi/issues/499)
-
-#### Behavior over time
-- **YES:** Name the input and observed outcome in order—for example, “Sent feedback, then the row returned to Working, then the owner received the same note”—with a short real trace or clip at that step; link the rest of the run. [ProofShot](https://github.com/AmElmo/proofshot)
-- **NO:** An end-state screenshot or “E2E passed” presented as proof of delivery. [ProofShot](https://github.com/AmElmo/proofshot)
-
-#### Inspect before choosing (interactive comparisons only)
-- **YES:** Let Algorant open either view, then ask the choice separately; say what it authorizes, and bring the final look back. [Lavish issue #412](https://github.com/kunchenguid/lavish-axi/issues/412)
-- **NO:** One click both opens the preview and submits a choice, or a prototype button is treated as approval. [Lavish issue #412](https://github.com/kunchenguid/lavish-axi/issues/412)
-
-All four guidance pairs and their source notes: [research source trail](http://desktop.tail1cefc.ts.net:8228/p/3SAyNYT5Uyo).
 
 In a Sideshow post, use short plain headings and bullets. Do not use large tables or prose-heavy cells, phrase headers such as “What you get”, bold questions instead of headings, or process narration, hashes and paths as the lead. Say what approval covers and what returns for review. Show proposals as proposals, never as live results; keep missing/offline/stale markers off results displays. Browser feedback stays scoped to its post thread; it does not replace Herdra Review.
 
@@ -166,7 +168,7 @@ wide or needs a shareable visual.
 ## Pele
 
 ### When to use
-Use Pele for the smallest diagram or chart that answers the question. Show a
+Use Pele for a diagram or chart that answers the question. Show a
 change as before/after first; use a flowchart only when the path or branch
 itself is the evidence. Keep labels readable and label illustrative data.
 For Sideshow, go back to [Choose a primitive](../sideshow/SKILL.md#choose-a-primitive)

@@ -1,0 +1,15 @@
+/* The report picture page: 900 px wide, Verdigris, 2x capture. Colours are ~/Projects/verdigris/palette/verdigris.json. */
+:root{--bg:#282828;--panel:#32302f;--deep:#1d2021;--fg:#ebdbb2;--mut:#bdae93;--line:#504945;
+--fern:#8ec07c;--patina:#689d6a;--aqua:#83a598;--ochre:#e6bf86;--copper:#b9805f;--violet:#8989b0;--red:#c66f70;--off:#665c54}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg)}
+body{width:900px;min-height:560px;padding:16px 20px;color:var(--fg);font:15px/1.38 "Liberation Sans",Arial,sans-serif}
+header{display:flex;align-items:baseline;gap:14px;padding-bottom:8px;margin-bottom:12px;border-bottom:2px solid var(--patina)}
+h2{font-size:22px;line-height:1.2;margin:0}h3{font-size:17px;line-height:1.25;margin:0}p{margin:0}
+.key{margin-left:auto;display:flex;gap:14px;font-size:14px;color:var(--mut);white-space:nowrap}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.mut{color:var(--mut)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.good{color:var(--fern)}.warn{color:var(--ochre)}.bad{color:var(--red)}.info{color:var(--aqua)}
+.big{font-size:30px;font-weight:700;line-height:1.1}
+code,pre{font-family:"JetBrainsMono NF","JetBrains Mono","Liberation Mono",monospace;font-size:13.5px}
+img{display:block;object-fit:cover}

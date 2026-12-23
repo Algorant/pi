@@ -7,11 +7,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  */
 export const WINDOW_GUIDE = `IMPORTANT: Algorant reviews your work in the Herdra window, not in your pane. A post he can't read there is unfinished work.
 - Report tab: your Sideshow post in full. Answer first, plain words, headings from ##. Hand over its direct /p/<id> link.
-- Visualize tab: every html, mermaid and image surface of that post, one at a time. A planning, design or Decide report has at least one; if none would help, the card says "No visual:" and why.
-- Canvas: 900 x 560 px (16:10), dark, theme colours, text 15 px or larger, normal flow, no 100vh. Drawn images 1800 x 1120, or an untouched capture cropped to its subject. Never stretch one.
-- Name each picture in 2 to 5 words: the first <h2> of an html surface, the caption of an image.
-- Before and after: same content, crop and scale. Real content only, never test pictures.
-- Open every picture at full size before you ask for a Review.
+- Visualize tab: its pictures (html, mermaid, image), one at a time. They carry the detail. Before you send:
+  1. Every part he named is shown in full, a set with every item. One picture only for a one-part ask.
+  2. The pictures alone answer him, text hidden.
+  3. Pick each form by what it shows: real capture, chart, diagram, full grid. Few words.
+- Examples by kind of report, page frame, capture command: studio skill, Reports.
+- 900 px wide, 560 or taller, dark, text 15 px or larger. Name each in 2 to 5 words (html <h2>, image caption).
+- Open every picture at full size before you send.
 Full guide: ~/Projects/herdra/docs/window-guide.md`;
 
 /** For a replacement system prompt, which carries no sections. */

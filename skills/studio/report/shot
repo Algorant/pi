@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# shot page.html picture.png : draw a report page 900 px wide at 2x, as tall as its content (560 px at least).
+set -euo pipefail
+in=$(realpath "$1"); out=$2; prof=$(mktemp -d)
+trap 'rm -rf "$prof"' EXIT
+draw() { chromium --headless=new --disable-gpu --hide-scrollbars --no-first-run --allow-file-access-from-files \
+  --user-data-dir="$prof" --force-device-scale-factor=2 --virtual-time-budget=4000 "$@" "file://$in" 2>/dev/null; }
+h=$(draw --window-size=900,560 --dump-dom | sed -n 's/.*data-height="\([0-9]*\)".*/\1/p' | head -1)
+draw --window-size="900,${h:-560}" --screenshot="$out" >/dev/null
+identify -format '%f %wx%h\n' "$out"
