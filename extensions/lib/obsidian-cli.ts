@@ -20,11 +20,11 @@
 //   every call holds an exclusive per-user flock on a lock file in XDG_RUNTIME_DIR.
 // - (Obsidian 1.14.4) The CLI returns as soon as its stdin reaches EOF, without waiting for a pending
 //   async eval: with a closed stdin (as `pi.exec` gives) any eval slower than a tick prints nothing.
-//   The client therefore spawns the CLI itself and keeps its stdin open until it exits (task-462).
+//   The client therefore spawns the CLI itself and keeps its stdin open until it exits.
 //   The injected exec is used only for `systemctl`.
 // - (Obsidian 1.14.4) A CLI call made with another HOME/config but the same XDG_RUNTIME_DIR unlinks the
 //   running app's socket; the app keeps running unreachable. With the app running and no socket the
-//   client fails asking for a restart instead of launching Obsidian again (task-461).
+//   client fails asking for a restart instead of launching Obsidian again.
 //
 // The client is path-agnostic: callers own the vault-relative paths they pass.
 

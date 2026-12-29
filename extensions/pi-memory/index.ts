@@ -1,112 +1,34 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { VaultFile } from "../lib/obsidian-cli.ts";
-import { registerMemoryCommand } from "./capture";
-import { analyzeOkf, type RootNote } from "./okf";
-import { relativeToRoot, resolveFolderPath, resolveNotePath, scopeRoot, type NoteScope } from "./paths";
+import { parseFrontmatter } from "./okf";
+import { relativeToRoot, resolveNotePath, scopeRoot, type NoteScope } from "./paths";
 import { editNote, openSession, writeNote } from "./session";
-
-// Obsidian-vault memory: Markdown notes reached through the Obsidian CLI, or, only on hosts whose
-// global settings set pi-memory.vaultPath, directly on disk (Obsidian Headless Sync keeps it current).
-// The backend is fixed by configuration; Obsidian Sync owns synchronization; there is no fallback path.
 
 type SearchScope = NoteScope | "all";
 
 const SEARCH_FILE_LIMIT = 50;
 const SEARCH_LINE_LIMIT = 80;
 const LIST_LIMIT = 80;
-const OKF_ISSUE_LIMIT = 20;
 
 const scopeSchema = Type.Union([Type.Literal("project"), Type.Literal("global")], { description: "Memory scope. Defaults to project." });
-const projectSchema = Type.Optional(Type.String({ description: "Project ID whose memory to use instead of the current project's (normalized like pi-memory.projectId, for example 'homelab-server'). Applies to the project scope." }));
+const projectSchema = Type.Optional(Type.String({ description: "Project ID whose memory to use instead of the current project's (normalized like pi-memory.projectId, for example 'example-project'). Applies to the project scope." }));
 
 /** The `project` parameter, or undefined for the current project. An empty value is an error, not "current". */
 function projectParam(params: { project?: unknown }): string | undefined {
 	return params.project === undefined || params.project === null ? undefined : String(params.project);
 }
 
-function relativeNotes(root: string, files: VaultFile[]): RootNote[] {
-	return files.flatMap((file) => {
-		const relative = relativeToRoot(root, file.path);
-		return relative === null ? [] : [{ path: relative, text: file.text }];
-	});
-}
-
 function text(value: string, details: Record<string, unknown>) {
 	return { content: [{ type: "text" as const, text: value }], details };
 }
 
-export default function piMemory(pi: ExtensionAPI) {
-	registerMemoryCommand(pi);
-
-	pi.registerTool({
-		name: "memory_check",
-		exposure: "codemode",
-		label: "Memory Check",
-		description: "Check vault configuration and report the vault, backend, project ID and the vault-relative global and project memory roots, then list the markdown notes in project and global memory with an OKF frontmatter conformance report. Use this before reading when the user asks what memories exist.",
-		parameters: Type.Object({ directory: Type.Optional(Type.String({ description: "Optional project subdirectory to list (for example, 'research')" })), project: projectSchema }),
-		async execute(_id, params, signal, _onUpdate, ctx) {
-			const s = openSession(pi, ctx.cwd, projectParam(params));
-			const directory = params.directory ? String(params.directory) : undefined;
-			const listRoot = directory ? resolveFolderPath(s.project, directory) : s.project;
-			await s.client.verifyVault(signal);
-			const [projectEntry, globalEntry, projectFiles, globalFiles] = await Promise.all([
-				s.client.stat(s.project, signal),
-				s.client.stat(s.global, signal),
-				s.client.listMarkdown(s.project, true, signal),
-				s.client.listMarkdown(s.global, true, signal),
-			]);
-			const projectNotes = relativeNotes(s.project, projectFiles);
-			const globalNotes = relativeNotes(s.global, globalFiles);
-			const okfProject = analyzeOkf(projectNotes);
-			const okfGlobal = analyzeOkf(globalNotes);
-			const listed = directory ? projectFiles.filter((file) => file.path.startsWith(`${listRoot}/`)) : projectFiles;
-			const okfIssues = [
-				...okfProject.nonconforming.map((issue) => ({ ...issue, scope: "project" })),
-				...okfGlobal.nonconforming.map((issue) => ({ ...issue, scope: "global" })),
-			];
-			const projectList = relativeNotes(s.project, listed).map((note) => note.path);
-			const globalList = globalNotes.map((note) => note.path);
-			const out = [
-				`Vault: ${s.vault} ✓`,
-				`Backend: ${s.backend}`,
-				`Project ID: ${s.projectId}`,
-				`Project: ${s.project} ${projectEntry ? "" : "(missing)"}`.trimEnd(),
-				`Global: ${s.global} ${globalEntry ? "" : "(missing)"}`.trimEnd(),
-				`Project markdown files: ${projectList.length}${directory ? ` (in ${directory})` : ""}`,
-				`Global markdown files: ${globalList.length}`,
-				`OKF: ${okfIssues.length ? "⚠" : "✓"} project ${okfProject.concepts}, global ${okfGlobal.concepts}, nonconforming ${okfIssues.length}`,
-				...okfIssues.slice(0, OKF_ISSUE_LIMIT).map((issue) => `  - ${issue.scope}:${issue.file}: ${issue.reasons.join(", ")}`),
-				okfIssues.length > OKF_ISSUE_LIMIT ? `  ... ${okfIssues.length - OKF_ISSUE_LIMIT} more` : "",
-				"",
-				"Project files:",
-				...projectList.slice(0, LIST_LIMIT).map((file) => `  ${file}`),
-				projectList.length > LIST_LIMIT ? `  ... ${projectList.length - LIST_LIMIT} more` : "",
-				"Global files:",
-				...globalList.slice(0, LIST_LIMIT).map((file) => `  ${file}`),
-				globalList.length > LIST_LIMIT ? `  ... ${globalList.length - LIST_LIMIT} more` : "",
-			].filter(Boolean).join("\n");
-			return text(out, {
-				vault: s.vault,
-				backend: s.backend,
-				projectId: s.projectId,
-				project: s.project,
-				global: s.global,
-				projectExists: Boolean(projectEntry),
-				globalExists: Boolean(globalEntry),
-				projectFileCount: projectList.length,
-				globalFileCount: globalList.length,
-				okf: { project: okfProject, global: okfGlobal },
-			});
-		},
-	});
-
+export default function registerMemory(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "memory_search",
 		exposure: "codemode",
 		label: "Memory Search",
-		description: "Search memory notes with Obsidian search syntax (plain words, \"exact phrase\", tag:name, /regex/, path: and property filters). On hosts using the disk backend only plain words, \"phrases\", /regex/ and tag:name are supported; other operators fail. Defaults to project memory. Use memory_read to inspect a matched note before detailed summaries.",
-		promptSnippet: "Use memory_search directly for ordinary retrieval.",
+		description: "Search memory notes with Obsidian search syntax (plain words, \"exact phrase\", tag:name, /regex/, path: and property filters). Defaults to project memory. Use memory_read to inspect a matched note before detailed summaries.",
+		promptSnippet: "Use memory_search for ordinary retrieval.",
 		parameters: Type.Object({
 			query: Type.String({ description: "Obsidian search query" }),
 			scope: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("global"), Type.Literal("all")], { description: "Memory scope to search. Defaults to project." })),
@@ -145,18 +67,35 @@ export default function piMemory(pi: ExtensionAPI) {
 		name: "memory_read",
 		exposure: "codemode",
 		label: "Memory Read",
-		description: "Read one memory note by its path relative to the scope root (for example 'research/topic.md'). Returns the exact note text.",
+		description: "Read one memory note by its path relative to the scope root (for example 'research/topic.md') and return the exact note text. With no path, list the notes in the scope with their paths and titles.",
 		parameters: Type.Object({
-			path: Type.String({ description: "Markdown note path relative to the scope root" }),
+			path: Type.Optional(Type.String({ description: "Markdown note path relative to the scope root; omit to list notes in the scope" })),
 			scope: Type.Optional(scopeSchema),
 			project: projectSchema,
 		}),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const scope = (params.scope || "project") as NoteScope;
 			const s = openSession(pi, ctx.cwd, projectParam(params));
-			const vaultPath = resolveNotePath(scopeRoot(scope, s.projectId), String(params.path));
+			const relativePath = params.path === undefined || params.path === null ? "" : String(params.path);
+			if (!relativePath.trim()) {
+				const root = scopeRoot(scope, s.projectId);
+				const files = await s.client.listMarkdown(root, true, signal);
+				const notes = files.flatMap((file: { path: string; text: string }) => {
+					const relative = relativeToRoot(root, file.path);
+					if (relative === null) return [];
+					const title = parseFrontmatter(file.text).fields.title?.trim() || "(untitled)";
+					return [{ path: relative, title }];
+				});
+				const listed = notes.slice(0, LIST_LIMIT).map((note: { path: string; title: string }) => `  ${note.path} — ${note.title}`);
+				if (notes.length > LIST_LIMIT) listed.push(`  ... ${notes.length - LIST_LIMIT} more`);
+				const out = notes.length
+					? `${scope} notes (${notes.length}):\n${listed.join("\n")}`
+					: `No notes in ${scope} memory.`;
+				return text(out, { scope, projectId: s.projectId, root, notes, count: notes.length });
+			}
+			const vaultPath = resolveNotePath(scopeRoot(scope, s.projectId), relativePath);
 			const content = await s.client.read(vaultPath, signal);
-			return text(content, { scope, projectId: s.projectId, path: String(params.path), vaultPath, chars: content.length });
+			return text(content, { scope, projectId: s.projectId, path: relativePath, vaultPath, chars: content.length });
 		},
 	});
 
@@ -164,24 +103,20 @@ export default function piMemory(pi: ExtensionAPI) {
 		name: "memory_write",
 		exposure: "codemode",
 		label: "Memory Write",
-		description: "Write one whole memory note. mode 'create' fails if the note exists; mode 'overwrite' fails if it is missing. Content must be an OKF concept document: YAML frontmatter with a non-empty type.",
+		description: "Create one new memory note. Fails if the note already exists. Content must be an OKF concept document: YAML frontmatter with a non-empty type.",
 		parameters: Type.Object({
 			path: Type.String({ description: "Markdown note path relative to the scope root, ending in .md" }),
 			content: Type.String({ description: "Complete note text, including frontmatter" }),
-			mode: Type.Union([Type.Literal("create"), Type.Literal("overwrite")], { description: "create: new note only. overwrite: replace an existing note." }),
 			scope: Type.Optional(scopeSchema),
 			project: projectSchema,
-		}),
+		}, { additionalProperties: false }),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const scope = (params.scope || "project") as NoteScope;
-			const mode = String(params.mode) as "create" | "overwrite";
-			if (mode !== "create" && mode !== "overwrite") throw new Error('mode must be "create" or "overwrite".');
 			const content = String(params.content);
 			const s = openSession(pi, ctx.cwd, projectParam(params));
-			const { vaultPath, okf } = await writeNote(s, scope, String(params.path), content, mode, signal);
-			const verb = mode === "create" ? "Created" : "Overwrote";
+			const { vaultPath, okf } = await writeNote(s, scope, String(params.path), content, signal);
 			const warning = okf.length ? `\nWarning: not a valid OKF concept (${okf.join(", ")}).` : "";
-			return text(`${verb} ${scope}:${params.path} (${content.length} chars).${warning}`, { scope, projectId: s.projectId, path: String(params.path), vaultPath, mode, chars: content.length, bytes: Buffer.byteLength(content, "utf8"), okf: okf.length ? okf : undefined });
+			return text(`Created ${scope}:${params.path} (${content.length} chars).${warning}`, { scope, projectId: s.projectId, path: String(params.path), vaultPath, chars: content.length, bytes: Buffer.byteLength(content, "utf8"), okf: okf.length ? okf : undefined });
 		},
 	});
 
@@ -204,25 +139,6 @@ export default function piMemory(pi: ExtensionAPI) {
 			const newText = String(params.newText);
 			const vaultPath = await editNote(s, scope, String(params.path), oldText, newText, signal);
 			return text(`Edited ${scope}:${params.path} (1 replacement).`, { scope, projectId: s.projectId, path: String(params.path), vaultPath, oldChars: oldText.length, newChars: newText.length });
-		},
-	});
-
-	pi.registerTool({
-		name: "memory_trash",
-		exposure: "codemode",
-		label: "Memory Trash",
-		description: "Move one memory note to Obsidian's trash (the vault's Deleted files setting, system trash by default). Fails if the note does not exist. Needs the Obsidian CLI backend. Ask Algorant first when the note may still be useful.",
-		parameters: Type.Object({
-			path: Type.String({ description: "Markdown note path relative to the scope root" }),
-			scope: Type.Optional(scopeSchema),
-			project: projectSchema,
-		}),
-		async execute(_id, params, signal, _onUpdate, ctx) {
-			const scope = (params.scope || "project") as NoteScope;
-			const s = openSession(pi, ctx.cwd, projectParam(params));
-			const vaultPath = resolveNotePath(scopeRoot(scope, s.projectId), String(params.path));
-			await s.client.trash(vaultPath, signal);
-			return text(`Trashed ${scope}:${params.path}.`, { scope, projectId: s.projectId, path: String(params.path), vaultPath });
 		},
 	});
 }

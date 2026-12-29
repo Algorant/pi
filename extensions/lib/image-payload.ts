@@ -34,6 +34,3 @@ export function projectPayloadImages(payload: unknown, admitted: ReadonlyMap<str
   };
   return walk(payload);
 }
-
-export const IMAGE_PROJECTION_EVENT = "pi-ui:image-projection";
-export type ImageProjection = { sessionId: string; project(payload: unknown): unknown };

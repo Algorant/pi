@@ -4,7 +4,7 @@ import { checkTitle, postPath, resolvePostNote, type Layout } from "./paths.ts";
 import { MAX_NOTES_PER_CALL, MAX_TAGS_PER_NOTE, parseTagCounts, validateTag } from "./tags.ts";
 
 // Curate: give saved posts their final title (a rename that keeps links intact), summary (frontmatter and lede),
-// ordered tags, status, and Algorant-approved related links. Every note is read (one Obsidian call) and the whole
+// ordered tags, status, and operator-approved related links. Every note is read (one Obsidian call) and the whole
 // batch is planned and validated before the first write; the writes then go out together in one batch, one unit per
 // note (content, then rename), so a failed note never takes the others with it and each outcome is reported by name.
 // The `## Notes` section and everything after the lede is never touched.
@@ -143,7 +143,7 @@ export async function runCurate(options: { client: ObsidianClient; layout: Layou
 			const own = request.resolved.toLowerCase();
 			const free = candidates.find((candidate) => {
 				const path = postPath(layout, candidate).toLowerCase();
-				// The note's own file is not a collision: a case-only rename keeps its title (task-464).
+				// The note's own file is not a collision: a case-only rename keeps its title.
 				return (path === own || !postFiles.has(path)) && !claimed.has(path);
 			});
 			if (!free) throw new Error(`Both ${JSON.stringify(candidates[0])} and ${JSON.stringify(candidates[1])} are taken in ${layout.posts}/; ${request.resolved} was not changed.`);
@@ -248,7 +248,7 @@ export async function runCurate(options: { client: ObsidianClient; layout: Layou
 		if (!(results[index].written || results[index].contentWritten) || !plan.request.tags) continue;
 		for (const tag of plan.request.tags) (newTags.has(tag) ? appliedNew : appliedReused).add(tag);
 	}
-	if (known) lines.push(appliedNew.size ? `New tags (not previously in the vault; list them for Algorant): ${[...appliedNew].join(", ")}` : "No new tags introduced.");
+	if (known) lines.push(appliedNew.size ? `New tags (not previously in the vault; list them for the operator): ${[...appliedNew].join(", ")}` : "No new tags introduced.");
 	if (appliedReused.size) lines.push(`Reused tags: ${[...appliedReused].join(", ")}`);
 	return {
 		text: lines.join("\n"),

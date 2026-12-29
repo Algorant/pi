@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # One scratch X display (real Xvfb on :99 or above) for ONE foreground app command.
 # Usage: scratch-x [-s WxHxD] [--] <command> [args...]
-# Companion of hc-test: for a scratch app that needs an X display, never the live one.
-#   HC_TEST_ROOT=/tmp/t scratch-x -- ~/.pi/agent/scripts/hc-test run ...
 #
 # Env: SCRATCH_X_FROM first display tried (default 99, must be >= 99)
 #      SCRATCH_X_MAX  last display tried  (default 199, at most 9999)

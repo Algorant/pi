@@ -26,12 +26,6 @@ Inspect the effective configuration before changing ownership or adding a
 project pin. Do not assume today's installed version remains fixed when the
 shared declaration intentionally tracks latest.
 
-On selected hosts, tracked Zsh configuration sets
-`PROTON_PASS_KEY_PROVIDER=fs` so Zsh-launched interactive and agent processes
-can decrypt the persisted standard pass-cli session after reboot. This setting
-does not perform login, does not put secret values in the shell, and is not a
-general service architecture. Processes not launched through Zsh do not inherit
-it.
 
 ## Project and machine-global ownership
 
@@ -39,18 +33,7 @@ Project-owned applications use the normal project declaration described below:
 the repository owns its `fnox.toml`, launch boundary, and any intentional
 version pin.
 
-Algorant's machine-global tools may instead use the personal dotfiles convention.
-Their live value-free manifests are stored at
-`~/.config/fnox/manifests/<consumer>.toml`. Create or edit that live file, then
-enroll it through the native tracker:
-
-```sh
-mise bootstrap dotfiles track ~/.config/fnox/manifests/<consumer>.toml
-```
-
-The copy that `mise dot` records in private `Algorant/.dotfiles` is a repository
-snapshot, not the live configuration agents should edit directly. Consumers
-must name the live manifest and keep fnox options before `exec --`:
+Machine-global tools may keep value-free manifests in `~/.config/fnox/manifests/<consumer>.toml`. Consumers name the manifest and keep options before `exec --`:
 
 ```sh
 fnox --non-interactive -c ~/.config/fnox/manifests/<consumer>.toml exec -- <approved-command>
@@ -246,9 +229,7 @@ Replacement must stage and verify a new item, move the old item to recoverable
 trash, rename the candidate using metadata only, and retain a mode-0600,
 value-free recovery receipt until final verification.
 
-Under HC, native `scriptify` starts a reviewed executable at once (its own first
-confirmation is the presence boundary) and returns its exit code through the
-inbox. For these credential handoffs, Algorant supplies values; Pi observes only
+For these credential handoffs, the operator supplies values; Pi observes only
 value-free output. After independent non-disclosing verification, delete the
 temporary credential handoff script and directory. A
 consumer-specific persistent command such as `ketch-sync` may remain when the
@@ -279,6 +260,3 @@ These are opt-in responses to observed needs, not baseline setup:
 - Encrypted sync: remote values copied into an encrypted local override. It
   changes availability, key ownership, and rotation behavior and needs a
   separate consumer-specific decision.
-- Proton agent session: the shared `homelab-agents` identity through
-  `~/scripts/pass-agent-exec` (see SKILL.md, *Readers*). Its pass-cli session
-  lasts about two hours; the wrapper logs in again from the PAT when it lapses.

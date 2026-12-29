@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, writeSync, type Stats } from "node:fs";
-import { hostname } from "node:os";
+ * Local failed-tool-call record. Observes `tool_execution_end`, the one event every finalized call reaches:
 import { isAbsolute, join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { stateDir } from "./state.ts";
+import type { ToolFailureSink } from "../lib/tool-failures.ts";
 
 /**
  * Private failed-tool-call record (task-1020, Herdra review db3be393, Option A: every Pi that
@@ -43,13 +41,6 @@ const DIAGNOSTIC = "pi-agency: tool-failure record could not be written";
 
 const short = (id: string): string => createHash("sha256").update(id).digest("hex").slice(0, 12);
 
-/** The nonzero exit code of a bash result's structured content, else undefined. */
-function bashExit(toolName: string, result: unknown): number | undefined {
-  if (toolName !== "bash") return undefined;
-  const code = (result as { structuredContent?: { exit_code?: unknown } } | undefined)?.structuredContent?.exit_code;
-  return typeof code === "number" && Number.isSafeInteger(code) && code !== 0 ? code : undefined;
-}
-
 /** `directory`, created 0700 when absent; refused unless a real (not symlinked) directory of this user. Its mode is never touched. */
 function ownDirectory(directory: string): Stats {
   let stat = lstatSync(directory, { throwIfNoEntry: false });
@@ -80,48 +71,29 @@ function appendPrivate(file: string, line: Buffer): void {
   }
 }
 
-export function registerToolFailures(pi: ExtensionAPI): void {
-  let reported = false;
-
-  const diagnose = (ctx: ExtensionContext): void => {
-    if (reported) return;
-    reported = true;
-    try {
-      if (ctx.hasUI) void Promise.resolve(ctx.ui.notify(DIAGNOSTIC, "warning")).catch(() => {});
-      else process.stderr.write(`${DIAGNOSTIC}\n`);
-    } catch {}
-  };
-
-  pi.on("session_start", () => { reported = false; });
-
-  pi.on("tool_execution_end", (event, ctx) => {
-    const code = bashExit(event.toolName, event.result);
-    if (code === undefined && !event.isError) return;
-    try {
-      const now = new Date();
-      const at = now.toISOString();
-      const known = event.toolName.length <= MAX_TOOL && pi.getAllTools().some((tool) => tool.name === event.toolName);
-      const row: ToolFailure = {
-        at,
-        host: hostname().split(".")[0].slice(0, 63) || "unknown",
-        session: short(ctx.sessionManager.getSessionId()),
-        call: short(event.toolCallId),
-        parent: event.parentToolCallId === undefined ? null : short(event.parentToolCallId),
-        tool: known ? event.toolName : "unknown",
-        reason: code !== undefined ? "exit" : event.durationMs === undefined ? "not-run" : "error",
-        exit: code ?? null,
-      };
-      const line = Buffer.from(`${JSON.stringify(row)}\n`);
-      if (line.length > MAX_ROW) throw new Error("row too long");
-      const stateRoot = stateDir();
-      if (!isAbsolute(stateRoot)) throw new Error("relative state directory");
-      const shared = join(stateRoot, "pi-agency");
-      ownDirectory(shared);
-      const directory = join(shared, "tool-failures");
-      if ((ownDirectory(directory).mode & 0o777) !== 0o700) chmodSync(directory, 0o700);
-      appendPrivate(join(directory, `${at.slice(0, 7)}.jsonl`), line);
-    } catch {
-      diagnose(ctx);
-    }
-  });
-}
+export const globalFailureSink: ToolFailureSink = {
+  diagnostic: DIAGNOSTIC,
+  write(failure, _ctx, pi) {
+    const { at, host, session, call, parent, tool, reason, exit } = failure;
+    const known = tool.length <= MAX_TOOL && pi.getAllTools().some((entry) => entry.name === tool);
+    const row: ToolFailure = {
+      at,
+      host,
+      session: short(session),
+      call: short(call),
+      parent: parent === null ? null : short(parent),
+      tool: known ? tool : "unknown",
+      reason,
+      exit,
+    };
+    const line = Buffer.from(`${JSON.stringify(row)}\n`);
+    if (line.length > MAX_ROW) throw new Error("row too long");
+    const stateRoot = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+    if (!isAbsolute(stateRoot)) throw new Error("relative state directory");
+    const shared = join(stateRoot, "pi-agency");
+    ownDirectory(shared);
+    const directory = join(shared, "tool-failures");
+    if ((ownDirectory(directory).mode & 0o777) !== 0o700) chmodSync(directory, 0o700);
+    appendPrivate(join(directory, `${at.slice(0, 7)}.jsonl`), line);
+  },
+};

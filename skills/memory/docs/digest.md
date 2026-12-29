@@ -25,7 +25,7 @@ Inspect relevant context first, propose memory changes, then write only after us
    - prior conversation context read directly from the session files.
 2. Inspect existing memories before proposing updates:
    - `memory_search({ scope: "all", query: "topic" })` and `memory_search({ scope: "all", query: "keyword" })` as separate searches when either term may match.
-   - `memory_check()` when paths/structure are unclear.
+   - `memory_read({})` when paths/structure are unclear.
 3. Extract durable candidates:
    - user preferences
    - project decisions
@@ -67,3 +67,5 @@ End by asking: `Proceed with these memory updates?`
 
 - `memory` write workflow: Create or update memory files with valid frontmatter.
 - `memory` search workflow: Search existing memory before proposing changes.
+
+See the [write](write.md) and [search](search.md) workflows.

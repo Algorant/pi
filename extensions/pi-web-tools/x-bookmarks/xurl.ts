@@ -21,16 +21,22 @@ export type XurlOperation = "whoami" | "bookmarks page" | "thread lookup";
 export class XurlError extends Error {
 	readonly kind: XurlErrorKind;
 	readonly transient: boolean;
+	readonly retryAfterMs?: number;
 
-	constructor(kind: XurlErrorKind, message: string, transient = false) {
+	constructor(kind: XurlErrorKind, message: string, transient = false, retryAfterMs?: number) {
 		super(message);
 		this.kind = kind;
 		this.transient = transient;
+		this.retryAfterMs = retryAfterMs;
 		this.name = "XurlError";
 	}
 }
 
 export const XURL_TIMEOUT_MS = 30_000;
+const SEARCH_ALL_MIN_INTERVAL_MS = 1000;
+const SHORT_RATE_LIMIT_MAX_WAIT_MS = 5000;
+const RATE_LIMIT_RETRY_BUFFER_MS = 100;
+let lastSearchAllAt = 0;
 const MANIFEST_RELATIVE = [".config", "fnox", "manifests", "xurl.toml"];
 
 const OPERATOR_HINT = "operator action: restore pass-cli access and the xurl fnox manifest (~/.config/fnox/manifests/xurl.toml); bare xurl was not used.";
@@ -189,10 +195,33 @@ function explicitStatus(body: Record<string, unknown> | undefined, ...diagnostic
 
 function problemParts(body: Record<string, unknown> | undefined): unknown[] {
 	const errors = Array.isArray(body?.errors) ? body.errors.slice(0, 3) : [];
-	return [body?.title, body?.detail, body?.code, ...errors.flatMap((item) => {
+	return [body?.title, body?.detail, body?.message, body?.code, ...errors.flatMap((item) => {
 		const error = problemFields(item);
 		return [error?.title, error?.detail, error?.message, error?.code];
 	})];
+}
+
+/** Milliseconds until a 429 says its limit resets, from X's absolute or relative wording or a reset header. */
+function rateLimitResetMs(body: Record<string, unknown> | undefined, stderr: string, stdout: string): number | undefined {
+	const text = [...problemParts(body), body?.message, stderr, stdout]
+		.filter((value): value is string => typeof value === "string")
+		.join(" ");
+	const now = Date.now();
+	const candidates: number[] = [];
+	for (const match of text.matchAll(/resets?\s+at\s+(\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:?\d{2}))/gi)) {
+		const at = Date.parse(match[1]);
+		if (Number.isFinite(at)) candidates.push(Math.max(0, at - now));
+	}
+	for (const match of text.matchAll(/\bin\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m)\b/gi)) {
+		const amount = Number(match[1]);
+		if (!Number.isFinite(amount)) continue;
+		candidates.push(match[2].toLowerCase().startsWith("m") ? amount * 60_000 : amount * 1000);
+	}
+	for (const match of text.matchAll(/x-rate-limit-reset\s*[:=]\s*(\d{10,13})/gi)) {
+		const raw = Number(match[1]);
+		candidates.push(Math.max(0, (match[1].length <= 10 ? raw * 1000 : raw) - now));
+	}
+	return candidates.length ? Math.max(...candidates) : undefined;
 }
 
 function safeDiagnosticSummary(text: string): string {
@@ -245,7 +274,9 @@ function classifyFailure(body: Record<string, unknown> | undefined, stderr: stri
 	const fields = safeProblem(body, stderr, stdout);
 	const suffix = fields ? ` (${fields})` : "";
 	const prefix = `X ${operation}`;
-	if (status === 429) return new XurlError("rate-limit", `${prefix} failed (HTTP 429); resume after the rate limit clears.${suffix}`);
+	if (status === 429) {
+		return new XurlError("rate-limit", `${prefix} failed (HTTP 429); resume after the rate limit clears.${suffix}`, false, rateLimitResetMs(body, stderr, stdout));
+	}
 	if (status === 401) return new XurlError("auth", `${prefix} failed (HTTP 401); ${AUTH_HINT}${suffix}`);
 	if (status === 403) return new XurlError("api", `${prefix} failed (HTTP 403 access denied); stop for operator review.${suffix}`);
 	if (status !== undefined) {
@@ -269,9 +300,35 @@ function hasResponse(body: Record<string, unknown>): boolean {
 	return body.data !== undefined || body.meta !== undefined;
 }
 
+function isSearchAll(args: string[]): boolean {
+	return args[0] === "-X" && args[1] === "GET" && /^\/2\/tweets\/search\/all(?:\?|$)/.test(args[2] ?? "");
+}
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+	if (ms <= 0 || signal?.aborted) return Promise.resolve();
+	return new Promise((resolve) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 async function runXurl(session: XurlSession, args: string[], operation: XurlOperation, signal?: AbortSignal): Promise<Record<string, unknown>> {
+	const searchAll = isSearchAll(args);
 	for (let attempt = 0; ; attempt++) {
 		if (signal?.aborted) throw new XurlError("aborted", `X ${operation} aborted; HTTP status unavailable.`);
+		if (searchAll) {
+			const wait = SEARCH_ALL_MIN_INTERVAL_MS - (Date.now() - lastSearchAllAt);
+			if (wait > 0) await pause(wait, signal);
+			if (signal?.aborted) throw new XurlError("aborted", `X ${operation} aborted; HTTP status unavailable.`);
+			lastSearchAllAt = Date.now();
+		}
 		let result: XurlResult;
 		try {
 			result = await session.call(args);
@@ -298,6 +355,10 @@ async function runXurl(session: XurlSession, args: string[], operation: XurlOper
 		if (result.code !== 0 || !parsed || errorOnly) {
 			const failure = classifyFailure(parsed, stderr, stdout, operation);
 			if (attempt === 0 && failure.transient) continue;
+			if (attempt === 0 && failure.kind === "rate-limit" && failure.retryAfterMs !== undefined && failure.retryAfterMs <= SHORT_RATE_LIMIT_MAX_WAIT_MS) {
+				await pause(failure.retryAfterMs + RATE_LIMIT_RETRY_BUFFER_MS, signal);
+				continue;
+			}
 			if (failure.transient) {
 				throw new XurlError(failure.kind, `${failure.message}; one retry exhausted. Resume this active sync after the transient X service/transport issue clears.`);
 			}

@@ -46,7 +46,6 @@ value is non-sensitive and appropriate for the repository.
 | Required secret | `if_missing = "error"` | Set globally unless exceptions are real |
 | `as_path` | `as_file = true` | Verify cleanup for the actual command |
 | Scope allowlist | Separate profile/config or MCP allowlist | fnox exec has no SecretSpec-style run scope |
-| Required reason/local audit | `pass-agent-exec --reason` | Proton audits the shared agent identity only; personal-session runs have no audit |
 | Provider fallback/generation/composition | No automatic equivalent | Stop for an observed requirement; do not add a fallback manager |
 
 SecretSpec can write Proton Pass; fnox cannot. The approved replacement is a
@@ -64,7 +63,7 @@ item:  <project>--<profile>--<secret-name>
 field: password
 ```
 
-Algorant copies the current value into the new item through a reviewed temporary
+the operator copies the current value into the new item through a reviewed temporary
 Scriptify script. Pi must not receive the old or new value. Initial migration
 copies values; rotation is a later, separately verified pass. Delete the script
 after value-free verification.
@@ -117,10 +116,10 @@ After the new entrypoint is directly observed:
 - remove that consumer's SecretSpec wrapper and manifest declarations;
 - remove obsolete shell-wide exports;
 - retain SecretSpec globally while any other consumer remains;
-- leave old Proton items intact until Algorant approves retirement;
+- leave old Proton items intact until the operator approves retirement;
 - rotate copied credentials later, one integration at a time.
 
-Search active tracked files for old command references. Historical Tandem logs
+Search active tracked files for old command references. Historical task logs
 remain historical and are not rewritten.
 
 ## Cross-repository handoff checklist
@@ -134,4 +133,4 @@ A migration Task must name:
 - value-free checks and the bounded real behavior check;
 - any live network/provider limits;
 - explicit non-goals and cleanup point;
-- confirmation that no other repository will be mutated by its Worker.
+- confirmation that no other repository will be mutated by its worker.
