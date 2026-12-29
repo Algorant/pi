@@ -1,5 +1,5 @@
 // One memory operation's configuration and the whole-note write paths. The memory_write and
-// memory_edit tools and the /mem command all go through here, so they share the backend choice,
+// memory_edit tools all go through here, so they share the backend choice,
 // path confinement and OKF check.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -19,15 +19,13 @@ export function openSession(pi: ExtensionAPI, cwd: string, project?: string) {
 	const client: MemoryStore = config.vaultPath
 		? new DiskStore(config.vaultPath)
 		: createObsidianClient({ exec: (command, args, options) => pi.exec(command, args, options), vault: config.vault });
-	const backend = config.vaultPath ? `disk (${config.vaultPath})` : "obsidian-cli";
-	return { vault: config.vault, backend, projectId, client, project: projectRoot(projectId), global: globalRoot() };
+	return { projectId, client, project: projectRoot(projectId), global: globalRoot() };
 }
 
-/** Create a note (fails if it exists) or overwrite one (fails if it is missing). `okf` lists why the text is not a valid OKF concept. */
-export async function writeNote(s: MemorySession, scope: NoteScope, relativePath: string, content: string, mode: "create" | "overwrite", signal?: AbortSignal) {
+/** Create a note (fails if it exists). `okf` lists why the text is not a valid OKF concept. */
+export async function writeNote(s: MemorySession, scope: NoteScope, relativePath: string, content: string, signal?: AbortSignal) {
 	const vaultPath = resolveNotePath(scopeRoot(scope, s.projectId), relativePath);
-	if (mode === "create") await s.client.create(vaultPath, content, signal);
-	else await s.client.overwrite(vaultPath, content, signal);
+	await s.client.create(vaultPath, content, signal);
 	return { vaultPath, okf: okfReasons(relativePath, content) };
 }
 

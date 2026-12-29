@@ -91,7 +91,7 @@ Pick one, or provide a custom folder/file path.
 - Use `memory_write` (see the `memory` write workflow) for each memory, with `description` as a string. `create` refuses an existing note.
 - Prefer existing project memory structure when known.
 - Avoid overwriting existing memories unless the user explicitly approves an update.
-- When updating an existing memory, `memory_read` it first and merge with `memory_edit` or a reviewed `overwrite` rather than replacing blindly.
+- When updating an existing memory, `memory_read` it first and merge with `memory_edit` or a reviewed whole-note rewrite through the Obsidian CLI rather than replacing blindly.
 
 ## Quality bar
 

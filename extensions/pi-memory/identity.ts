@@ -24,13 +24,38 @@ export function safeProjectId(value: string): string {
   return id;
 }
 
+// A git worktree has a `.git` file pointing at <repo>/.git/worktrees/<name>; its `commondir`
+// leads to the real repository's `.git`, whose parent folder name is the repository name.
+function worktreeRepoName(dir: string, gitFile: string): string | null {
+  let match: RegExpMatchArray | null;
+  try {
+    match = fs.readFileSync(gitFile, "utf8").match(/^gitdir:\s*(.+)$/m);
+  } catch { return null; }
+  if (!match) return null;
+  const gitDir = path.resolve(dir, match[1].trim());
+  let common: string;
+  try {
+    const rel = fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim();
+    if (!rel) return null;
+    common = path.resolve(gitDir, rel);
+  } catch { return null; }
+  return path.basename(common) === ".git" ? path.basename(path.dirname(common)) : path.basename(common);
+}
+
 export function projectName(cwd: string, configuredId?: string): string {
   if (configuredId) return safeProjectId(configuredId);
   const piProject = piConfigProjectName(cwd);
   if (piProject) return piProject;
   let dir = cwd;
   for (;;) {
-    if (fs.existsSync(path.join(dir, ".git"))) return safeProjectId(path.basename(dir));
+    const git = path.join(dir, ".git");
+    if (fs.existsSync(git)) {
+      if (!fs.statSync(git).isDirectory()) {
+        const repo = worktreeRepoName(dir, git);
+        if (repo) return safeProjectId(repo);
+      }
+      return safeProjectId(path.basename(dir));
+    }
     const parent = path.dirname(dir);
     if (parent === dir) return safeProjectId(path.basename(cwd) || "project");
     dir = parent;

@@ -120,7 +120,7 @@ def _api_failure(returncode: int, stdout: str) -> FeedError:
     if status == 429:
         return FeedError("X API rate limit (HTTP 429); do not retry automatically")
     if status in {401, 403}:
-        return FeedError(f"X API auth/access error (HTTP {status}); stop and ask Algorant to resolve access; no login or retry was attempted")
+        return FeedError(f"X API auth/access error (HTTP {status}); stop and ask the operator to resolve access; no login or retry was attempted")
     if status is not None:
         return FeedError(f"xurl List read failed (HTTP {status}); no feed was rendered")
     return FeedError(f"xurl List GET failed (exit {returncode}); diagnostics were suppressed")
@@ -153,7 +153,7 @@ def fetch_response(list_id: str, count: int) -> dict[str, Any]:
         if status == 429:
             raise FeedError("X API rate limit (HTTP 429); do not retry automatically")
         if status in {401, 403}:
-            raise FeedError(f"X API auth/access error (HTTP {status}); stop and ask Algorant to resolve access; no login or retry was attempted")
+            raise FeedError(f"X API auth/access error (HTTP {status}); stop and ask the operator to resolve access; no login or retry was attempted")
         raise FeedError("X API returned List read errors; no feed was rendered")
     data = payload.get("data")
     if data is None and isinstance(payload.get("meta"), dict) and payload["meta"].get("result_count") == 0:

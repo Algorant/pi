@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scriptify template: start here for structure; the runner loads theme.sh for you.
+# Scriptify template: start here for structure; it sources theme.sh beside it.
 # Run it as-is for a harmless demo (it only touches a mktemp dir).
 # Try `SCRIPTIFY_PLAIN=1 bash sample.sh` to see the plain fallback.
 set -euo pipefail
@@ -16,8 +16,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# theme.sh supplies the TTY gate, Verdigris theme, prompt signal, and UI helpers;
-# the runner preloads the same library for every bash handoff script.
+# theme.sh supplies the TTY gate, Verdigris theme, prompt signal, and UI helpers.
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/theme.sh"
 signal_gate_report
 
@@ -25,13 +24,13 @@ signal_gate_report
 banner "Scriptify sample" \
   "Creates and removes demo files in a new mktemp directory" \
   "Nothing outside that directory is touched"
-
+confirm "Create and remove demo files in a new scratch directory?" || on_prompt_rc $?
 step 1 3 "Choose"
 branch=$(pick_one "Deploy which branch?" main dev release/0.9) || on_prompt_rc $?
 ok "Branch: $branch"
 picked=$(pick_many "Also create which files?" notes.txt todo.txt log.txt) || on_prompt_rc $?
 extras=(); [[ -n $picked ]] && mapfile -t extras <<<"$picked"
-label=$(ask "Label for this run" "e.g. homelab-server-demo") || on_prompt_rc $?
+label=$(ask "Label for this run" "e.g. demo-run") || on_prompt_rc $?
 info "Label: ${label:-<none>}"
 
 step 2 3 "Work"

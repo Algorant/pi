@@ -52,7 +52,7 @@ function message(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-// Task-463: the report carries each new note's saved source text so one curate call needs no note reads.
+// the report carries each new note's saved source text so one curate call needs no note reads.
 // Bounded in characters (code points), link-card titles included: per note, then per report in note order.
 export const SOURCE_CHARS_PER_NOTE = 6000;
 export const SOURCE_CHARS_PER_REPORT = 60_000;
@@ -260,7 +260,7 @@ export async function runSync(options: { client: ObsidianClient; xurl: XurlSessi
 		failureSource = error instanceof XurlError ? "X" : "Obsidian/vault";
 	}
 
-	// Task-362: a failed tag lookup after the writes is a warning; it never discards the sync result.
+	// a failed tag lookup after the writes is a warning; it never discards the sync result.
 	let preferred: Array<{ tag: string; count: number }> = [];
 	if (created.length) {
 		try {
@@ -343,13 +343,13 @@ export async function runSync(options: { client: ObsidianClient; xurl: XurlSessi
 			`- title: ${TITLE_RULE}.`,
 			`- summary: one line, at most ${MAX_SUMMARY} characters.`,
 			`- tags: the final ordered list, primary topic first, at most ${MAX_TAGS_PER_NOTE}; ${TAG_RULE}. Reuse the preferred tags below and propose a new tag only when none fits. A product, project or tool gets one generic, unversioned tag with multi-word names hyphenated (pi-pocket, not pi-pocket-0-12).`,
-			`- status: ${STATUSES.join(" | ")}; leave it out unless Algorant decided.`,
-			"- related: propose links to Algorant first; pass only the approved ones.",
+			`- status: ${STATUSES.join(" | ")}; leave it out unless the operator decided.`,
+			"- related: propose links to the operator first; pass only the approved ones.",
 			"",
 			"Preferred tags (reuse before inventing; vault count):",
 			preferred.map((t) => `${t.tag} (${t.count})`).join(", ") || "(none)",
 			"",
-			`Next: curate the ${created.length} new note(s) with x_bookmarks action="curate" in ${calls === 1 ? "one call" : `${calls} calls of at most ${MAX_NOTES_PER_CALL} notes`}: a final title, one-line summary and ordered tags per note. List proposed new tags for Algorant.`,
+			`Next: curate the ${created.length} new note(s) with x_bookmarks action="curate" in ${calls === 1 ? "one call" : `${calls} calls of at most ${MAX_NOTES_PER_CALL} notes`}: a final title, one-line summary and ordered tags per note. List proposed new tags for the operator.`,
 		);
 	}
 	return {

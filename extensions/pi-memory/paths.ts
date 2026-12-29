@@ -35,11 +35,6 @@ export function resolveNotePath(root: string, relative: string): string {
 	return `${root}/${parts.join("/")}`;
 }
 
-/** Vault path of a subfolder inside a scope root. */
-export function resolveFolderPath(root: string, relative: string): string {
-	return `${root}/${segments(relative, "Directory").join("/")}`;
-}
-
 /** Path relative to a scope root; null when the vault path is outside it. */
 export function relativeToRoot(root: string, vaultPath: string): string | null {
 	return vaultPath.startsWith(`${root}/`) ? vaultPath.slice(root.length + 1) : null;

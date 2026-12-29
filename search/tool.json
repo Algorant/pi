@@ -1,0 +1,280 @@
+{
+  "name": "search",
+  "description": "grep -rn, find and sed -n in one call: every line matching any of these texts or regexes, in any folders, printed with the code around it, so the place is already read. Without text: files by name or glob. Texts and regexes can be mixed. In a repo hidden files are searched; git-ignored hits come after normal ones, each file marked ignored (ignored: false leaves them out); outside a repo hidden files are left out too; node_modules and other noise folders are only searched when named. Also finds files over 10 MB and matches deep in a long line, and says what it left out.",
+  "promptSnippet": "Find lines or files in any folders, with the code around each hit",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "Literal text to find on lines; a list finds lines containing any of them."
+      },
+      "regex": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "Regular expressions to find on lines; a list matches any of them."
+      },
+      "files": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "Only files like this: a glob (such as *.ts or src/**) filters; a plain name is fuzzy when finding files."
+      },
+      "exclude": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "Globs or folder names to leave out."
+      },
+      "in": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "Folder or file to search, or a list. Defaults to the working folder; ~, relative, absolute, symlinks and repo-name/path work."
+      },
+      "around": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Lines before and after each hit (default adapts: few hits get more lines)."
+      },
+      "ignored": {
+        "type": "boolean",
+        "description": "Show git-ignored/hidden files after normal ones (default true); false leaves them out."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Maximum matches or files to return (default 50, max 1000)."
+      },
+      "case": {
+        "type": "string",
+        "enum": [
+          "smart",
+          "sensitive",
+          "insensitive"
+        ],
+        "description": "smart (default) is case-insensitive when the pattern has no uppercase letters."
+      }
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "matches": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "line": {
+              "type": "integer"
+            },
+            "text": {
+              "type": "string"
+            },
+            "matched": {
+              "type": "string"
+            },
+            "ignored": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "line",
+            "text"
+          ]
+        }
+      },
+      "files": {
+        "type": "array",
+        "items": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "integer"
+                },
+                "modified": {
+                  "type": "integer"
+                },
+                "ignored": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "path",
+                "size",
+                "modified"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "ignored": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "path",
+                "count"
+              ]
+            }
+          ]
+        }
+      },
+      "note": {
+        "type": "string"
+      },
+      "total": {
+        "type": "integer"
+      },
+      "totalFiles": {
+        "type": "integer"
+      },
+      "more": {
+        "type": "boolean"
+      },
+      "near": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line",
+                "text"
+              ]
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "integer"
+                },
+                "modified": {
+                  "type": "integer"
+                },
+                "ignored": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "path",
+                "size",
+                "modified"
+              ]
+            }
+          }
+        },
+        "required": [
+          "label"
+        ]
+      },
+      "leftOut": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "what": {
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "how": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "what",
+            "count",
+            "how"
+          ]
+        }
+      }
+    },
+    "required": [
+      "total",
+      "leftOut"
+    ]
+  }
+}

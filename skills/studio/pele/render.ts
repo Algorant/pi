@@ -9,8 +9,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 
 const DEPS = join(homedir(), '.local/share/pi-studio');
-const SETUP =
-  'mkdir -p ~/.local/share/pi-studio && cp ~/.pi/agent/skills/studio/package.json ~/.local/share/pi-studio/ && cd ~/.local/share/pi-studio && bun install';
+const PKG = join(import.meta.dir, '..', 'package.json');
+const SETUP = `mkdir -p ~/.local/share/pi-studio && cp ${PKG} ~/.local/share/pi-studio/ && cd ~/.local/share/pi-studio && bun install`;
 const PALETTE = join(import.meta.dir, 'verdigris.json');
 const FONT = 'Liberation Sans'; // metric-compatible with the Arial width table Pele measures with
 const MONO = 'Liberation Mono';

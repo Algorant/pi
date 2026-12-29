@@ -8,19 +8,9 @@ export type ParsedFrontmatter = {
 	error?: string;
 };
 
-export type OkfIssue = { file: string; conceptId?: string; reasons: string[] };
-
-export type OkfReport = { concepts: number; nonconforming: OkfIssue[] };
-
-export type RootNote = { path: string; text: string };
-
 function isReservedOkfFile(filePath: string): boolean {
 	const name = (filePath.split("/").pop() ?? "").toLowerCase();
 	return name === "index.md" || name === "log.md";
-}
-
-function conceptId(relativePath: string): string {
-	return relativePath.endsWith(".md") ? relativePath.slice(0, -3) : relativePath;
 }
 
 function unquoteYamlScalar(value: string): string {
@@ -78,16 +68,4 @@ export function okfReasons(relativePath: string, text: string): string[] {
 	if (!parsed.valid) return [parsed.error || "invalid/unterminated frontmatter"];
 	if (!parsed.fields.type?.trim()) return ["missing type"];
 	return [];
-}
-
-/** Analyze notes whose paths are relative to one scope root. */
-export function analyzeOkf(notes: RootNote[]): OkfReport {
-	const report: OkfReport = { concepts: 0, nonconforming: [] };
-	for (const note of notes) {
-		const reasons = okfReasons(note.path, note.text);
-		const reserved = isReservedOkfFile(note.path);
-		if (reasons.length) report.nonconforming.push(reserved ? { file: note.path, reasons } : { file: note.path, conceptId: conceptId(note.path), reasons });
-		else if (!reserved) report.concepts++;
-	}
-	return report;
 }

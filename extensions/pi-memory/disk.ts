@@ -1,5 +1,5 @@
-// Disk backend for hosts without the Obsidian CLI: the vault is a plain directory kept current by
-// Obsidian Sync (Headless Sync on homelab-server, Windows Obsidian on work-machine). Selected only by a per-machine global
+// Disk backend for hosts without the Obsidian CLI: a plain local vault directory kept current by Obsidian Sync.
+// Selected only by a machine-local global setting:
 // `pi-memory.vaultPath`; it is never a fallback for the Obsidian CLI.
 //
 // It mirrors the ObsidianClient operations pi-memory uses, with the same vault-relative paths
@@ -11,7 +11,7 @@ import path from "node:path";
 import type { ObsidianClient, SearchMatch, VaultFile } from "../lib/obsidian-cli.ts";
 import { parseFrontmatter } from "./okf";
 
-export type MemoryStore = Pick<ObsidianClient, "verifyVault" | "stat" | "read" | "create" | "overwrite" | "replaceOnce" | "listMarkdown" | "searchContext" | "trash">;
+export type MemoryStore = Pick<ObsidianClient, "verifyVault" | "read" | "create" | "replaceOnce" | "listMarkdown" | "searchContext">;
 
 // Obsidian search operators the disk backend does not implement. Using one fails clearly.
 const UNSUPPORTED_OPERATORS = ["path", "file", "content", "line", "block", "section", "task", "task-todo", "task-done", "match-case", "ignore-case"];
@@ -112,16 +112,6 @@ export class DiskStore implements MemoryStore {
 		this.checkRoot();
 	}
 
-	async stat(vaultPath: string): Promise<"file" | "folder" | null> {
-		try {
-			const entry = fs.statSync(this.abs(vaultPath));
-			return entry.isDirectory() ? "folder" : entry.isFile() ? "file" : null;
-		} catch (error) {
-			if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") return null;
-			throw error;
-		}
-	}
-
 	private existingFile(vaultPath: string): { file: string; mode: number } {
 		const file = this.abs(vaultPath);
 		try {
@@ -180,11 +170,6 @@ export class DiskStore implements MemoryStore {
 		}
 	}
 
-	async overwrite(vaultPath: string, text: string): Promise<void> {
-		const { file, mode } = this.existingFile(vaultPath);
-		this.replaceWith(file, text, mode);
-	}
-
 	async replaceOnce(vaultPath: string, oldText: string, newText: string): Promise<void> {
 		const { file, mode } = this.existingFile(vaultPath);
 		if (!oldText) throw new Error("oldText must not be empty");
@@ -198,11 +183,6 @@ export class DiskStore implements MemoryStore {
 		if (count === 0) throw new Error(`oldText was not found in ${vaultPath}`);
 		if (count > 1) throw new Error(`oldText matches ${count} places in ${vaultPath}; make it unique`);
 		this.replaceWith(file, data.slice(0, at) + newText + data.slice(at + oldText.length), mode);
-	}
-
-	// Trash semantics (the vault's .trash and how Headless Sync treats it) are not verified for headless hosts.
-	async trash(): Promise<void> {
-		throw new Error("memory_trash is not supported by the disk memory backend: its trash behavior with Obsidian Sync is unverified. Use a host with the Obsidian CLI.");
 	}
 
 	async listMarkdown(folder: string, withText: boolean): Promise<VaultFile[]> {

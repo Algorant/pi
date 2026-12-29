@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const REWRITE_BYTES = 150_000;
 const CACHE_READ_RATIO = 0.15;
 const CONSECUTIVE_CALLS = 3;
-const MESSAGE = "3 calls in a row re-sent most of a long conversation (low cache reads). An image budget or other mid-conversation edit is likely invalidating the prompt cache; check /request-metrics.";
+const MESSAGE = "3 calls in a row re-sent most of a long conversation (low cache reads). An image budget or other mid-conversation edit is likely invalidating the prompt cache.";
 
 /** One plain warning per run when repeated full-conversation rewrites suggest a broken cache prefix. */
 export function registerCacheRewriteWarning(pi: ExtensionAPI): void {
