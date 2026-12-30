@@ -1,24 +1,19 @@
 # pi-memory
 
-## Purpose
+Pi remembers things across chats, as notes in my Obsidian vault.
 
-Read and maintain project and global Obsidian memory via four codemode tools:
+## How it goes
 
-- `memory_search`: search project, global, or both.
-- `memory_read`: read exact note text by relative path, or omit the path to list relative paths and titles in one scope.
-- `memory_write`: create a note; refuses to replace an existing note.
-- `memory_edit`: replace one exact, unique occurrence in an existing note.
+1. I tell Pi to remember something
+2. Pi writes a note in my vault
+3. A later chat finds it
 
-## Dependencies
+![A dark Pi terminal: a question about which branch tiny-server deploys from, Pi's memory search finding the note, and the answer.](showcase.png)
 
-- obsidian
-- flock
+## What I use it for
 
-## Setup
+- Not explaining my setup twice
+- Notes I can read and edit myself in Obsidian
+- Separate memory for each project, plus one shared
 
-Set `pi-memory.vault` in machine-local Pi settings. The desktop backend
-uses the Obsidian CLI. Existing headless installations can also set
-`pi-memory.vaultPath` in the machine-local agent settings to use the disk
-backend. Only the global settings can select the disk backend with `vaultPath`; trusted project settings can override `vault` and `projectId`. Do not commit a real vault name, path or settings file.
-
-The included CLI client is for a Linux graphical Obsidian session with `flock` and `XDG_RUNTIME_DIR`; the source uses `systemctl --user` to discover the display from headless shells and `uwsm-app` to launch Obsidian if closed. The optional disk backend is Global source, not Tern's vault-access policy.
+Needs: Obsidian, and its memory skill

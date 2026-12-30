@@ -1,15 +1,13 @@
 # pi-search
 
-## Purpose
+Pi finds files and lines, with the code around each hit.
 
-Registers the direct `search` tool (also callable in codemode) for file
-names and file contents. Uses the caller's working directory. See
-[search setup](../../search/README.md) for runtime dependencies.
+![A dark Pi terminal showing a question about where tiny-server sets its port, the search hit in its settings file with lines around it, and the short answer.](showcase.png)
 
-## Dependencies
+## What I use it for
 
-- bun
-- ripgrep
-- fff
+- One search instead of three commands
+- The lines around a hit, already read
+- Finds files by name too
 
-This tool does not provide `@path` completion.
+Needs: bun and ripgrep

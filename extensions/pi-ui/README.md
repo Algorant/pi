@@ -1,7 +1,13 @@
 # pi-ui
 
-In the Pi TUI: Ctrl+L (clear screen), clean-up of day-old codemode temp files, the footer with quota bars (`powerbar.ts`, reads `../pi-providers`), and the box around a reply's `## Decision`.
+My small changes to how Pi looks in the terminal.
 
-`registerPowerbar(pi, status?)`: `status` returns a word to keep on the footer (none by default).
+![A dark Pi terminal showing the box around a Decision with three lettered options and the footer with two quota bars.](showcase.png)
 
-Quota rows use the companion provider extension and only appear for available feeds. The temp cleanup unlinks day-old `pi-codemode-*` entries in the current runtime temp directory on session start; anyone adapting this source should review that effect before enabling it.
+## What I use it for
+
+- A box around every decision Pi asks me for
+- How much of each plan is used, in the footer
+- Pasted pictures go to the model at a size it can take
+
+Needs: pi-providers, for the footer

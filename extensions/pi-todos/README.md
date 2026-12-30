@@ -1,3 +1,13 @@
 # pi-todos
 
-A small todo list for the current session: the `manage_todo_list` tool, a widget above the editor and `/todos` (`/todos clear` empties it). The terminal title shows progress (`1/3 label`) while a list exists. State comes from the session's own entries. After 20 tool calls without an update the agent is reminded once.
+A small todo list for the current session.
+
+![A dark terminal showing the three-item todo list above the editor: one item done, one in progress, one not started.](showcase.png)
+
+## What I use it for
+
+- Seeing the plan before the work starts
+- Watching progress in the pane and the terminal title
+- Keeping long jobs on track: Pi is reminded when the list goes stale
+
+Needs: nothing else
