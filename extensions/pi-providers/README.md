@@ -1,17 +1,19 @@
 # pi-providers
 
-Provider handling for Anthropic (OAuth request shaping), OpenAI and Google Antigravity (Gemini through `agy`), plus quota readings written to `~/.local/state/tern-usage/quota.json` when a session starts. There is no `/limits` command and no sign-in flow here.
+How much of each plan I have used, read when Pi starts.
 
-This source includes usage readers for Anthropic, OpenAI, Antigravity, xAI, Fireworks, OpenCode Go and Radius. Availability depends on the provider, plan and existing local sign-in. The OpenAI meter expects the separate limits-owned Codex OAuth store at `~/.local/state/pi-limits/codex-auth.json`; this extension neither provisions it nor substitutes Pi inference login. With no such store that meter is unavailable. The sample does not include the old sign-in tool. Antigravity requires the locally authenticated `agy` CLI and a configured compaction model you can access. Several usage endpoints are provider-specific or unofficial and are not stable integration promises.
+## How it goes
 
-`cache-rewrite-warning.ts` warns once per run when repeated calls rewrite most of a long prompt cache.
+1. Pi starts a chat
+2. It reads how much of each plan is used
+3. The footer shows it, with when it resets
 
-## Gemini compaction summary
+<img src="showcase.png" width="760" alt="The footer's usage reading for four providers, drawn: OpenAI, Antigravity, Fireworks and Anthropic, each with its own windows, bars and reset times.">
 
-Gemini chats are summarised by another model, chosen in `settings.json`:
+## What I use it for
 
-```json
-"pi-providers": { "antigravity": { "compactionModel": "provider/id", "compactionThinking": "high" } }
-```
+- Knowing when to switch models before limits
+- Each provider's quota in its own terms
+- A warning when a long chat pays for the same text
 
-`compactionCommand` (an array; it prints `{"model": "provider/id", "thinking": "level"}`) wins over `compactionModel`. With neither, the default is `fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast` at `high`. Any failure cancels the compaction.
+Needs: pi-ui, for the footer
