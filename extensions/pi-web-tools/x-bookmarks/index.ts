@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { dropToolSummary } from "../../lib/tool-summary.ts";
 import { createObsidianClient } from "../../lib/obsidian-cli.ts";
-import { loadMemoryConfig } from "../../pi-memory/settings";
+import { loadMemoryConfig } from "../../../memory/settings";
 import { runCurate } from "./curate.ts";
 import { FORBIDDEN_TITLE_CHARS, layoutFor } from "./paths.ts";
 import { runRead } from "./read.ts";

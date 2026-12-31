@@ -5,7 +5,7 @@ description: Use Tandem to inspect and claim tasks, ask or answer review questio
 
 # Tandem
 
-Requires the public [Tandem CLI](https://github.com/Algorant/tandem).
+Requires the Tandem CLI.
 
 - Run `tandem --help` and `tandem --json list TASK` first. `tandem --json list --for ACTOR` shows open rounds and unacknowledged deliveries naming that actor, not questions or results naming nobody (`list --status review` or `done`). Use the same `--db PATH` or `TANDEM_DB` throughout. `tandem` is the Blood app's SQLite board (format v5; older binaries refuse it); `tandem-v1` only reads retired Rust `.tandem/` boards. Never edit either board's files.
 - Use your assigned `--as ACTOR` for writes and Inbox. Keep actors distinct. Use the latest `version` as `--version-at N` for claim/release, edit, move, label, drop, review, answer, done and ack. On a version conflict, reread and reconsider; don't replay a stale decision. Reuse `--request-id` only to retry an identical write after uncertainty. Name who a review or delivery is for with `--to ACTOR` when known: it routes only, not enforced.

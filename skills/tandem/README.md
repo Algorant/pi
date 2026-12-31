@@ -10,4 +10,4 @@ My task board for people and agents, and how Pi works it.
 - Agents claim tasks, ask me questions and hand work in there
 - Done means shown, not said
 
-Needs: [Tandem](https://github.com/Algorant/tandem)
+Needs: Tandem

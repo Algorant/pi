@@ -2,23 +2,37 @@
 // memory_edit tools all go through here, so they share the backend choice,
 // path confinement and OKF check.
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createObsidianClient } from "../lib/obsidian-cli.ts";
-import { DiskStore, type MemoryStore } from "./disk";
-import { projectName, safeProjectId } from "./identity";
-import { okfReasons } from "./okf";
-import { globalRoot, projectRoot, resolveNotePath, scopeRoot, type NoteScope } from "./paths";
-import { loadMemoryConfig } from "./settings";
+import { execFile } from "node:child_process";
+import { createObsidianClient, type ObsidianExec } from "../extensions/lib/obsidian-cli.ts";
+import { DiskStore, type MemoryStore } from "./disk.ts";
+import { projectName, safeProjectId } from "./identity.ts";
+import { okfReasons } from "./okf.ts";
+import { globalRoot, projectRoot, resolveNotePath, scopeRoot, type NoteScope } from "./paths.ts";
+import { loadMemoryConfig } from "./settings.ts";
 
 export type MemorySession = ReturnType<typeof openSession>;
 
+const execObsidian: ObsidianExec = (command, args, options) => new Promise((resolve, reject) => {
+	execFile(command, args, { encoding: "utf8", timeout: options?.timeout, signal: options?.signal }, (error, stdout, stderr) => {
+		if (!error) return resolve({ stdout, stderr, code: 0 });
+		const failure = error as { code?: string | number | null; killed?: boolean; signal?: string | null };
+		if (typeof failure.code === "string" && failure.code !== "ABORT_ERR") return reject(error);
+		resolve({
+			stdout,
+			stderr,
+			code: typeof failure.code === "number" ? failure.code : 1,
+			killed: failure.killed === true || failure.signal != null || failure.code === "ABORT_ERR",
+		});
+	});
+});
+
 /** One operation: fresh config, fresh store (so the vault identity is verified once per call). `project` targets another project's memory. */
-export function openSession(pi: ExtensionAPI, cwd: string, project?: string) {
+export function openSession(cwd: string, project?: string) {
 	const config = loadMemoryConfig(cwd);
 	const projectId = project === undefined ? projectName(cwd, config.projectId) : safeProjectId(project);
 	const client: MemoryStore = config.vaultPath
 		? new DiskStore(config.vaultPath)
-		: createObsidianClient({ exec: (command, args, options) => pi.exec(command, args, options), vault: config.vault });
+		: createObsidianClient({ exec: execObsidian, vault: config.vault });
 	return { projectId, client, project: projectRoot(projectId), global: globalRoot() };
 }
 

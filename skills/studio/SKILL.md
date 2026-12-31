@@ -1,11 +1,24 @@
 ---
 name: studio
-description: "Tools for visual work: Pele for diagrams, Words for documents, Mermaid in chat, Excalidraw, and video."
+description: "Design standards and visual tools: CLIs, reports, pages, diagrams, documents, Verdigris UI; Pele, Words, Mermaid, Excalidraw and video."
 ---
 
 # Studio
 
-Run commands from the input's folder; set `S` to this skill's directory. See [setup, palette and taste](docs/style.md). Use dark mode for anything shown.
+One front door for the operator's design standards and visual tools. Run commands from the input's folder; set `S` to this skill's directory. Use dark mode for anything shown.
+
+## Standards
+
+| For | Read |
+| --- | --- |
+| A CLI, or a change to one | [CLI standard](docs/cli.md). |
+| A report the operator will see | [Reports](docs/reports.md) |
+| A Tern page | [Pages](docs/pages.md) |
+| Verdigris UI | [Verdigris UI](docs/ui.md) |
+| Setup, palette and taste | [Setup and style](docs/style.md) |
+| Which diagram to draw | [Look-book](docs/look-book.md) |
+
+## Tools
 
 | For | Use |
 | --- | --- |

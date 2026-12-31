@@ -1,14 +1,14 @@
 ---
 type: Specification
-title: pi-memory layout and OKF contract
-description: Canonical vault layout, project identity, configuration, and OKF rules for pi-memory.
-tags: [pi-memory, okf, obsidian]
+title: Memory layout and OKF contract
+description: Canonical vault layout, project identity, configuration, and OKF rules for memory.
+tags: [memory, okf, obsidian]
 ---
-# pi-memory layout and OKF contract
+# Memory layout and OKF contract
 
 ## Storage
 
-Memory lives in the operator's Obsidian vault under `Agentic/memory/`: `global/` and `projects/<project-id>/`. It is reached only through the memory tools: by the Obsidian CLI, or by the tools' disk backend on a headless host whose global settings set `vaultPath` (Obsidian Headless Sync keeps that copy current). Obsidian Sync is the sole synchronization mechanism. Project folders can contain notes directly, and topic subfolders are added only when useful. Paths do not imply OKF type or delivery behavior. `Agentic/bookmarks/` belongs to another tool and is not part of memory.
+Memory lives in the operator's Obsidian vault under `Agentic/memory/`: `global/` and `projects/<project-id>/`. The tools are served by the local stdio `memory` MCP server (`bun run memory/server.ts`). It is reached only through the memory tools: by the Obsidian CLI, or by the tools' disk backend on a headless host whose global settings set `vaultPath` (Obsidian Headless Sync keeps that copy current). Obsidian Sync is the sole synchronization mechanism. Project folders can contain notes directly, and topic subfolders are added only when useful. Paths do not imply OKF type or delivery behavior. `Agentic/bookmarks/` belongs to another tool and is not part of memory.
 
 ## Configuration
 
@@ -21,7 +21,7 @@ Use a graphical Obsidian session with its CLI enabled, or explicitly configure t
 
 ## Identity and paths
 
-The default project ID is the lower-case, filesystem-safe Git-root basename; a non-Git directory uses its current basename; Pi configuration (anything under `~/.pi`) uses `pi`. Overrides are normalized to lower-case letters, digits, `.`, `_`, and `-`.
+The default project ID is the lower-case, filesystem-safe Git-root basename; a non-Git directory uses its current basename; Pi configuration (anything inside the Pi config directory) uses `pi`. Overrides are normalized to lower-case letters, digits, `.`, `_`, and `-`.
 
 - Obsidian cannot see dot-prefixed folders or files, so **leading dots are stripped** (`.pi` → `pi`, `.dotfiles` → `dotfiles`), and any note or folder path segment starting with `.` is rejected.
 - An ID that is empty after normalization is an error.
@@ -34,4 +34,4 @@ Each concept is Markdown with frontmatter and a non-empty `type`. Recommended fi
 
 ## Safety
 
-Require explicit confirmation before sensitive storage, overwriting or deleting useful notes, and large recursive imports. Never persist secrets or raw transcripts. `memory_write` never replaces an existing note; deletes, moves and whole-note rewrites go through the Obsidian CLI; `memory_edit` requires one exact, unique match. Content is limited to about 90 KB per call.
+Require explicit confirmation before sensitive storage, overwriting or deleting useful notes, and large recursive imports. Never persist secrets or raw transcripts. `tools.mcp__memory__memory_write` never replaces an existing note; deletes, moves and whole-note rewrites go through the Obsidian CLI; `tools.mcp__memory__memory_edit` requires one exact, unique match. Content is limited to about 90 KB per call.
