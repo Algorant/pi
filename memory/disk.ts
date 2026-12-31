@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ObsidianClient, SearchMatch, VaultFile } from "../lib/obsidian-cli.ts";
+import type { ObsidianClient, SearchMatch, VaultFile } from "../extensions/lib/obsidian-cli.ts";
 import { parseFrontmatter } from "./okf";
 
 export type MemoryStore = Pick<ObsidianClient, "verifyVault" | "read" | "create" | "replaceOnce" | "listMarkdown" | "searchContext">;

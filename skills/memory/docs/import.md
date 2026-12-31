@@ -1,6 +1,6 @@
 ---
-name: pi-memory-import
-description: Import durable knowledge from URLs, folders, or files into pi-memory. Use when the user asks to preserve external content as memory.
+name: memory-import
+description: Import durable knowledge from URLs, folders, or files into memory. Use when the user asks to preserve external content as memory.
 ---
 
 # memory-import
@@ -88,10 +88,10 @@ Pick one, or provide a custom folder/file path.
 ## Write rules
 
 - Use concise, topic-based paths such as `<topic>.md` or `notes/<slug>.md`; do not use reserved OKF filenames `index.md` or `log.md` for concept imports.
-- Use `memory_write` (see the `memory` write workflow) for each memory, with `description` as a string. `create` refuses an existing note.
+- Use `tools.mcp__memory__memory_write` (see the `memory` write workflow) for each memory, with `description` as a string. `create` refuses an existing note.
 - Prefer existing project memory structure when known.
 - Avoid overwriting existing memories unless the user explicitly approves an update.
-- When updating an existing memory, `memory_read` it first and merge with `memory_edit` or a reviewed whole-note rewrite through the Obsidian CLI rather than replacing blindly.
+- When updating an existing memory, `tools.mcp__memory__memory_read` it first and merge with `tools.mcp__memory__memory_edit` or a reviewed whole-note rewrite through the Obsidian CLI rather than replacing blindly.
 
 ## Quality bar
 

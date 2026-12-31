@@ -1,5 +1,5 @@
 ---
-name: pi-memory-digest
+name: memory-digest
 description: Digest recent session context into curated memory markdown memories. Use when the user asks to summarize recent work, preserve decisions, extract learnings, or convert session history into durable memory.
 ---
 
@@ -7,7 +7,7 @@ description: Digest recent session context into curated memory markdown memories
 
 Turn recent session context into concise, durable markdown memory. Prefer curation over transcript summarization.
 
-This local skill replaces the old tape-based `pi-memory` digest workflow. Tape is not available in `memory`; use current conversation context, read the session files directly when prior conversation context is needed, and use existing memory search instead.
+This local skill replaces the old extension's tape-based digest workflow. Tape is not available in `memory`; use current conversation context, read the session files directly when prior conversation context is needed, and use existing memory search instead.
 
 ## Core rule
 
@@ -24,8 +24,8 @@ Inspect relevant context first, propose memory changes, then write only after us
    - current conversation context, or
    - prior conversation context read directly from the session files.
 2. Inspect existing memories before proposing updates:
-   - `memory_search({ scope: "all", query: "topic" })` and `memory_search({ scope: "all", query: "keyword" })` as separate searches when either term may match.
-   - `memory_read({})` when paths/structure are unclear.
+   - `tools.mcp__memory__memory_search({ scope: "all", query: "topic" })` and `tools.mcp__memory__memory_search({ scope: "all", query: "keyword" })` as separate searches when either term may match.
+   - `tools.mcp__memory__memory_read({})` when paths/structure are unclear.
 3. Extract durable candidates:
    - user preferences
    - project decisions

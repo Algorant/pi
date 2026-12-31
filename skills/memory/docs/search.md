@@ -1,35 +1,35 @@
 ---
-name: pi-memory-search
-description: Search and retrieve information from pi-memory notes in the Obsidian vault. Use when you need to search memory.
+name: memory-search
+description: Search and retrieve information from memory notes in the Obsidian vault. Use when you need to search memory.
 ---
 
 # Memory Search
 
-Search and retrieve OKF-shaped memory notes with Obsidian's search.
+Search and retrieve OKF-shaped memory notes through the shared `memory` MCP server with Obsidian's search.
 
 ## Required tool discipline
 
-Use the memory extension tools for all memory work:
+Use the memory MCP tools (call them from codemode) for all memory work:
 
-1. Use `memory_read` without a path to list the notes in the requested scope.
-2. Use `memory_search` to find relevant notes.
-3. Use `memory_read` to inspect the full text of specific notes before summarizing detailed contents.
+1. Use `tools.mcp__memory__memory_read` without a path to list the notes in the requested scope.
+2. Use `tools.mcp__memory__memory_search` to find relevant notes.
+3. Use `tools.mcp__memory__memory_read` to inspect the full text of specific notes before summarizing detailed contents.
 4. Do **not** use `bash`, `find`, `rg`, or other shell access to the vault, and do not read vault files from disk yourself. The vault is reached only through the memory tools (the Obsidian CLI, or the tools' disk backend on headless hosts).
-5. Search results and pathless `memory_read` list paths relative to the scope root. Pass them unchanged to `memory_read` together with the same `scope`.
+5. Search results and pathless `tools.mcp__memory__memory_read` list paths relative to the scope root. Pass them unchanged to `tools.mcp__memory__memory_read` together with the same `scope`.
 
 For a request like “what are the current memory files and their basic contents,” the correct flow is:
 
 ```
-memory_read({})
-memory_read({ path: "<note-path>" })
-memory_read({ path: "<next-note-path>", scope: "global" })
+tools.mcp__memory__memory_read({})
+tools.mcp__memory__memory_read({ path: "<note-path>" })
+tools.mcp__memory__memory_read({ path: "<next-note-path>", scope: "global" })
 ```
 
-Then summarize from the `memory_read` outputs.
+Then summarize from the `tools.mcp__memory__memory_read` outputs.
 
 ## Query syntax
 
-`memory_search({ query, scope })` passes `query` to Obsidian's search, limited to the scope root (`project` by default, or `global`, or `all`). It supports:
+`tools.mcp__memory__memory_search({ query, scope })` passes `query` to Obsidian's search, limited to the scope root (`project` by default, or `global`, or `all`). It supports:
 
 | Syntax | Meaning |
 |--------|---------|
@@ -49,11 +49,11 @@ On headless hosts using the disk backend (`pi-memory.vaultPath`), only plain wor
 ## Examples
 
 ```
-memory_search({ query: "typescript" })
-memory_search({ query: "architecture OR component OR module", scope: "all" })
-memory_search({ query: "tag:user", scope: "global" })
-memory_search({ query: "[type:Decision]" })
-memory_search({ query: "/\\bAPI\\b/" })
+tools.mcp__memory__memory_search({ query: "typescript" })
+tools.mcp__memory__memory_search({ query: "architecture OR component OR module", scope: "all" })
+tools.mcp__memory__memory_search({ query: "tag:user", scope: "global" })
+tools.mcp__memory__memory_search({ query: "[type:Decision]" })
+tools.mcp__memory__memory_search({ query: "/\\bAPI\\b/" })
 ```
 
 ## Rules
